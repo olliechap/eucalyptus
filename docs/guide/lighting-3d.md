@@ -49,6 +49,7 @@ world.post.update(|stack| stack.bloom.intensity = 0.05);
 | The sky's colours | `AnalyticSky::gradient`. It also colours the fog |
 | Fog that never hides what is far | `DistanceFog::max_opacity`: 0.8 leaves a fifth of a tower's colour, however far |
 | One object that stays clear in the fog | `Material::fog`, or `MaterialInstance::fog` for one instance: 0 takes none of it, 1 all. Give the object a mesh of its own: impostors, terrain, foliage and transparent materials take all of it |
+| How a surface takes rain and snow | `Material::weather`, or `MaterialInstance::weather`: a `MaterialWeather` with `porosity` (0 only shines when wet, 1 goes dark), `wets`, `puddles` and `snow`. Left alone it takes all of them, but a skinned character gets wet and has no puddles or snow. On terrain it is the layer's `accepts_wetness` and `accepts_snow` |
 | How bright the sky is drawn, or how much it lights the scene, on its own | `AnalyticSky::brightness`, `ambient` |
 | A sky worked out from the air, for a day that passes | `EnvironmentHandle::set_atmosphere`, with `set_sky_inputs`; `euc_weather` keeps the clock |
 | Clouds | `EnvironmentHandle::set_clouds` |
@@ -155,4 +156,4 @@ where an id read from `GBUFFER_IDS` flickers along every edge (POST-48).
 
 - Virtual shadow maps (LGT-06) and hardware ray tracing (LGT-10).
 - Many-light sampling for a night city (LGT-11).
-- Wet ground, puddles and snow (ENV-09).
+- Rings in puddles, water running down walls and deep snow (ENV-47).

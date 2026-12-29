@@ -977,7 +977,7 @@ fn debug_views_tint_crowd_members() {
 
 #[test]
 fn a_crowd_member_fades_by_the_view_only_with_its_flags() {
-    use euc_renderer::{ViewFade, FLAG_HIDDEN, FLAG_NEAR_FADE, FLAG_SIGHT_FADE};
+    use euc_renderer::{ViewFade, FLAG_HIDDEN, FLAG_MOVES, FLAG_NEAR_FADE, FLAG_SIGHT_FADE};
     let Some(mut rig) = rig() else {
         return;
     };
@@ -1004,7 +1004,7 @@ fn a_crowd_member_fades_by_the_view_only_with_its_flags() {
         .set_fade_flags(rig.r.scene_mut(), id, FLAG_NEAR_FADE | 1 << 20)
         .unwrap();
     let flags = |rig: &Rig| rig.r.scene().flags(instance).unwrap();
-    assert_eq!(flags(&rig), FLAG_HIDDEN | FLAG_NEAR_FADE);
+    assert_eq!(flags(&rig), FLAG_HIDDEN | FLAG_MOVES | FLAG_NEAR_FADE);
     // Its front face is 3.8 m away: half way through this ramp, then past its end.
     let half = drawn(&mut rig, ViewFade::near(2.8, 4.8));
     let share = half as f32 / solid as f32;
@@ -1013,7 +1013,7 @@ fn a_crowd_member_fades_by_the_view_only_with_its_flags() {
     rig.crowds
         .set_fade_flags(rig.r.scene_mut(), id, FLAG_SIGHT_FADE)
         .unwrap();
-    assert_eq!(flags(&rig), FLAG_HIDDEN | FLAG_SIGHT_FADE);
+    assert_eq!(flags(&rig), FLAG_HIDDEN | FLAG_MOVES | FLAG_SIGHT_FADE);
     assert_eq!(drawn(&mut rig, gone), solid);
     rig.crowds.despawn(rig.r.scene_mut(), id);
     assert!(matches!(

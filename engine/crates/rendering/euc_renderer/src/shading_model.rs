@@ -44,6 +44,38 @@ pub struct ShadingModelResource {
     pub wgsl_name: String,
 }
 
+/// What the weather does to a shading model's surfaces (ENV-35). The environment's surface pass
+/// changes their albedo and roughness only: `gbuffer.normal.w` and the model word are the
+/// model's. No puddle lies on them. The default, [`ModelWeather::DRY`], changes nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct ModelWeather {
+    /// How much darker the albedo is soaked, in percent, at most 100.
+    pub darkens: u8,
+    /// How much lower the roughness is soaked, in percent, at most 100.
+    pub smooths: u8,
+    /// Snow lies on it.
+    pub snow: bool,
+}
+
+impl ModelWeather {
+    /// The weather leaves the model alone.
+    pub const DRY: Self = Self {
+        darkens: 0,
+        smooths: 0,
+        snow: false,
+    };
+
+    /// `(darkens, smooths, snow)`, each 0 to 1, as `gb_model_weather` gives them.
+    pub(crate) fn shares(self) -> [f32; 3] {
+        let percent = |v: u8| f32::from(v.min(100)) / 100.0;
+        [
+            percent(self.darkens),
+            percent(self.smooths),
+            if self.snow { 1.0 } else { 0.0 },
+        ]
+    }
+}
+
 /// One registered shading model: what the G-buffer encoding, the registry and the lighting
 /// resolve need to know about it. Plain data; no crate but the model's own names the model.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -63,6 +95,8 @@ pub struct ShadingModelDesc {
     /// then looks up such a light's shadow from the side the light is on, so the surface does not
     /// shadow itself.
     pub lit_from_behind: bool,
+    /// What rain and snow do to its surfaces.
+    pub weather: ModelWeather,
     /// Bytes per pixel in the extended G-buffer target. Must be 0 until REND-15 builds it.
     pub extra_gbuffer_bytes: u8,
     /// WGSL defining [`Self::direct_entry`] (see the module docs).
@@ -136,6 +170,27 @@ impl ShadingModelTable {
         )
     }
 
+    /// `gb_model_weather(id)`: the model's [`ModelWeather`] as `(darkens, smooths, snow)`, each 0
+    /// to 1, and zeros for one that stays dry or is not registered.
+    pub fn weather_wgsl(&self) -> String {
+        let mut cases = String::new();
+        for m in self
+            .models
+            .iter()
+            .filter(|m| m.weather != ModelWeather::DRY)
+        {
+            let [darkens, smooths, snow] = m.weather.shares();
+            cases += &format!(
+                "        case {}u: {{ return vec3<f32>({darkens:?}, {smooths:?}, {snow:?}); }}\n",
+                m.id
+            );
+        }
+        format!(
+            "fn gb_model_weather(id: u32) -> vec3<f32> {{\n    switch id {{\n{cases}        \
+             default: {{ return vec3<f32>(0.0); }}\n    }}\n}}\n"
+        )
+    }
+
     /// Bit `id` set for the models lit from behind ([`ShadingModelDesc::lit_from_behind`]).
     pub fn lit_from_behind_mask(&self) -> u32 {
         self.models
@@ -161,6 +216,7 @@ mod tests {
             uses_metallic_slot,
             param_bits: 4,
             lit_from_behind: false,
+            weather: ModelWeather::DRY,
             extra_gbuffer_bytes: 0,
             wgsl: String::new(),
             direct_entry: format!("m{id}_direct"),
@@ -187,5 +243,20 @@ mod tests {
         table.set(vec![model(1, true), model(3, false)]);
         assert_eq!(table.generation(), 1, "the same set is no change");
         assert_eq!(model(1, true).max_param(), 15);
+        // A change of what the weather does alone is a change.
+        assert!(!table.weather_wgsl().contains("case"));
+        let leaf = ShadingModelDesc {
+            weather: ModelWeather {
+                darkens: 10,
+                smooths: 40,
+                snow: true,
+            },
+            ..model(3, false)
+        };
+        table.set(vec![model(1, true), leaf]);
+        assert_eq!(table.generation(), 2);
+        let wgsl = table.weather_wgsl();
+        assert!(wgsl.contains("case 3u: { return vec3<f32>(0.1, 0.4, 1.0); }"));
+        assert!(!wgsl.contains("case 1u"));
     }
 }

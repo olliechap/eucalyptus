@@ -8,7 +8,7 @@
 //! and bounced light treat the surface as opaque.
 
 use euc_renderer::deferred::model_word;
-use euc_renderer::ShadingModelDesc;
+use euc_renderer::{ModelWeather, ShadingModelDesc};
 
 /// The leaf model's id. The character models hold 1 to 3.
 pub const LEAF_MODEL_ID: u8 = 4;
@@ -32,6 +32,11 @@ pub fn leaf_shading_model() -> ShadingModelDesc {
         uses_metallic_slot: false,
         param_bits: LEAF_PARAM_BITS,
         lit_from_behind: true,
+        weather: ModelWeather {
+            darkens: 10,
+            smooths: 40,
+            snow: true,
+        },
         extra_gbuffer_bytes: 0,
         wgsl: LEAF_WGSL.into(),
         direct_entry: "leaf_direct".into(),

@@ -33,7 +33,7 @@ use euc_math::WorldPos;
 use euc_reflect::settings::SettingValue;
 use euc_renderer::{
     bin_is_mirrored, either_side, BinPipelines, CardCaptureDraw, GpuScene, MaskedShadowDraw,
-    MaterialId, MaterialParams, ShadingModelDesc, TranslucentDraw, DRAW_BINS,
+    MaterialId, MaterialParams, MaterialWeather, ShadingModelDesc, TranslucentDraw, DRAW_BINS,
     MATERIAL_FLAG_FEATURE_DRAWN, MATERIAL_FLAG_NO_DECALS, MATERIAL_FLAG_NO_DECAL_NORMALS,
     MATERIAL_FLAG_RESOLVED, MATERIAL_FLAG_TRANSLUCENT, MATERIAL_FLAG_TWO_SIDED, WINDING_BINS,
 };
@@ -739,6 +739,7 @@ struct InstanceEntry {
     /// The light that passes to the far side, 0 to 1.
     light_through: f32,
     fog: f32,
+    weather: MaterialWeather,
     values: ParameterBlock,
     warnings: Vec<String>,
     bound: Option<Bound>,
@@ -2284,6 +2285,7 @@ impl MaterialRuntime {
                 keep_normal: resolved.keep_normal,
                 light_through: resolved.light_through,
                 fog: resolved.fog,
+                weather: resolved.weather,
                 values: resolved.values,
                 warnings: resolved.warnings,
                 bound: None,
@@ -2458,6 +2460,7 @@ impl MaterialRuntime {
             entry.keep_normal = resolved.keep_normal;
             entry.light_through = resolved.light_through;
             entry.fog = resolved.fog;
+            entry.weather = resolved.weather;
             entry.values = resolved.values;
             entry.warnings = resolved.warnings;
             entry.dirty = true;
@@ -4395,9 +4398,16 @@ impl MaterialRuntime {
         if wanted != flags {
             scene.set_material_flags(id, wanted)?;
         }
-        // The renderer's fallback surface takes the same fog while this one compiles.
-        let fog = self.instances.get(name).map_or(1.0, |entry| entry.fog);
-        scene.set_material_fog(id, if deferred { fog } else { 1.0 })?;
+        // The renderer's fallback surface takes the same fog and weather while this one compiles.
+        let (fog, weather) = self
+            .instances
+            .get(name)
+            .filter(|_| deferred)
+            .map_or((1.0, MaterialWeather::default()), |entry| {
+                (entry.fog, entry.weather)
+            });
+        scene.set_material_fog(id, fog)?;
+        scene.set_material_weather(id, weather)?;
         if let Some(entry) = self.instances.get_mut(name) {
             entry.dirty = false;
         }

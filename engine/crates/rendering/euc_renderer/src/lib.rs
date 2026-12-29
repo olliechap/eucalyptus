@@ -121,22 +121,23 @@ pub use render_world::RenderWorld;
 pub use renderer::{CounterRow, FrameInput, FrameReport, PipelineKind, Renderer, RendererDesc};
 pub use scene::{
     scene_layout_desc, CardCaptureDraw, GpuScene, InstanceDesc, InstanceId, InstanceOverrides,
-    MaskedShadowDraw, MaterialId, MaterialParams, SceneRebase, SceneStats, SceneTableBytes,
-    StaticCellId, TranslucentDraw, FLAG_CAST_SHADOW, FLAG_HIDDEN, FLAG_MIRRORED, FLAG_NO_DECALS,
-    FLAG_USER_0, FLAG_USER_1, FLAG_USER_2, FLAG_USER_ALL, FULL_INSTANCE_BYTES,
-    MATERIAL_FLAG_FEATURE_DRAWN, MATERIAL_FLAG_NO_DECALS, MATERIAL_FLAG_NO_DECAL_NORMALS,
-    MATERIAL_FLAG_RESOLVED, MATERIAL_FLAG_TRANSLUCENT, MATERIAL_FLAG_TWO_SIDED,
-    SCENE_STORAGE_BUDGET, SCENE_STORAGE_BUFFERS,
+    MaskedShadowDraw, MaterialId, MaterialParams, MaterialWeather, SceneRebase, SceneStats,
+    SceneTableBytes, StaticCellId, TranslucentDraw, FLAG_CAST_SHADOW, FLAG_HIDDEN, FLAG_MIRRORED,
+    FLAG_MOVES, FLAG_NO_DECALS, FLAG_USER_0, FLAG_USER_1, FLAG_USER_2, FLAG_USER_ALL,
+    FULL_INSTANCE_BYTES, MATERIAL_FLAG_FEATURE_DRAWN, MATERIAL_FLAG_NO_DECALS,
+    MATERIAL_FLAG_NO_DECAL_NORMALS, MATERIAL_FLAG_RESOLVED, MATERIAL_FLAG_TRANSLUCENT,
+    MATERIAL_FLAG_TWO_SIDED, SCENE_STORAGE_BUDGET, SCENE_STORAGE_BUFFERS,
 };
 pub use scene_readback::{GpuInstance, PendingInstances};
 pub use settings::RendererSettings;
-pub use shading_model::{ShadingModelDesc, ShadingModelResource, ShadingModelTable};
+pub use shading_model::{ModelWeather, ShadingModelDesc, ShadingModelResource, ShadingModelTable};
 pub use static_instance::{
     NotCompact, StaticInstance, MAX_STATIC_CELLS, STATIC_CELL_STRIDE, STATIC_FLAG_MASK,
     STATIC_INSTANCE_BYTES,
 };
 pub use surface_weather::{
-    env_snow, env_wetness, SurfacePixel, SurfaceWeather, SURFACE_WEATHER_WGSL,
+    env_model_weather, env_snow, env_wetness, refusal_param, SurfacePixel, SurfaceTakes,
+    SurfaceWeather, PARAM_NO_PUDDLES, SURFACE_WEATHER_WGSL,
 };
 pub use texture::{gpu_format, upload_cooked_texture, UploadedTexture};
 pub use translucency::{

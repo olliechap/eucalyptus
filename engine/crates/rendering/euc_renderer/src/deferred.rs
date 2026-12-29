@@ -17,6 +17,11 @@
 //! 0, ids 1 to 14 registered through `euc_materials`, [`SHADING_MODEL_EXTENDED`] 15 reserved for
 //! the extended target), bits 4..11 the model's parameter. The G-buffer clears emissive to zero,
 //! so empty pixels and sky decode as the standard model, and the standard model writes `+0.0`.
+//! The standard model's parameter says what the weather may not lay on a pixel that has no
+//! instance id, and so no material to ask (ENV-35): bits 0 to 2 the share that refuses water and
+//! bits 3 to 5 the share that refuses snow, in sevenths, and bit 6 no puddles
+//! ([`crate::refusal_param`], [`crate::PARAM_NO_PUDDLES`]). 0 refuses nothing. Terrain, foliage and
+//! impostors write it; where there is an instance id it is not read.
 //! Only G-buffer encoders write alpha; decals write emissive RGB only. Readers decode it with
 //! [`GBUFFER_MODEL_WGSL`] after a `textureLoad`, and nothing blends, filters, downsamples or
 //! averages it: a pass that gathers neighbours decodes each tap. Every model keeps the shading

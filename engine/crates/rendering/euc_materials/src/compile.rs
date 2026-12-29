@@ -28,7 +28,7 @@ use euc_renderer::shaders::{
     FORWARD_FOG_WGSL, FORWARD_LIGHT_WGSL, FORWARD_VOLUME_WGSL, SCENE_WGSL, TRANSLUCENT_WGSL,
     VIEW_WGSL, VIS_FETCH_WGSL, VIS_RESOLVE_WGSL,
 };
-use euc_renderer::GBUFFER_MODEL_WGSL;
+use euc_renderer::{GBUFFER_MODEL_WGSL, PARAM_NO_PUDDLES};
 use euc_renderer_vt::{VT_FEEDBACK_WGSL, VT_RESIDENCY_WGSL, VT_WGSL};
 use euc_rhi::ContentHash;
 
@@ -2267,8 +2267,15 @@ fn fragment_entry(
             };
             let cut = "    if (m.opacity_mask < m.alpha_cutoff) {\n        discard;\n    }\n";
             format!(
-                "\n@fragment\nfn {FS_FOLIAGE}(in: FoliageVarying, @builtin(front_facing) front: bool) -> MatFoliageOut {{\n    let s = mat_foliage_surface(in, front);\n    let m = evaluate_material(s);\n    let n = {normal};\n{cut}    return mat_foliage_gbuffer(m, n, in.cur_clip, in.prev_clip, gb_model_word({}u, 0u));\n}}\n\n@fragment\nfn {FS_FOLIAGE_DEPTH}(in: FoliageVarying, @builtin(front_facing) front: bool) {{\n    let s = mat_foliage_surface(in, front);\n    let m = evaluate_material(s);\n{cut}}}\n",
-                model.0
+                "\n@fragment\nfn {FS_FOLIAGE}(in: FoliageVarying, @builtin(front_facing) front: bool) -> MatFoliageOut {{\n    let s = mat_foliage_surface(in, front);\n    let m = evaluate_material(s);\n    let n = {normal};\n{cut}    return mat_foliage_gbuffer(m, n, in.cur_clip, in.prev_clip, gb_model_word({}u, {}u));\n}}\n\n@fragment\nfn {FS_FOLIAGE_DEPTH}(in: FoliageVarying, @builtin(front_facing) front: bool) {{\n    let s = mat_foliage_surface(in, front);\n    let m = evaluate_material(s);\n{cut}}}\n",
+                model.0,
+                // Its normals face up whatever the leaves do, so no puddle lies on it. Another
+                // model's parameter is its own.
+                if model == ShadingModelId::STANDARD {
+                    PARAM_NO_PUDDLES
+                } else {
+                    0
+                },
             )
         }
         // Their templates hold the entries; a terrain stage holds both of its own.
@@ -3395,7 +3402,7 @@ mod tests {
             assert!(surface < cut, "{body}");
         }
         assert!(wgsl.contains(
-            "return mat_foliage_gbuffer(m, n, in.cur_clip, in.prev_clip, gb_model_word(0u, 0u));"
+            "return mat_foliage_gbuffer(m, n, in.cur_clip, in.prev_clip, gb_model_word(0u, 64u));"
         ));
     }
 

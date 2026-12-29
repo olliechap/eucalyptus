@@ -4050,7 +4050,7 @@ Still open: the map's draw time in a full city is VER-20's.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | ENV-34 | todo |
+| P5 | M | ENV-34 | review |
 
 **Goal.** A material, a terrain layer and a shading model say how much water, puddle and snow they take, and nothing shows a puddle or snow it should not:
 no mirrors on grass, no white shoulders. A game that says nothing gets better pictures with no work.
@@ -4092,6 +4092,21 @@ no mirrors on grass, no white shoulders. A game that says nothing gets better pi
 **Done when.** The tests; `cargo test -p` for each crate touched; `web-storage` (targets rewritten by its tool only); the affected gate.
 **Review.** To VER-23: grass, a crowd and a face in rain and in snow. To VER-20: the pass's time, which now reads two more bindings a pixel.
 **The implementer must not** widen or add a target, add a material graph output, touch a translucent module, or let the pass write occlusion, emissive, ids, motion or depth.
+**Built (review).**
+- As the Change says. Porosity given by a material is still nothing on metal. A material's nine bits are put in at upload and are
+  not part of `material_flags`, so setting them remakes no draw table.
+- A pixel whose surface refuses what lies there is discarded, so it keeps its bits. A model that stays dry is discarded before
+  anything else is read.
+- `mat_terrain_gbuffer` is unchanged: `euc_terrain_render` gathers the refused shares beside the blend and writes the word after it.
+- `FLAG_MOVES` shows in `GpuScene::flags`, so three assertions of a crowd member's exact flags in `euc_char_render`'s `crowds.rs` and
+  `ecs.rs` name it too.
+
+**Tests as built.** `euc_renderer`: `material_weather_packs`, `the_wgsl_matches_the_twin` (now with every source of `takes`),
+`a_refused_share_comes_back_within_half_a_seventh`, `a_surface_keeps_what_it_refuses`. `euc_env_render` `tests/wetness.rs`: those named above,
+`a_default_world_keeps_env34s_bits` as `what_a_default_material_takes_is_all_of_it`. The virtual path is
+`composed_pages_hold_what_the_layers_refuse` in `euc_terrain_render`'s `tests/vt.rs`; the material's way to the scene
+`a_materials_weather_reaches_the_scene_and_an_instance_overrides_it` in `euc_materials`.
+
 **Ruling.** `reviews/p5/env35-42-ruling.md`, item 2.
 **Spec.** [environment.md](../../modules/rendering/environment.md), "Water" and "Weather on surfaces".
 
