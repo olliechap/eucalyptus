@@ -92,6 +92,22 @@ These are the player's settings, and the quality presets set them. The rows are 
 | Shadows stop a little way off | `r.shadow.distance_m` |
 | You cannot tell which part is wrong | `client.features.light_debug(mode)`, which draws one part of the lighting |
 
+## Light in rooms
+
+`eucalyptus-cook light bake --list` gives each interior of the world file an atlas for its lightmapped meshes and
+light probes of its own for everything else in it: characters, props, sprites and fog. They come and go with the
+room, so you call nothing. They are read with `r.gi.method` `baked`, and by the other methods where those have no
+answer.
+
+- Let an interior's `bounds` reach to the outer face of its walls and no farther. What is in the bounds is lit by
+  the room, so a bit of street in them gets the room's light.
+- Make a flat of several rooms one interior. Light then passes between its rooms through their doors, and also a
+  little through the walls between them.
+- A door is baked open unless it is a static mesh of the world.
+- At an open door the light changes in one line across the doorway, where the bounds end.
+- Baked by an older engine, a room takes the light of the outdoor probes round it, and daylight shows along its
+  walls. Bake again.
+
 ## Leaves and other thin things
 
 A leaf card is one flat surface seen from both sides. By default its back takes the light of its own side, so a

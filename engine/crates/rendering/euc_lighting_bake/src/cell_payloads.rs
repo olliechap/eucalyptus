@@ -8,7 +8,7 @@
 //! checks), so they are the same on every machine and worker count; no cook step is added, and
 //! no step's version or bytes change.
 //!
-//! An interior with a baked atlas gets the same two kinds (WPART-46), its index without probes:
+//! An interior gets the same two kinds (WPART-46), for its own probes (LGT-67) and its atlas:
 //! `baked_lighting/interior/<id>` and `baked_lighting/interior/<id>/<key>`.
 //!
 //! A cell with baked captures also gets a `reflection_captures` index ([`StreamedCaptures`]) and
@@ -224,8 +224,8 @@ pub fn baked_cell_payloads(
     Ok(out)
 }
 
-/// The payloads of one interior's bake (WPART-46): an index without probes, then a key payload a
-/// time key; nothing for an interior without lightmaps. `keys` as [`baked_cell_payloads`] takes
+/// The payloads of one interior's bake (WPART-46): its index, then a key payload a time key; nothing
+/// for an interior with neither probes nor lightmaps. `keys` as [`baked_cell_payloads`] takes
 /// them.
 pub fn baked_interior_payloads(
     world: AssetId,
@@ -234,18 +234,19 @@ pub fn baked_interior_payloads(
 ) -> Result<Vec<InteriorPayload>, BakeError> {
     let interior = bake.interior;
     let bad = |why: String| BakeError::BadSettings(format!("interior {}: {why}", interior.0));
-    if bake.lightmaps.is_empty() {
+    for baked in [bake.probes.len(), bake.lightmaps.len()] {
+        if baked != 0 && baked != keys.len() {
+            return Err(bad(format!(
+                "{} key directions for {baked} baked keys",
+                keys.len()
+            )));
+        }
+    }
+    if bake.probes.is_empty() && bake.lightmaps.is_empty() {
         return Ok(Vec::new());
     }
-    if keys.len() != bake.lightmaps.len() {
-        return Err(bad(format!(
-            "{} key directions for {} baked keys",
-            keys.len(),
-            bake.lightmaps.len()
-        )));
-    }
     let baked = Baked {
-        probes: &[],
+        probes: &bake.probes,
         lightmaps: &bake.lightmaps,
         receiver_instances: &bake.receiver_instances,
         caster_instances: &bake.caster_instances,

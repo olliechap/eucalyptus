@@ -5252,8 +5252,7 @@ interior), `src/statics.rs` (`interior_instance`). Tests as above.
   moved. `xtask ci` was not run for this WP alone.
 
 **Still open:**
-- Within one probe spacing of an outside wall, what is lit by probes (characters, meshes without lightmap
-  UVs, fog) still takes daylight from outside: LGT-67.
+- Done, a room has probes of its own: LGT-67.
 - Done for worlds the two commands cook: LGT-66.
 - Moving a chair retraces the probes of every cell within the margin, and their lightmaps, not the room's
   alone, because they share the light.

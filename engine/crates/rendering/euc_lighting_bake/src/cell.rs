@@ -12,9 +12,11 @@
 //! rebake after an edit traces again only the cells whose scene the edit changed.
 //!
 //! Interiors (WPART-46) are in every scene they come near: a room's walls and furniture shade the
-//! probes in it, which are its leaf cells'. [`interior_scene`] is the scene round one interior,
-//! and [`CellBaker::bake_interior`] bakes an atlas for its lightmapped meshes over it, which
-//! streams with the interior. A door that moves is no static mesh, so its opening is baked open.
+//! leaf cells' probes. [`interior_scene`] is the scene round one interior, and
+//! [`CellBaker::bake_interior`] bakes an atlas for its lightmapped meshes over it and probes of the
+//! room's own (LGT-67), which stream with the interior. What is in the room reads those and not its
+//! cells', whose neighbours are outside of the walls. A door that moves is no static mesh, so its
+//! opening is baked open.
 //!
 //! [`CellBaker::bake_cell`] bakes, per time-of-day key ([`TimeKey`]), a probe volume over the
 //! cell (`euc.lighting.probe_bake`) and, for the cell's lightmapped instances (those whose cooked
@@ -50,6 +52,7 @@ use crate::{
     ProbeBaker, MAX_RAYS_PER_PROBE,
 };
 use euc_lighting::probes::MAX_PROBES;
+use euc_lighting::ProbeVolume;
 
 /// Most time-of-day keys a bake takes (the module spec's example: 8 keys interpolated).
 pub const MAX_TIME_KEYS: usize = 8;
@@ -238,14 +241,16 @@ pub struct CellScene {
     pub own_triangles: usize,
 }
 
-/// An interior's bake scene and what is baked over it (WPART-46): its own lightmapped meshes. The
-/// probes that light the rest of the room are its leaf cells'.
+/// An interior's bake scene and what is baked over it (WPART-46): its own lightmapped meshes, and
+/// its own probes for the rest of the room (LGT-67).
 #[derive(Clone, Debug, PartialEq)]
 pub struct InteriorScene {
     pub interior: InteriorId,
     pub host: CellId,
     /// Lit by the first key; its origin is the middle of the interior's bounds.
     pub scene: BakeScene,
+    /// The room's probe grid, all of it in the bounds; rays and seed from the settings.
+    pub probes: ProbeBakeSettings,
     /// The interior's lightmapped instances.
     pub receivers: LightmapReceivers,
     /// Each receiver instance's index in the interior's `static_meshes` payload, in order.
@@ -485,10 +490,12 @@ pub fn interior_scene<B: AsRef<[u8]>>(
     let own = Own::Interior(interior);
     let gathered = gather(manifest, content, settings, origin, reach_world, own)?;
     gathered.scene.check().map_err(|e| bad(e.to_string()))?;
+    let probes = room_probe_grid(min, max, settings).map_err(|e| bad(e.to_string()))?;
     Ok(InteriorScene {
         interior,
         host: record.host,
         scene: gathered.scene,
+        probes,
         receivers: gathered.receivers,
         receiver_instances: gathered.receiver_instances,
         caster_instances: gathered.caster_instances,
@@ -819,6 +826,73 @@ fn probe_grid(
     Ok(probes)
 }
 
+/// Most probes a room has.
+const MAX_ROOM_PROBES: u64 = 4096;
+
+/// Probes in a room of these bounds (LGT-67), from half the finest spacing of a cell's up, until
+/// the room has few enough. They stand in its middle: all inside, none farther than half a spacing
+/// from a wall beside it, and no layer above.
+fn room_probe_grid(
+    min: DVec3,
+    max: DVec3,
+    settings: &CellBakeSettings,
+) -> Result<ProbeBakeSettings, BakeError> {
+    let extent = [max.x - min.x, max.y - min.y, max.z - min.z];
+    let mut spacing = settings.min_spacing_m * 0.5;
+    let dims = |s: f32| extent.map(|l| ((l / f64::from(s)).ceil() as u32).max(1));
+    while dims(spacing)
+        .iter()
+        .map(|n| u64::from(*n))
+        .fold(1, u64::saturating_mul)
+        > MAX_ROOM_PROBES
+    {
+        spacing *= 2.0;
+    }
+    let dims = dims(spacing);
+    let first = |axis: usize| 0.5 * (extent[axis] - f64::from(dims[axis] - 1) * f64::from(spacing));
+    let origin = WorldPos(DVec3::new(
+        min.x + first(0),
+        min.y + first(1),
+        min.z + first(2),
+    ));
+    let mut probes =
+        ProbeBakeSettings::new(origin, spacing, dims).with_rays(settings.rays_per_probe);
+    probes.seed = settings.seed;
+    probes.check()?;
+    Ok(probes)
+}
+
+/// Gives each buried probe of a room the light of the nearest one that is not, the lower index
+/// among equals: a read with no valid probe near it takes the sky. False if all are buried.
+fn fill_buried(volume: &mut ProbeVolume) -> bool {
+    let [nx, ny, _] = volume.dims;
+    let place = |i: usize| {
+        let i = i as u32;
+        [i % nx, i / nx % ny, i / (nx * ny)].map(i64::from)
+    };
+    let valid: Vec<usize> = (0..volume.len()).filter(|i| volume.valid[*i]).collect();
+    if valid.is_empty() {
+        return false;
+    }
+    for i in 0..volume.len() {
+        if volume.valid[i] {
+            continue;
+        }
+        let at = place(i);
+        let far = |j: &usize| -> i64 {
+            let to = place(*j);
+            (0..3).map(|a| (to[a] - at[a]) * (to[a] - at[a])).sum()
+        };
+        let from = *valid.iter().min_by_key(|j| (far(j), **j)).expect("some");
+        volume.probes[i] = volume.probes[from];
+        if !volume.shadow.is_empty() {
+            volume.shadow[i] = volume.shadow[from];
+        }
+        volume.valid[i] = true;
+    }
+    true
+}
+
 /// What one cell's bake made.
 #[derive(Clone, Debug)]
 pub struct CellBake {
@@ -869,6 +943,10 @@ impl CellBake {
 pub struct InteriorBake {
     pub interior: InteriorId,
     pub host: CellId,
+    /// One volume of the room's own per time key (LGT-67), its buried probes filled from their
+    /// neighbours; none when all of them are buried. `bytes` holds the filled volume, not what the
+    /// cache has.
+    pub probes: Vec<ProbeBakeCook>,
     /// One atlas per time key; none when the interior has no lightmapped instance.
     pub lightmaps: Vec<LightmapCook>,
     /// Each lightmap rect's instance, by its index in the interior's `static_meshes` payload.
@@ -882,18 +960,21 @@ pub struct InteriorBake {
 impl InteriorBake {
     /// Steps run or read.
     pub fn steps(&self) -> usize {
-        self.lightmaps.len()
+        self.probes.len() + self.lightmaps.len()
     }
 
     /// Steps read from the cache.
     pub fn cache_hits(&self) -> usize {
-        self.lightmaps.iter().filter(|c| c.cache_hit).count()
+        self.probes.iter().filter(|c| c.cache_hit).count()
+            + self.lightmaps.iter().filter(|c| c.cache_hit).count()
     }
 
     /// Steps whose double-cook sample baked them again and found other bytes.
     pub fn mismatches(&self) -> usize {
-        let bad = |c: &&LightmapCook| c.verified == Some(false);
-        self.lightmaps.iter().filter(bad).count()
+        let bad = |verified: &Option<bool>| *verified == Some(false);
+        let probes = self.probes.iter().map(|c| c.verified);
+        let lightmaps = self.lightmaps.iter().map(|c| c.verified);
+        probes.chain(lightmaps).filter(bad).count()
     }
 }
 
@@ -935,21 +1016,14 @@ impl CellBaker<'_> {
         let built = cell_scene(manifest, self.content, cell, settings)?;
         let mut out = CellBake {
             cell,
-            probes: Vec::with_capacity(settings.keys.len()),
+            probes: Vec::new(),
             lightmaps: Vec::new(),
             receiver_instances: built.receiver_instances.clone(),
             caster_instances: built.caster_instances.clone(),
             channel_lights: channel_lights(&built.scene, &built.point_sources),
             captures: Vec::with_capacity(built.captures.len()),
         };
-        let probes = ProbeBaker {
-            runner: self.runner,
-        };
-        for key in &settings.keys {
-            let mut scene = built.scene.clone();
-            apply_key(&mut scene, key);
-            out.probes.push(probes.bake(&scene, &built.probes)?);
-        }
+        out.probes = self.probes(&built.scene, &built.probes, settings)?;
         out.lightmaps = self.lightmaps(&built.scene, &built.receivers, settings)?;
         if settings.capture_samples > 0 && !built.captures.is_empty() {
             let suns: Vec<V3> = settings
@@ -974,6 +1048,27 @@ impl CellBaker<'_> {
             }
         }
         Ok(out)
+    }
+
+    /// A volume a key of `grid` over `scene`.
+    fn probes(
+        &self,
+        scene: &BakeScene,
+        grid: &ProbeBakeSettings,
+        settings: &CellBakeSettings,
+    ) -> Result<Vec<ProbeBakeCook>, BakeError> {
+        let baker = ProbeBaker {
+            runner: self.runner,
+        };
+        let mut scene = scene.clone();
+        settings
+            .keys
+            .iter()
+            .map(|key| {
+                apply_key(&mut scene, key);
+                baker.bake(&scene, grid)
+            })
+            .collect()
     }
 
     /// An atlas a key for `receivers` over `scene`; none without receivers or with lightmaps off.
@@ -1003,7 +1098,7 @@ impl CellBaker<'_> {
             .collect()
     }
 
-    /// Bakes one interior's lightmaps (WPART-46). Its probes and captures are its cells'.
+    /// Bakes one interior's lightmaps (WPART-46) and probes (LGT-67). Its captures are its cells'.
     pub fn bake_interior<B: AsRef<[u8]>>(
         &self,
         manifest: &WorldManifest<B>,
@@ -1011,9 +1106,23 @@ impl CellBaker<'_> {
         settings: &CellBakeSettings,
     ) -> Result<InteriorBake, BakeError> {
         let built = interior_scene(manifest, self.content, interior, settings)?;
+        let mut probes = self.probes(&built.scene, &built.probes, settings)?;
+        // After the cached step, so that its bytes are a cell's. Which are buried is the scene's,
+        // so every key fills the same ones from the same.
+        for cook in &mut probes {
+            if cook.volume.valid.iter().all(|v| *v) {
+                continue;
+            }
+            if !fill_buried(&mut cook.volume) {
+                probes.clear();
+                break;
+            }
+            cook.bytes = cook.volume.to_bytes();
+        }
         Ok(InteriorBake {
             interior,
             host: built.host,
+            probes,
             lightmaps: self.lightmaps(&built.scene, &built.receivers, settings)?,
             channel_lights: channel_lights(&built.scene, &built.point_sources),
             receiver_instances: built.receiver_instances,
@@ -1054,6 +1163,70 @@ impl CellBaker<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// LGT-67: from a cupboard to a hall, probes 1 m apart or as many times doubled as it takes, all
+    /// in the room, evenly, and a wall never farther than half a spacing.
+    #[test]
+    fn a_rooms_probes_are_all_in_it() {
+        let settings = CellBakeSettings::new(Vec::new());
+        let sizes = [0.5, 0.9, 1.0, 2.7, 6.0, 15.9, 17.0, 40.0];
+        let min = [-1000.3, 7.2, 55.5];
+        for x in sizes {
+            for y in sizes {
+                for z in sizes {
+                    let size = [x, y, z];
+                    let corner = |k: f64| {
+                        let at = |a: usize| min[a] + k * size[a];
+                        DVec3::new(at(0), at(1), at(2))
+                    };
+                    let got = room_probe_grid(corner(0.0), corner(1.0), &settings).unwrap();
+                    let s = f64::from(got.spacing_m);
+                    let doublings = s.log2();
+                    assert!(
+                        doublings >= 0.0 && doublings.fract() == 0.0,
+                        "{size:?}: {s}"
+                    );
+                    assert!(got.count() <= MAX_ROOM_PROBES, "{size:?}");
+                    if s > 1.0 {
+                        let finer: f64 = size.iter().map(|l| (l * 2.0 / s).ceil()).product();
+                        assert!(finer > MAX_ROOM_PROBES as f64, "{size:?} fits a finer grid");
+                    }
+                    let o = got.origin.0;
+                    for (a, first) in [o.x, o.y, o.z].into_iter().enumerate() {
+                        let low = first - min[a];
+                        let last = first + s * f64::from(got.dims[a] - 1);
+                        let high = min[a] + size[a] - last;
+                        assert!(low > 0.0 && low <= s / 2.0 + 1e-9, "{size:?}: {low}");
+                        assert!((low - high).abs() < 1e-9, "{size:?}: {low} and {high}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn buried_probes_take_the_nearest_ones_light() {
+        let mut v = ProbeVolume::new(WorldPos(DVec3::new(0.0, 0.0, 0.0)), 1.0, [3, 2, 2]);
+        for (i, p) in v.probes.iter_mut().enumerate() {
+            p.coeffs[0] = [i as f32; 3];
+        }
+        v.shadow = (0..12).map(|i| [i as f32, 0.0, 0.0, 0.0]).collect();
+        v.valid = vec![false; 12];
+        let untouched = v.clone();
+        assert!(!fill_buried(&mut v));
+        assert_eq!(v, untouched);
+        // Probes (1, 0, 0) and (2, 1, 1).
+        v.valid[1] = true;
+        v.valid[11] = true;
+        assert!(fill_buried(&mut v));
+        assert!(v.valid.iter().all(|v| *v));
+        let from = v.probes.iter().map(|p| p.coeffs[0][0] as u32);
+        // (2, 0, 1), index 8, is 2 from the one and 1 from the other; (1, 0, 1) is 1 from the
+        // first; (1, 1, 0) too; (2, 1, 0) is 2 from one and 1 from the other.
+        let want = [1, 1, 1, 1, 1, 11, 1, 1, 11, 1, 11, 11];
+        assert_eq!(from.collect::<Vec<_>>(), want);
+        assert!(v.shadow.iter().zip(want).all(|(s, w)| s[0] == w as f32));
+    }
 
     #[test]
     fn the_disc_corners_are_unit_and_even() {

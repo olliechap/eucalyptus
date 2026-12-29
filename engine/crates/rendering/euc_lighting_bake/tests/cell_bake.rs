@@ -835,6 +835,8 @@ struct House {
     material: AssetId,
     /// A crate in the room, this far along it.
     crate_x: Option<f32>,
+    /// A cube of this size with its low corner here in the room.
+    block: Option<(Vec3, f32)>,
     /// The same room again in C, always with the same crate.
     far_room: bool,
     /// The lamp is in a payload of the interior's own.
@@ -849,6 +851,7 @@ const HOUSE: House = House {
     floor: true,
     material: RED,
     crate_x: None,
+    block: None,
     far_room: false,
     lamp_on_interior: false,
 };
@@ -887,6 +890,10 @@ impl House {
         if let Some(x) = crate_x {
             let p = low.offset(Vec3::new(x, 0.25, 4.0));
             meshes.push(placed(BOX, self.material, p, Vec3::new(0.5, 0.5, 0.5)));
+        }
+        if let Some((corner, size)) = self.block {
+            let size = Vec3::new(size, size, size);
+            meshes.push(placed(BOX, self.material, low.offset(corner), size));
         }
         if self.floor {
             let p = low.offset(Vec3::new(1.0, FLOOR_Y, 1.0));
@@ -1269,7 +1276,7 @@ fn an_edit_in_a_room_retraces_the_room_and_its_neighbourhood() {
         rooms.iter().map(|r| r.interior).collect::<Vec<_>>(),
         [ROOM, FAR_ROOM]
     );
-    assert!(rooms.iter().all(|r| (r.steps(), r.cache_hits()) == (1, 0)));
+    assert!(rooms.iter().all(|r| (r.steps(), r.cache_hits()) == (2, 0)));
     let (cells, rooms) = bake(2.0);
     let cell = |x| cells.iter().find(|c| c.cell == leaf(x)).unwrap();
     assert_eq!(cell(A).cache_hits(), 0);
@@ -1296,8 +1303,12 @@ fn a_rooms_bake_is_the_same_bytes_on_any_worker_count() {
             content: &content,
         };
         let baked = baker.bake_interior(&manifest, ROOM, &settings).unwrap();
+        // Again, all of it from the cache.
+        let again = baker.bake_interior(&manifest, ROOM, &settings).unwrap();
+        assert_eq!((again.steps(), again.cache_hits()), (2, 2));
+        assert_eq!(again.probes[0].bytes, baked.probes[0].bytes);
         let _ = std::fs::remove_dir_all(dir);
-        assert_eq!(baked.mismatches(), 0);
+        assert_eq!((baked.cache_hits(), baked.mismatches()), (0, 0));
         let world = AssetId(0xe0c4);
         let payloads = baked_interior_payloads(world, &baked, &[Vec3::Y]).unwrap();
         (baked, payloads)
@@ -1305,12 +1316,16 @@ fn a_rooms_bake_is_the_same_bytes_on_any_worker_count() {
     let ((one, a), (four, b)) = (bake(1, 0), bake(4, 100));
     assert_eq!(one.lightmaps[0].bytes, four.lightmaps[0].bytes);
     assert_eq!(four.lightmaps[0].verified, Some(true));
+    assert_eq!(one.probes[0].bytes, four.probes[0].bytes);
+    assert_eq!(four.probes[0].verified, Some(true));
     assert_eq!(a, b);
-    // An index without probes, and the one key's atlas.
+    // The index, and the one key's probes and atlas.
     assert_eq!(a.len(), 2);
     assert!(a.iter().all(|p| p.interior == ROOM));
     let index = euc_lighting::BakedCellLighting::decode(&a[0].bytes).unwrap();
-    assert!(index.probes.is_none());
+    assert_eq!(index.probes.unwrap().dims, [6, 4, 6]);
+    let key = euc_lighting::BakedKeyLighting::decode(&a[1].bytes).unwrap();
+    assert_eq!(key.probes.as_ref(), Some(&one.probes[0].volume));
     assert_eq!(index.receivers.len(), 1);
     assert_eq!(index.receivers[0].instance, 7);
     assert_eq!(index.casters.len(), 7);
@@ -1319,16 +1334,98 @@ fn a_rooms_bake_is_the_same_bytes_on_any_worker_count() {
 }
 
 #[test]
-fn a_room_without_lightmap_uvs_bakes_nothing() {
+fn a_room_without_lightmap_uvs_bakes_its_probes() {
     let house = House {
         floor: false,
         ..HOUSE
     };
     let baked = bake_room(house, &quick(vec![sunny()]), "bare");
-    assert_eq!(baked.steps(), 0);
+    assert_eq!((baked.probes.len(), baked.lightmaps.len()), (1, 0));
     assert_eq!(baked.caster_instances.len(), 6);
     let payloads = baked_interior_payloads(AssetId(1), &baked, &[Vec3::Y]).unwrap();
+    assert_eq!(payloads.len(), 2);
+    let index = euc_lighting::BakedCellLighting::decode(&payloads[0].bytes).unwrap();
+    assert!(index.probes.is_some() && index.lightmap.is_none());
+    assert!(index.receivers.is_empty() && index.casters.is_empty());
+    assert!(baked_interior_payloads(AssetId(1), &baked, &[Vec3::Y; 2]).is_err());
+}
+
+/// LGT-67: a room full of stone has no probes of its own.
+#[test]
+fn a_room_whose_probes_are_all_buried_bakes_nothing() {
+    let house = House {
+        walls: Walls::None,
+        floor: false,
+        block: Some((Vec3::new(-1.0, -1.0, -1.0), 8.0)),
+        ..HOUSE
+    };
+    let baked = bake_room(house, &quick(vec![sunny(); 2]), "stone");
+    assert_eq!(baked.steps(), 0);
+    let payloads = baked_interior_payloads(AssetId(1), &baked, &[Vec3::Y; 2]).unwrap();
     assert!(payloads.is_empty());
+}
+
+/// The light each probe of a room holds.
+fn room_light(bake: &InteriorBake) -> Vec<f32> {
+    let volume = &bake.probes[0].volume;
+    assert!(volume.valid.iter().all(|v| *v));
+    let light = |sh: &euc_lighting::probes::ShL2| sh.coeffs[0].iter().sum();
+    volume.probes.iter().map(light).collect()
+}
+
+/// LGT-67: no daylight is in any of a sealed room's probes, nor in those that stood in a crate and
+/// were filled.
+#[test]
+fn a_sealed_rooms_probes_are_dark() {
+    let mut settings = quick(vec![sunny()]);
+    settings.rays_per_probe = 256;
+    let open = House {
+        walls: Walls::None,
+        ..HOUSE
+    };
+    let open = room_light(&bake_room(open, &settings, "open"));
+    let least = open.iter().copied().fold(f32::MAX, f32::min);
+    assert!(least > 0.1, "{open:?}");
+    let block = (Vec3::new(1.0, 0.25, 2.75), 2.0);
+    for (block, buried) in [(None, 0), (Some(block), 8)] {
+        let house = House { block, ..HOUSE };
+        let (manifest, content) = house.build();
+        let scene = interior_scene(&manifest, &content, ROOM, &settings).unwrap();
+        let raw = bake_probe_volume(&scene.scene, &scene.probes).unwrap();
+        assert_eq!(raw.valid.iter().filter(|v| !**v).count(), buried);
+        let baked = bake_room(house, &settings, "sealed");
+        assert_eq!(baked.probes[0].volume.dims, [6, 4, 6]);
+        for light in room_light(&baked) {
+            assert!(light.abs() <= least * 0.005, "{light} against {least}");
+        }
+        let bytes = &baked.probes[0].bytes;
+        let read = euc_lighting::ProbeVolume::from_bytes(bytes).unwrap();
+        assert_eq!(read, baked.probes[0].volume);
+    }
+}
+
+/// LGT-67: a room's probes hold the light of its panel, most below it, and see its lamp and not the
+/// sun.
+#[test]
+fn a_lamp_in_the_room_is_in_its_probes() {
+    let mut settings = quick(vec![sunny()]);
+    settings.rays_per_probe = 256;
+    let house = House {
+        lamp: true,
+        ..HOUSE
+    };
+    let lit = bake_room(house, &settings, "lit");
+    let dark = bake_room(HOUSE, &settings, "unlit");
+    let most = |light: &[f32]| light.iter().copied().fold(0.0, f32::max);
+    let (light, unlit) = (room_light(&lit), room_light(&dark));
+    assert!(most(&light) > 0.01 && most(&light) > 100.0 * most(&unlit));
+    assert!(light.iter().all(|l| *l > 0.0), "{light:?}");
+    let volume = &lit.probes[0].volume;
+    assert_eq!((volume.shadow_sun, volume.shadow_points), (true, 1));
+    assert!(volume.shadow.iter().all(|s| (s[0], s[1]) == (0.0, 1.0)));
+    let payloads = baked_interior_payloads(AssetId(1), &lit, &[Vec3::Y]).unwrap();
+    let index = euc_lighting::BakedCellLighting::decode(&payloads[0].bytes).unwrap();
+    assert_eq!(index.channel_lights[0].cell, leaf(A).to_bits());
 }
 
 #[test]

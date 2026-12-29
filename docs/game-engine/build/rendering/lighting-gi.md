@@ -8461,7 +8461,7 @@ Implementation status); [world-partition.md](../../modules/world/world-partition
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | WPART-46, LGT-37 | todo |
+| P5 | M | WPART-46, LGT-37 | review |
 
 **Goal.** What is lit by probes in a room takes its light from probes in that room, so no daylight comes through its
 walls: characters, props without lightmap UVs, reflections that fall back to probes, particles and fog. Outside of rooms
@@ -8592,6 +8592,143 @@ without rooms are those from before; the bench is as said; the usual gate passes
 
 **Review.** The Decision Maker, with the gate's figures, the bench, the step at the door, and three pictures: the room
 at noon before and after, and the door.
+
+**Built (review).** Steps 1 to 8. Tests as in the table, but:
+- The reader against its twin with rooms is `rooms_match_their_twin`, with four rooms, one of them over a cell
+  without a page. That nothing changes without rooms is in it and in `the_paged_reader_matches_its_twin`: the
+  buffer of `build` is the table, the pages and nothing else, and reads after the rooms have gone are those from
+  before, to the bit.
+- `a_rooms_probes_are_all_in_it` is a unit test of the grid in `cell.rs`, over 512 sizes.
+- In `baked_lighting.rs` the coming and going is in `a_rooms_atlas_and_probes_come_and_go_with_it`, and the index
+  without probes in `a_room_baked_without_probes_still_loads`.
+- New: `the_smallest_room_comes_first`, `the_shaders_choose_a_room_alike` (the two shaders' text),
+  `buried_probes_take_the_nearest_ones_light`, `a_room_whose_probes_are_all_buried_bakes_nothing`.
+
+Each change by hand of the table fails its test.
+
+| Measured (lavapipe) | |
+|---|---|
+| The gate, brightest pixel of slabs and walls against a slab in the sun | 0.000 %, deferred and forward; 82.8 and 84.9 % without the room's page |
+| Outer faces | The same to the bit |
+| Resolve, five runs of five in turn with the commit before, median and range | Paged 2.931 ms (2.911 to 3.154) against 2.931 (2.893 to 3.145) |
+| With 1, 4 and 16 rooms over the cell | 2.971 (2.959 to 3.227), 3.151 (3.065 to 3.342), 3.527 (3.485 to 3.842): 1, 8 and 20 % more |
+| A room of 6 by 4 by 6 m, one key, 1,024 rays | 144 probes in 0.27 s on 4 cores; a page of 20,784 bytes, 8,420 on disk |
+| The step at a door in the noon sun, on a white plank | 3.667 to 1.758, 52 % (1.5 % with the cells' probes) |
+| The same in the shade | 0.548 to 0.153, 72 % (8.6 %) |
+
+`measure_probe_pages` and `measure_a_room_with_an_open_door` print them; the second writes the pictures too.
+
+**Differs.**
+- D4 gave as its reason that both sides are near each other at an opening. They are not: the room's first probe
+  stands half a metre behind the wall. The step stays, by `reviews/lgt67-door-ruling.md`; LGT-69 blends it.
+- The shaders look a point's page up once and remember it (`own_page` round `find_own_page`). Without that 16
+  rooms cost 41 %. The twin has no need of it.
+- `InteriorScene` gains `probes`, the room's grid. The bytes of an `InteriorBake`'s volume are the filled one's,
+  not the cache's.
+- An interior with no mesh at all has probes too, so it has payloads now.
+- `light_bake`'s answer has `probe_volumes` for an interior.
+- A sprite is lit as a surface that faces the viewer, so near a wall it may read the room it faces into.
+
+**Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("Baked fallback", Implementation status);
+[world-partition.md](../../modules/world/world-partition.md) ("Interiors and portals", Implementation status).
+
+### LGT-69 Light goes through a doorway without a step
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | LGT-67 | todo |
+
+**Goal.** Where a room's own probes begin at an open door, what is lit by probes changes over a metre and not in a line.
+Walls still stop light, a closed door does too, and every read outside of a room is what it was, to the bit.
+
+**Read first.** `reviews/lgt67-door-ruling.md`, `reviews/lgt67-ruling.md`. `own_page`, `paged_sh`, `paged_visibility`
+in `euc_lighting/src/shaders.rs`, their twins in `euc_renderer`, the room lists in `probe_pages.rs`; `PortalRecord`,
+`portal_openness` and `portal_sealed` in `euc_world/src/portal.rs`; `corners` in `src/view.rs`; `sync` in
+`euc_world_render/src/baked_lighting.rs`.
+
+**API.**
+
+    // euc_lighting
+    pub struct ProbeOpening {
+        pub centre: WorldPos,
+        pub normal: Vec3,              // either way; the box says which side is in
+        pub half_extents: [f32; 2],    // width, height
+        pub to_room: Option<u64>,      // None: outside
+        pub open: f32,                 // 0 to 1
+    }
+    impl LightingHandle {
+        pub fn set_probe_room_openings(&self, room: u64, openings: &[ProbeOpening]) -> Result<(), LightingError>;
+    }
+
+**The layout.** The unused word of a room's second entry becomes the entry index of the room's openings, 0 for none.
+That block is one entry with their number in `x`, then four entries an opening: the centre on the box's edge, and the
+bits of the other room's page (`PROBE_NO_PAGE`: the leaf's page at the point); the normal into the room, and half the
+width; the width's axis, and half the height; the share it is open, and 1 or one half for D2.
+
+**The weight** of a point `q` in the room, for an opening with centre `c`, normal `n` into the room, axes `u` and `v`:
+
+    d = max(dot(q - c, n), 0)
+    out = max(|dot(q - c, u)| - half_width, |dot(q - c, v)| - half_height, 0)
+    w = share * open * max(1 - d / 1.0, 0) * (d > 0 ? max(1 - out / (0.5 * d), 0) : (out > 0 ? 0 : 1))
+
+The axes are those of `corners` in `euc_world/src/view.rs`: the height as near to straight up as the normal allows.
+The record does not say how a hatch is turned (`|n.y| > 0.99`). Sight takes the square that holds it; light takes the
+square that is in it whichever way it is turned, half a side being the smaller half extent over √2, so that none comes
+through the floor beside it.
+
+**Steps.**
+
+1. **The twin.** `own_page` gives the page and, when it is a room's, the opening with the greatest weight, its page and
+   that weight; the first of two equal ones. `paged_sh` and `paged_visibility` mix the two pages' results by it. A page
+   without an answer counts for nothing, and the other for all. A light that the other page's channels do not hold is
+   seen whole by it, as at a border between cells today.
+2. **Both shaders**, term for term. The weight is kept beside the page that `own_page` remembers.
+3. **The pages.** Openings are written with the lists, and again when a page moves, a room comes or goes, or `open`
+   changes. A room whose neighbour is not loaded reads the leaf's page through that opening. At placing, a centre that
+   is not on the box is moved along the normal to the box's nearest face. More than 4: the largest by area, then in
+   order. Refused: what is not finite, no normal, a size of 0.
+4. **Streaming.** With a room, its portals from the partition's graph, those that lead into it from other rooms too,
+   with openness, 0 while sealed. `sync` hands them over again when one has changed by 0.02, or is 0 or 1 and was not.
+5. **Measure**, then the texts.
+
+**Tests.**
+
+| Test | Shows | By hand, must fail |
+|---|---|---|
+| `forward_light.rs`, unit: `an_opening_blends_only_its_doorway` | The weight at the edge, at 0.5 and 1 m, beside the jamb at several depths, behind the wall; half open; closed. Two rooms: one half from both sides at the edge | The rectangle not widened, or widened by all of the depth |
+| Same: `a_hatch_and_a_slanted_door` | Openings in a floor and in a wall at 30° | |
+| `probe_pages.rs`: the reader against its twin, with openings | GPU and twin, coefficients and visibility | One shader with another depth |
+| Same: `without_openings_nothing_changes` | The buffer and the results of LGT-67, bit for bit | |
+| Same: `an_opening_follows_its_door` | `open` from 1 to 0 and back, the other room gone and back, a repack | A stale page after the repack |
+| `baked_lighting.rs`: `light_goes_through_a_doorway_without_a_step` | The gate, below | `share` 0 |
+| Same: `a_sealed_room_is_dark_at_noon`, with a closed door in the manifest | LGT-67's gate holds as it is | Openness not read |
+
+**The gate**, along LGT-67's plank, a reading every 10 cm: at the box's edge at most 3 %; from each reading to the
+next at most 12 % of the light outside; inside, never up again by more than 2 %. The same for the door away from the
+sun. Outside of the box the picture is LGT-67's, bit for bit. On the inner face of the wall with the door, from 20 cm
+beside the jambs on, too.
+
+**Bench.** No entry. `measure_probe_pages`, medians of 5 runs in turn: with no rooms and with rooms without openings
+at most 5 % over LGT-67; 16 rooms with 4 openings each printed, for a view that is not in a doorway and for one that
+is. More than 15 % over 16 rooms without: send the figures.
+
+**Settings, goldens, formats, bakes.** None. No payload changes, and a world baked for LGT-67 needs no new bake.
+
+**The rest.** *Module spec*: the limit about doors goes, and what is below comes. *Guide*: a portal is what lets light
+go through smoothly; an opening without one steps. *`progress.md`*.
+
+**Limits to write down.** A door is baked open, so a room behind a closed one keeps the light that came in by it. The
+light a metre into a room is a mix and not measured light. Two doorways that meet in a corner may show a line between
+them. An opening without a portal steps, and so does the rim of a hatch.
+
+**Not in it.** Leaf probes that stand in rooms. Probes for closed doors. Windows, unless a game gives them portals. A
+closer grid at doors.
+
+**Done when.** The gate and the tests hold, the changes by hand fail as told, the bench is as said, the usual gate
+passes.
+
+**Review.** The Decision Maker, with both lines before and after, the bench, and three pictures: the door from outside
+and from inside, and a character-high post standing in the doorway.
 
 ### LGT-68 A world file's lamps, lightmap UVs and materials reach the bake
 
