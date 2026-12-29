@@ -896,11 +896,12 @@ fn begins_anew_on_another_way() {
     assert_eq!(at(&mut turns, aside), anew);
 }
 
-/// Of two that are to turn round beside each other the one that is further on goes first.
+/// Of two that are to turn round beside each other the one that is further on goes first: the
+/// other drives on from it, and waits where its way begins too near for that.
 #[test]
 fn waits_for_one_that_is_further_on() {
     // For so long, with its nose to the north on a way to the south, and another there.
-    let after = |x: f32, z: f32, south: bool, seconds: f32| {
+    let on = |begins: f32, x: f32, z: f32, south: bool, seconds: f32| {
         let mut state = PursuitState::default();
         let mut found = VehicleInput::default();
         for _ in 0..=(seconds / DT) as usize {
@@ -909,7 +910,7 @@ fn waits_for_one_that_is_further_on() {
                     at: pos(0.0, 0.0, z),
                     half_width_m: 5.0,
                 };
-                p.corridor = Box::leak(Box::new([point(-100.0), point(100.0)]));
+                p.corridor = Box::leak(Box::new([point(begins), point(100.0)]));
                 p.chaser.motion = north(0.0, 0.0, 0.0);
                 let mut other = p.neighbours[0];
                 other.body.motion = north(x, z, 0.0);
@@ -922,6 +923,12 @@ fn waits_for_one_that_is_further_on() {
         }
         found
     };
+    for seconds in [0.0, 2.4, 4.9] {
+        let drives = on(-100.0, 4.0, 1.0, false, seconds);
+        assert!(drives.brake == 0.0 && drives.throttle > 0.0 && drives.steer.abs() < 0.01);
+    }
+    assert_eq!(on(-100.0, 4.0, 1.0, false, 5.1).steer.abs(), 1.0);
+    let after = |x: f32, z: f32, south: bool, seconds: f32| on(-5.0, x, z, south, seconds);
     for seconds in [0.0, 1.2, 2.4] {
         let waits = after(4.0, 1.0, false, seconds);
         assert_eq!((waits.brake, waits.steer), (1.0, 0.0), "after {seconds} s");
@@ -930,7 +937,10 @@ fn waits_for_one_that_is_further_on() {
     assert_eq!(after(4.0, 1.0, false, 2.6).steer.abs(), 1.0);
     // Not for one behind it, one that is round, or one that is far enough off.
     for (x, z, south) in [(4.0, -1.0, false), (4.0, 1.0, true), (0.0, 8.0, false)] {
-        assert_eq!(after(x, z, south, 0.0).steer.abs(), 1.0, "{x}, {z}");
+        for begins in [-100.0, -5.0] {
+            let turns = on(begins, x, z, south, 0.0);
+            assert_eq!(turns.steer.abs(), 1.0, "{x}, {z}");
+        }
     }
 }
 

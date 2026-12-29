@@ -1069,7 +1069,7 @@ Roadmap: P1–P3 — · P4 **v1** car, motorbike, mount · P5 ↑ launch list, b
 
 **To do**
 - **P4 (v1):** car, motorbike, gravity cart, road traffic, a ridden mount; brush tyres, drivetrain, assists, aero, damage, LOD, AI riders, tuning panel; 150 active vehicles.
-- **P5:** law-response pursuit inputs (VEH-24, done; boxing in and stopping: VEH-29, done; its known limits: VEH-30, done; turning round on a way: VEH-31, done; holding more from behind: VEH-32; its tests' samples: VEH-33), 400 active vehicles within their budget (VEH-26).
+- **P5:** law-response pursuit inputs (VEH-24, done; boxing in and stopping: VEH-29, done; its known limits: VEH-30, done; turning round on a way: VEH-31, done; holding more from behind: VEH-32; its tests' samples: VEH-33; all come round: VEH-34; what is left: VEH-35), 400 active vehicles within their budget (VEH-26).
 - **P6 (v2):** networked at session scale with prediction, tyre wear, slipstream.
 - **P7 (v3):** fixed-wing plane, 800 vehicles.
 

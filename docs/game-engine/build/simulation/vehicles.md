@@ -2054,7 +2054,7 @@ It hangs on when the turn begins. With turns up to 0.5 s later 8 % are off by ov
 | Off the way by over 1 m by their own driving | none | 1, 1 | 2, 1 | **missed** |
 | Off by over 1 m | 2 of 16, 12.5 % | 61, 61 | 65, 66 | **missed** |
 | By over 6.5 m | none | 5, 5 | 11, 9 | **missed** |
-| All round, where the quarry gets away | 9 of 10 | 70 of 83, 67 of 81 | 67 of 81, 62 of 78 | **missed**, VEH-34 |
+| All round, where the quarry gets away | 9 of 10 | 70 of 83, 67 of 81 | 67 of 81, 62 of 78 | **missed**; met since VEH-34 |
 | Chasers that meet at over 9 m/s | none | 1, 2 | 4, 1 | **missed** |
 
 The one that leaves the way by itself (14 m wide, 12 m/s, the turn after 2.9 s) is shoved 6 m off together with the quarry, and goes 1.2 m further as it turns back. In 1,280 fresh runs a step the counts before and after are within two standard errors of each other.
@@ -2063,7 +2063,7 @@ In bends (`stays_on_its_way_in_bends`) 44 of 54 now hold the quarry, 41 before, 
 
 **How.** A chaser whose nose points against its way slows down beside the edge that it turns away from. It then goes round with its wheels at the stop, ahead and back by turns, and stops each time before a corner leaves the way or meets something. Beside an edge or a wreck where it cannot swing it goes straight first.
 A two-wheeler goes on until its circle fits. Something that it was not told of and that holds it makes it change after `stuck_s`. One that gets no further round for 5 s says that it is stuck, and goes on trying.
-Two that turn beside each other end nose to nose, so whoever is further on goes first. Before it begins, a chaser waits up to about 2.5 s for anything near it and further on that does not point along the way, a wreck, oncoming traffic and the quarry too. One that already turns does not wait, and two that are exactly level both go. A chaser reckons that a mate ahead of it on the way slows down as the quarry does.
+Two that turn beside each other end nose to nose, so whoever is further on goes first. Before it begins, a chaser waits up to about 2.5 s for anything near it and further on that does not point along the way, a wreck, oncoming traffic and the quarry too. One that already turns does not wait, and two that are exactly level both go. A chaser reckons that a mate ahead of it on the way slows down as the quarry does. Since VEH-34 one that waits drives on where there is room, and one that is shut in may go over the edge a little.
 
 **Limits that stay.** A quarry that turns off the way takes with it whoever holds that side; the two are locked together. On a way that is not about 1 m wider than the vehicle is long, the vehicle leaves it by what is missing.
 
@@ -2102,7 +2102,7 @@ The rates are under VEH-29 and VEH-31, the limits of the tests in `reviews/veh32
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | VEH-32 | todo |
+| P5 | S | VEH-32 | review |
 
 **Goal.** Where the quarry turns round and gets away, all four chasers are round within 30 s in 9 of 10 runs. Now it is 79 to 84 %. Filed by `reviews/veh32-ruling.md`.
 
@@ -2110,7 +2110,55 @@ The rates are under VEH-29 and VEH-31, the limits of the tests in `reviews/veh32
 
 **Tests.** `come_round_with_the_quarry` with 400 runs on both physics steps, on the longer road. No other count of that test gets worse by more than two standard errors.
 
+**Built.** They were held, not late: of three that were not round by 30 s, two were not by 45 either. Two that turned side by side on a 10 m way locked nose to nose across it, or one waited right beside another that turned and was in its way.
+
+- One that waits, with its nose still against the way, drives on from the other at up to 3 m/s and turns further along, where enough of the way is left.
+- One shut in for 2.5 s with another across the way beside it may go over the edge, aiming for no more than 0.5 m. It cannot tell another chaser from a wreck that stands askew.
+- One that drives at over 1 m/s and comes no further round, beside another that also drives, backs off. Two leaned on each other flank to flank and drove 202 m off the beginning of the way.
+
+Two versions failed a check, and no limit was moved. The first, with the first rule alone, had all round in 96 % of runs at two speeds; on eight fresh blocks at other speeds it was 87 %, 255 of 294. The third rule first began at 2 m/s, and a pair of SUVs got 37.9 m before the beginning of the way at 1.9 m/s, as they had before this package (36.7 m).
+
+Eight unseen blocks, both speeds of the test 0.58 to 1.03 m/s higher, 1,280 runs a step, on the two steps:
+
+| What | Limit a block of 160 | Engine's step | Rapier's step |
+|---|---|---|---|
+| All round, where the quarry gets away: 9 of 10 asked | at most 3 not | 114 of 120, 95 % | 142 of 151, 94 % |
+| Goes badly | at most 11 | 35 | 33 |
+| Off the way by over 1 m by their own driving | at most 3 | 1 | 1 |
+| Chasers that meet at over 9 m/s | at most 6 | 11 | 3 |
+| Pushed off by over 1 m | at most 40 | 186 | 198 |
+
+No block broke a limit. On the first eight, part of which the tuning used, all are round in 146 of 153 and 180 of 194. The code before had 209 of 258 and 232 of 278 there (82 %), so the quarry got away about one and a half times as often. SUVs as chasers, 160 runs on the engine's step with the final code: 29 of 30 all round, for 46 of 52; motorbikes 45 of 49, for 41 of 49; nothing else worse.
+
+Two side by side (`two_come_round_where_the_way_begins`), 120 pairs of cars and of SUVs from 0, 4 and 8 m/s, on the engine's step: pairs of which one is never round in 45 s went from 6 to 0 for the car and from 14 to 0 for the SUV. In return an SUV is over the edge by more than 1 m in 2 of 120, by 1.7 m at most, for none before; on Rapier's step in 4 of 120, for 4 before.
+
+Tried, and left out: waits of 5, 8 and 12 s before it turns after all (no better); one of a locked pair that turns back (no better). One that has driven on for 5 s says for a moment that it is stuck though nothing shuts it in.
+
+In debug the tests of `pursuit_box` take about 80 CPU minutes a physics step; BUILD-52 is to bring that down. What is left is VEH-35's.
+
+`waits_for_one_that_is_further_on` (`tests/pursuit.rs`) pinned the old rule, that one always waits. It now asks that it drives on where there is room, and that it waits as before where there is not.
+
+**Change.** `src/pursuit.rs`, `src/pursuit/turns.rs`, `tests/pursuit.rs`, `tests/pursuit_box.rs`, `tests/pursuit_turns.rs`.
+
 **Spec.** Evolution path v1 (P5); population's law response.
+
+### VEH-35 Pursuit: those that still do not come round cleanly
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | VEH-34 | todo |
+
+**Goal.** What VEH-34 found and did not cause. Filed by `reviews/veh34-ruling.md`. It blocks nothing.
+
+**Scope.**
+
+- Of 60 pairs of motorbikes side by side, 9 never both come round.
+- SUVs as chasers in `come_round_with_the_quarry` leave the way by themselves in 21 of 160 runs, motorbikes in 17.
+- On an 8 m way a car brushes a wreck that stands askew beside it in 3 of 15 places.
+
+**Tests.** `pursuit_turns` and `come_round_with_the_quarry` on both physics steps, with the vehicles above. No count of VEH-34 gets worse by more than two standard errors.
+
+**Spec.** Evolution path v1 (P5).
 
 ### VEH-33 Pursuit: tests that do not hang on their seeds
 

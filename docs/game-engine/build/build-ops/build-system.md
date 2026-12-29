@@ -2551,6 +2551,25 @@ be used for merges and the daily run, on its conditions.
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md) (CI graph).
 
+### BUILD-52 Physics tests that run faster in debug
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | BUILD-51 | todo |
+
+**Goal.** The pursuit tests take about 80 CPU minutes a physics step in debug and about 90 s in
+release. Bring the debug time down without fewer runs. Filed by `reviews/veh34-ruling.md`.
+
+**Scope.** Optimise `euc_physics`, `euc_vehicles` and what they spend their time in (`euc_math`,
+Rapier) in the profile the tests use, at level 1 or 2. Debug assertions and overflow checks stay on,
+and a test shows that they do. Measure the build time from clean and after a change to
+`euc_physics`, and the merge check, before and after. If the merge check does not get faster as a
+whole, bring it back.
+
+**Tests.** Every golden and the determinism double run are unchanged.
+
+**Spec.** [build-system.md](../../modules/build-ops/build-system.md) (CI graph).
+
 ## Module rules for implementers
 
 1. Shipping profiles never enable `editor` or `tools`, and `server-ship` never links a `client` crate.

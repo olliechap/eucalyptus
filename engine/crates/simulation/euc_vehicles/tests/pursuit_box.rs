@@ -864,11 +864,12 @@ fn come_round_with_the_quarry() {
             near,
             quarry.motion.linear.length(),
             round_s,
+            turned,
         )
     });
     let (mut bad, mut strays, mut rams, mut pushed) = (0, 0, 0, 0);
-    let (mut away, mut there) = (0, 0);
-    for ((half, speed, turns_s, side), ((off, own), mates, near, goes, round)) in
+    let (mut away, mut late, mut turned) = (0, 0, 0);
+    for ((half, speed, turns_s, side), ((off, own), mates, near, goes, round, turns)) in
         cases.iter().zip(&found)
     {
         if *off > 1.0 || *mates > 5.0 {
@@ -882,18 +883,20 @@ fn come_round_with_the_quarry() {
         strays += usize::from(*own > 1.0);
         rams += usize::from(*mates > 9.0);
         pushed += usize::from(*off > 1.0);
+        turned += usize::from(*turns);
         // It got away from them, and they went after it.
         if *goes > 3.0 {
             away += 1;
-            there += usize::from(round.is_some());
+            late += usize::from(round.is_none());
         }
     }
     println!(
         "of {}: {bad} go badly, {strays} leave the way by themselves, {rams} meet at over 9 m/s, \
-         {pushed} are pushed off, {there} of {away} are all round",
+         {pushed} are pushed off, it turns round in {turned} and gets away in {away}, and in {late} of those not all are \
+         round",
         cases.len()
     );
-    // As for `STOPS`. reviews/veh32-ruling.md
+    // As for `STOPS`. reviews/veh32-ruling.md, reviews/veh34-ruling.md
     assert!(bad <= 11 && strays <= 3 && rams <= 6 && pushed <= 40);
-    assert!(away >= 18 && there * 5 >= away * 3);
+    assert!(turned >= 67 && away <= 26 && late <= 3);
 }
