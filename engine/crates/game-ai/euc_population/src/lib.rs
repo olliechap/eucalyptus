@@ -43,6 +43,7 @@ mod agent;
 #[cfg(feature = "tools")]
 mod agent_surface;
 mod capacity;
+mod congestion;
 mod crashes;
 mod density;
 mod district;

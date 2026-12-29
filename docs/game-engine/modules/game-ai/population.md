@@ -71,7 +71,7 @@ Agents in a live tier are only rescheduled. Tests: `tests/virtual_sim.rs` (exact
 0.1 Hz step counts, bands following sources, far arrivals, routes, the route budget, live
 tiers, the determinism gate: 2,000 agents, 10,000 ticks, inline, two and five workers and the
 shuffle mode give the same state hash) and `tests/virtual_alloc.rs` (a warm step allocates
-nothing). Not built: congestion aggregates per lane (POP-20), schedules and places
+nothing). Not built: schedules and places
 (POP-08), notable-agent memory, and the SoA layout at 64 B a record (POP-09).
 
 **Built, in review (tiers, POP-04).** Virtual agents become entities and back. `tier_for`
@@ -317,7 +317,8 @@ tick more than wandering ones at 2,025 junctions, in a 4-core container. Limits:
 - A car does not ask to be let over for a turn. In dense traffic it misses one now and then and drives round.
 - In full streets a car may give up near its place: 12 % did in the fullest test town. The hook says so; send it again if
   it matters.
-- Cars on trips take the shortest way and do not avoid lights or full streets, so the middle of a town fills (POP-20).
+- Cars on trips take the shortest way and do not avoid lights, nor full streets unless a game asks for it (POP-20), so the
+  middle of a town fills.
 - Where there is no place at the kerb (POP-25) it stops in the lane it is in, and those behind it wait or go round.
   There it stands for 60 s at the most. A car that has closed up to it cannot go round any more. One that is called at
   speed stops as soon as it can, 20 m further on at 58 km/h.
@@ -397,8 +398,23 @@ that wish to go and may not take 0.02 ms a tick, in a 4-core container. Limits:
 - 256 spots are remembered. With more the first car may stand there again.
 - Not for online games (POP-26). Nothing is saved.
 
+**Built, in review (congestion, POP-20).** With `TrafficVehicles::measure_congestion` on, cars on trips keep out of full,
+blocked and closed streets. Off, as it is at first, every town runs as before, to the bit. Each lane has its turn once a
+second: the cars on it and their speeds go into two means over about a minute, and the seconds that a lane costs more
+than when it is free, 120 at most, are its `LaneGraph::congestion`, which routes already read. A game adds up to 600 s of
+its own with `set_delay`, for a street that is closed. 150 cars in 16 junctions that all drive somewhere go 19 % faster
+with it and 22 % more trips arrive (12 % and 11 % with lights); with one street blocked 27 % more arrive. They drive as
+fast as a town that wanders. A tick of 150 cars takes no longer with it. Tests: `tests/congestion.rs`. Limits:
+- Only cars that plan read it. A plan holds for up to 800 m, so a car that has one drives into a jam that came after. A
+  car without a plan, as after a turn that it missed, goes where it likes, also into a closed street.
+- Cars that wander do not read it.
+- It knows what was, not what will be: it looks back about a minute.
+- Virtual cars are not counted, as they have no lane. Their routes read it.
+- A red light counts as time that is lost, as it is.
+- A game's delay goes with the cell and has to be set again when it comes back.
+
 **Still to do.** Cars that steer by themselves (POP-14), traffic that parks for good (POP-32), parked cars online (POP-26), spawns hidden by buildings (POP-18), longer greens, green waves and
-`force_phase` (POP-19), congestion (POP-20), which junctions have lights (POP-21), pedestrians, dispatch, schedules and
+`force_phase` (POP-19), which junctions have lights (POP-21), pedestrians, dispatch, schedules and
 overrides (P5). Ambient events on `DistrictRules`, the `PopulationPlugin` and `SpawnBudget` come with the packages that
 use them.
 
@@ -607,9 +623,9 @@ physics makes the blow of a crash.
 - **Trips**: a car whose record travels drives there by a list of streets; one that misses a turn plans again (POP-23).
 - **The kerb**: a car that stops takes three free spots in a row beside its lane. Pulling in and out is a change of
   lanes to and from the parking lane, begun only if it is over whatever the others do (POP-25).
-- **Congestion**: per lane segment, smoothed flow and density from active samples and virtual
-  aggregates; exposed to navigation as a route cost term and to the density field (fewer new cars
-  on jammed streets).
+- **Congestion**: per lane, a mean of the cars on it and their speeds, which gives navigation a route cost (POP-20).
+  Virtual cars are not in it, as they have no lane, and the density field does not read it: it fills a street to its
+  profile, and a jam that made it add fewer cars would empty the streets round it.
 - **Player interaction**: crashes create incidents; aggressive player driving triggers behaviour
   reactions (honk, swerve, road rage). Crash and horn sounds reach brains as audio's
   `GameplayLoudness` (from gameplay); near misses are `Stimulus` events from the population adapter.
@@ -778,7 +794,7 @@ impl TrafficController {
     pub fn plan(&self, junction: JunctionId) -> Option<&SignalPlan>;
     pub fn set_plan(&mut self, junction: JunctionId, plan: SignalPlan) -> Result<(), PopulationError>;
     pub fn force_phase(&mut self, junction: JunctionId, phase: u8, duration_s: f32) -> Result<(), PopulationError>; // POP-19: missions, emergencies
-    pub fn congestion(&self, lane: LaneId) -> f32;                                  // POP-20: 0 free .. 1 jammed
+    // On `TrafficFlow`, not here (POP-20): `measure_congestion`, `set_delay`, and `congestion`: 0 free .. 1 jammed.
     /// One fixed tick. Green waits until `flow` has no car in the junction.
     pub fn update(&mut self, lanes: &mut LaneGraph, flow: &TrafficFlow);
 }

@@ -677,7 +677,38 @@ fn bench_trips() {
         worst[0],
         worst[1],
     );
+    print_congestion(tours);
     print_kerbs();
+}
+
+/// What it costs to measure how full the lanes are (POP-20): the town of the bench beside itself.
+/// The ways that the cars take change with it. Not a budget.
+fn print_congestion(tours: Tours) {
+    const TICKS: usize = 1_800;
+    let [plain, _] = tours.towns;
+    let flows = [false, true].map(|on| {
+        let mut traffic = Traffic::new(HZ).unwrap();
+        traffic.flow = plain.flow().clone();
+        traffic.flow.measure_congestion(on);
+        (traffic, plain.lanes.clone(), Vec::with_capacity(TICKS))
+    });
+    let mut flows = flows;
+    for _ in 0..TICKS {
+        for (traffic, lanes, took) in &mut flows {
+            let start = Instant::now();
+            traffic.step(lanes);
+            took.push(start.elapsed().as_secs_f64() * 1_000.0);
+        }
+    }
+    let [off, on] = flows.map(|(_, _, mut took)| {
+        took.sort_unstable_by(f64::total_cmp);
+        let mean = took.iter().sum::<f64>() / took.len() as f64;
+        (took[took.len() / 2], mean)
+    });
+    println!(
+        "congestion measured: median tick {:.4} ms against {:.4}, mean {:.4} against {:.4}",
+        on.0, off.0, on.1, off.1
+    );
 }
 
 /// What cars at the kerb cost (POP-25): 150 cars in a town with parking lanes, with some that

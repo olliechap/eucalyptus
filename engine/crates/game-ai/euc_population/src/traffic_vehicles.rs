@@ -241,6 +241,16 @@ impl TrafficVehicles {
         &mut self.traffic.signals
     }
 
+    /// [`TrafficFlow::measure_congestion`].
+    pub fn measure_congestion(&mut self, on: bool) {
+        self.traffic.flow.measure_congestion(on);
+    }
+
+    /// [`TrafficFlow::set_delay`].
+    pub fn set_delay(&mut self, lane: LaneId, seconds: f32) {
+        self.traffic.flow.set_delay(lane, seconds);
+    }
+
     /// How many cars have a body now.
     pub fn bodies(&self) -> u32 {
         self.bodies

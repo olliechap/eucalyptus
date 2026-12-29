@@ -2,7 +2,8 @@
 //! and without, cars that change lanes too, and 64 road users (POP-27), once the step's scratch
 //! has grown to the cars; nor do the bodies of the cars near a source (POP-28), in a tick in which
 //! none comes or goes, with vehicles beside them that might strike one (POP-29); nor do cars on
-//! trips, in a tick in which none plans (POP-23). Cars at the kerb allocate no more than those that
+//! trips, in a tick in which none plans (POP-23), also while it is measured how full the lanes are
+//! (POP-20). Cars at the kerb allocate no more than those that
 //! change lanes (POP-25). Its own test
 //! binary without libtest's harness, so nothing else allocates while the counting allocator counts.
 
@@ -30,7 +31,8 @@ fn main() {
         warm_ticks(lights, roads::wide_grid(4, 100.0));
     }
     bodies();
-    trips();
+    trips(false);
+    trips(true);
     kerbs();
 }
 
@@ -97,7 +99,7 @@ fn kerbs() {
 }
 
 /// Cars that are on trips: in one tick of three one may plan, and the others allocate nothing.
-fn trips() {
+fn trips(keeps_clear: bool) {
     let mut town = Town::new(roads::grid(4, 100.0).graph(), anywhere(), NoHooks);
     town.fill(150, 16.0, 1);
     town.sources(everywhere(150.0, 150.0));
@@ -120,6 +122,7 @@ fn trips() {
     town.populate();
     let mut traffic = Traffic::new(town::HZ).unwrap();
     traffic.flow = town.flow().clone();
+    traffic.flow.measure_congestion(keeps_clear);
     traffic.step(&mut town.lanes);
     let sent = traffic.flow.stats().trips;
     assert!(sent > 100, "{sent}");
@@ -135,7 +138,7 @@ fn trips() {
     }
     let left = traffic.flow.stats().trips;
     let mut planned = spent.map(|of| of.iter().filter(|n| **n > 0).count());
-    println!("traffic_alloc: ok, {left} still on trips, {planned:?} ticks with a plan");
+    println!("traffic_alloc: ok, keeps clear {keeps_clear}, {left} still on trips, {planned:?} ticks with a plan");
     planned.sort_unstable();
     assert!(left > 50 && planned[..2] == [0, 0] && planned[2] > 5);
 }

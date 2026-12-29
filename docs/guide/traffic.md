@@ -148,7 +148,7 @@ impl MemberHooks for Streets {
   full streets it may give up near its place: 12 % did in our fullest test town. The hook says so; send it again if it
   matters.
 - **Everybody takes the shortest way**, whatever the lights and the traffic, so the middle of a town fills when all cars
-  have somewhere to go (POP-20).
+  have somewhere to go, unless you turn on what "Full and closed streets" says.
 - **A made car's record goes when its car does.** Call `VirtualAgentStore::mark_notable` for one you need again.
 - `arrived` runs only for a member with a car: one that arrives as a record does not stop in the street.
   `TrafficVehicles` is not in the world while it runs. At other times `TrafficVehicles::trip` says where a car is going,
@@ -157,6 +157,28 @@ impl MemberHooks for Streets {
   a second, so 100 cars sent at once have set off after 5 s.
 
 Key 7 in the example calls a taxi, which pulls in to the kerb, and sends it to the other end of the town.
+
+## Full and closed streets
+
+If your game sends more than a few cars somewhere, let them keep out of full streets:
+
+```rust
+let traffic = world.resource_mut::<TrafficVehicles>().unwrap();
+traffic.measure_congestion(true);
+// The bridge is closed: nobody plans a way over it, unless they go to a place on it.
+traffic.set_delay(bridge_lane, 600.0);
+```
+
+- It measures how many cars are on each lane and how fast they go, over about a minute, and a trip takes the way that is
+  quickest with that. In a test town of 150 cars that all go somewhere they drove 19 % faster. In a town where few cars
+  have trips it changes little.
+- `set_delay` takes seconds that a lane costs beside what is measured, 0 to 600; 0 opens it. Set it for each lane, both
+  ways, and again when its cell has been unloaded and is back.
+- **Cars that wander do not look at it.** To keep them out, put something in the road (`RoadUsers`).
+- Only new plans count it. A car that has its way already, up to 800 m of it, still drives through, and so may one that
+  missed its turn and has no plan yet.
+- `TrafficFlow::congestion` says how full a lane is, 0 to 1, for a map or for a radio that warns the player.
+- While it is on, do not call `LaneGraph::set_congestion` yourself.
 
 ## Signals
 

@@ -34,6 +34,7 @@ use euc_nav::{
     SignalSlotId, SignalState,
 };
 
+use crate::congestion::Congestion;
 use crate::junctions::{
     has_waited_enough, near_m, takes_s, Curve, Place, Shared, SLACK_M, SPARE_S,
 };
@@ -553,6 +554,7 @@ pub struct TrafficFlow {
     /// The junctions a car is in, ascending.
     occupied: Vec<JunctionId>,
     stats: TrafficStats,
+    congestion: Congestion,
     /// What is in the streets beside the cars.
     crowd: Crowd,
     // Scratch the step reuses.
@@ -603,6 +605,7 @@ impl TrafficFlow {
             ended: Vec::new(),
             occupied: Vec::new(),
             stats: TrafficStats::default(),
+            congestion: Congestion::new(tick_hz),
             crowd: Crowd::default(),
             near: Crowd::default(),
             in_way: Vec::new(),
@@ -721,6 +724,37 @@ impl TrafficFlow {
         self.shut_in.retain(|other| *other != id);
         self.note_occupied();
         true
+    }
+
+    /// Whether it measures how much time cars lose on each lane, so that trips keep out of full
+    /// streets. Off at first. While it is on, nobody else may write
+    /// [`LaneGraph::set_congestion`]. Turned off, it takes back what it wrote, in the next
+    /// [`Traffic::step`], which also does the measuring.
+    pub fn measure_congestion(&mut self, on: bool) {
+        self.congestion.turn_on(on);
+    }
+
+    /// Seconds that a lane costs a trip beside what is measured, 0 to 600: for a street that is
+    /// closed. 0 takes it back. It is forgotten when the lane's cell goes, as signal states are,
+    /// and does nothing while nothing is measured. It keeps trips out, not cars that wander: put
+    /// something in the road for them.
+    pub fn set_delay(&mut self, lane: LaneId, seconds: f32) {
+        self.congestion.set_delay(lane, seconds);
+    }
+
+    /// How full a lane is: 0 where cars go as fast as they may, 1 where they stand. 0 if nothing
+    /// is measured.
+    pub fn congestion(&self, lane: LaneId) -> f32 {
+        self.congestion.of(lane)
+    }
+
+    /// Once a tick, after the cars have moved. A car in a junction is on no lane, and one at the
+    /// kerb is in nobody's way.
+    fn note_congestion(&mut self, lanes: &mut LaneGraph) {
+        let drives = |c: &&Car| !c.crossing && !c.kerb.as_ref().is_some_and(|k| k.is_on_kerb());
+        let cars = self.cars.iter().filter(drives);
+        let cars = cars.map(|c| (c.lane, c.speed_mps));
+        self.congestion.step(lanes, cars);
     }
 
     /// Sends a car somewhere, or lets it wander again. It plans in one of the next ticks.
@@ -975,6 +1009,7 @@ impl TrafficFlow {
                 add(u64::from(c.aside_m.to_bits()));
             }
         }
+        self.congestion.hashed().for_each(&mut add);
         h
     }
 
@@ -3780,10 +3815,11 @@ impl Traffic {
         })
     }
 
-    /// One fixed tick: signals, then cars.
+    /// One fixed tick: signals, then cars, then how full the lanes are.
     pub fn step(&mut self, lanes: &mut LaneGraph) {
         self.signals.update(lanes, &self.flow);
         self.flow.step(lanes);
+        self.flow.note_congestion(lanes);
     }
 }
 

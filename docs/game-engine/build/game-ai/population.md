@@ -798,7 +798,7 @@ Still open:
   `("euc_population", "euc_nav")`, a protected area.
 - Person check (delegated, Decision Maker, 2026-11-28): decided as built, reviews/done-sweep/batch30-ruling.md P4. The choices above, chiefly routes cached by tile pair with agents snapping to
   their ends, far agents moving on a straight line between checks, and the direct-trip speeds.
-- Not built: per-lane congestion aggregates from virtual traffic (POP-20), schedules, places and
+- Not built: schedules, places and
   home/work (POP-08), notable-agent memory (POP-08), the 64-byte SoA record (POP-09; a record is
   about 180 bytes with its indexes now), re-routing a near trip that started direct, and a plugin that runs the
   sim and reads `pop.virtual_hz_near`, `pop.virtual_hz_far` and
@@ -2743,7 +2743,7 @@ it, for population has no edge to physics outside tests. Then lanes the player i
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | POP-23, NAV-28 | todo |
+| P4 | S | POP-23, NAV-28 | review |
 
 **Goal.** Cars that drive to a place keep out of streets that are full or blocked, if a game asks for it. If it does
 not, every town runs as before, to the bit. **The package begins with a measurement, and ends there if there is no
@@ -2853,6 +2853,32 @@ as told; the hashes with it off are those from before; the benches are as said; 
 **Review.** The Decision Maker, first with the figures of step 1, then with the change. No pictures.
 
 **If the measurement fails**, the outline stays closed with the figures under it, set to `review`, and says "not built".
+
+**Built, and what differs.** The figures of step 1, from a rough build on NAV-28; the finished one gives nearly the same.
+Means of seeds 7, 8 and 9, 20 minutes each. The share is of the speed of the same town when it wanders.
+
+| Town | Without | With it | Roads up to a fifth dearer by the car |
+|---|---|---|---|
+| 150 cars, no lights: share | 0.825 | **0.981** | 0.843 |
+| there | 4,294 | 5,239 | 4,506 |
+| 150 cars, lights: share | 0.901 | **1.009** | 0.909 |
+| there | 2,803 | 3,124 | 2,868 |
+| 100 cars, a street blocked: there | 2,646 | **3,360** | 2,697 |
+| given up | 104 | 106 | 114 |
+| plans | 5,403 | 5,171 | 5,426 |
+
+- The blocked street of the measurement and of `they_keep_out_of_a_blocked_street` is (100, 200) to (200, 200), which has
+  one lane each way. Ten cars that stood in it from the start fill it, so none comes in with or without: the trips that
+  arrive are what differs. In the test 1,088 against 880.
+- `a_closed_street`: 33 came to a place in it, none by a plan through it, and 35 without a plan: cars that had just been
+  sent on, or had missed a turn. Without a delay 124 planned through it.
+- `it_does_not_swing`: at most 68 % of 5 minutes took one way, 58 % without it. Over 2 s in place of 60: 55 %, and 1,623
+  trips in the hour in place of 1,526 (1,177 without it). Kept at 60, as ruled.
+- `a_cell_goes_and_comes` is a test of its own, and so is `a_delay_is_kept_in_bounds`.
+- Room for every lane that the graph has slots for is taken once, 16 bytes each, or a warm tick could allocate.
+- `Traffic::step` measures, as it has the lanes to write to. A flow that a game steps by itself measures nothing.
+- 250 cars, 20 minutes, in both towns with lights and without: longest stand 27 to 40 s.
+- The bench: a tick of 150 cars 0.067 ms with it against 0.070 without, as they queue less.
 
 ### POP-21 Which junctions have lights
 

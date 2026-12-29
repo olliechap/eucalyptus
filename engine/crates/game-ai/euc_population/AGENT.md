@@ -75,6 +75,9 @@ lane graph (POP-02), those cars as vehicles (POP-13), made to the districts' den
   anything that takes that road (`keeps_its_way_m`, `goes_round`). Whatever new way there is for a car to come nearer
   ahead of another must ask the same. The flow holds the spots; the list of parked cars asks it (`TrafficFlow::holds`).
   Tests: `tests/kerb.rs`, and `one_that_begins_gets_over` in `src/traffic.rs`, which finds what the towns do not.
+- `src/congestion.rs` is what a full lane costs a trip. It is off unless a game asks; off, the hashes stay. It is the one
+  writer of `LaneGraph::set_congestion`, each lane once a second at its turn, and only plans read it. Tests:
+  `tests/congestion.rs`; `it_does_not_swing` prints the shares of two ways.
 - A parked car that drives off (POP-31) changes over in one tick or not at all: `may_drive_off` in `src/parked_cars.rs`
   asks everything and only reads, `drives_off` does it. A new reason to stay goes into the first. `src/leaving.rs` has
   who wishes to and which spots were left. At a rate of 0 the towns keep their hashes. Tests: `tests/leaving.rs`,
