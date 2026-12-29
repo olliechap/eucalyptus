@@ -136,8 +136,9 @@ pub use static_instance::{
     STATIC_INSTANCE_BYTES,
 };
 pub use surface_weather::{
-    env_model_weather, env_snow, env_wetness, refusal_param, SurfacePixel, SurfaceTakes,
-    SurfaceWeather, PARAM_NO_PUDDLES, SURFACE_WEATHER_WGSL,
+    env_model_weather, env_rain_rings, env_rain_runs, env_rained, env_snow, env_wetness,
+    refusal_param, RainFall, RainRings, SurfacePixel, SurfaceTakes, SurfaceWeather,
+    PARAM_NO_PUDDLES, RAIN_CYCLE_M, RAIN_CYCLE_S, SURFACE_WEATHER_WGSL,
 };
 pub use texture::{gpu_format, upload_cooked_texture, UploadedTexture};
 pub use translucency::{

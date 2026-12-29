@@ -48,8 +48,8 @@ use euc_verify::image::{flip, Image, DEFAULT_PPD};
 use euc_vfx::VfxFeature;
 use euc_weather::{
     ClimateProfile, RegionId, ShelterMap, ShelterMask, SurfaceSample, SurfaceWetness, WeatherGrid,
-    WeatherGridDesc, WeatherOverride, WeatherState, WetnessClipmap, WetnessDrivers, CLIPMAP_LEVELS,
-    CLIPMAP_SIDE, CLIPMAP_TEXEL_M,
+    WeatherGridDesc, WeatherOverride, WeatherState, WetnessClipmap, WetnessDrivers, WorldClock,
+    CLIPMAP_LEVELS, CLIPMAP_SIDE, CLIPMAP_TEXEL_M,
 };
 use euc_world::{CellId, GridDesc};
 
@@ -512,6 +512,19 @@ fn even_world(ground: SurfaceSample, eye: WorldPos) -> World {
     world
 }
 
+/// `mm` an hour falling everywhere at `celsius` from now on, at `seconds` on the world's clock.
+fn falls(world: &mut World, mm: f32, celsius: f32, seconds: f64) {
+    let state = WeatherState {
+        temperature_c: celsius,
+        precip_mm_per_h: mm,
+        ..WeatherState::default()
+    };
+    let grid = world.resource_mut::<WeatherGrid>().expect("grid");
+    // The last of a rank wins.
+    grid.push_override(WeatherOverride::world(1, state));
+    world.insert_resource(WorldClock::new(seconds, 60.0));
+}
+
 /// What the weather tick does to the clipmap: exposed texels, then `rows` rows.
 fn refresh(world: &mut World, rows: u32) {
     let mut clipmap = world.remove_resource::<WetnessClipmap>().expect("clipmap");
@@ -787,7 +800,7 @@ fn every_kind_of_surface_gets_wet() {
         };
         counts[kind] += 1;
         let all = SurfaceTakes::default();
-        let want = env_snow(env_wetness(before, all, w, 0.4, [0.0; 2]), all, w);
+        let want = env_snow(env_wetness(before, all, w, 0.4, [0.0; 2]), all, w, [0.0; 2]);
         assert!(want.albedo[0] < before.albedo[0]);
         let off = wet.holds(i, want);
         worst = (worst.0.max(off.0), worst.1.max(off.1));
@@ -1127,6 +1140,105 @@ fn eyes_and_sky_are_left_alone() {
     rig.no_errors();
 }
 
+// ----- falling rain (ENV-47) -----
+
+/// Straight down on `(x, z)` from `y`, near enough for the rings to show: 0.6 m across.
+fn close_above(x: f64, y: f64, z: f64) -> View {
+    let mut view = from_above(x, z, 0.6);
+    view.position = at(x, y, z);
+    view
+}
+
+#[test]
+fn no_rain_no_rings() {
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let grey = rig.plain(MaterialParams {
+        base_color: [0.5, 0.5, 0.5, 1.0],
+        roughness: 0.8,
+        ..MaterialParams::default()
+    });
+    rig.add_floor(0.0, 0.0, 20.0, grey);
+    // A wall, a wall that moves, and the floor between them.
+    rig.add_box(at(0.0, 1.0, -1.0), Vec3::new(4.0, 2.0, 1.0), grey);
+    let cube = rig.cube;
+    rig.add_flagged(
+        cube,
+        at(2.0, 1.0, 1.0),
+        Vec3::new(1.0, 2.0, 1.0),
+        grey,
+        FLAG_MOVES,
+    );
+    let views = [
+        close_above(-1.0, 1.0, 1.0),
+        camera(at(0.0, 1.0, 0.2), at(0.0, 1.0, -0.5)),
+        camera(at(2.0, 1.0, 2.2), at(2.0, 1.0, 1.5)),
+    ];
+    let mut shoot = |view: &View, mm: f32, celsius: f32, seconds: f64| {
+        let mut world = even_world(soaked(1.0, 1.0, 0.0), view.position);
+        falls(&mut world, mm, celsius, seconds);
+        rig.r.extract(&world);
+        let frame = rig.settle(view);
+        rig.no_errors();
+        frame
+    };
+    let changed = |a: &Frame, b: &Frame| (0..a.depth.len()).filter(|i| !a.same(b, *i)).count();
+    let mut raining = Vec::new();
+    for view in &views {
+        let still = shoot(view, 0.0, 12.0, 10.0);
+        // Time alone moves nothing, and neither does snow that falls.
+        for (mm, celsius, seconds) in [(0.0, 12.0, 25.3), (20.0, -5.0, 25.3)] {
+            let other = shoot(view, mm, celsius, seconds);
+            assert_eq!(changed(&still, &other), 0, "{mm} mm/h at {celsius} C");
+        }
+        let rain = [10.0, 10.4].map(|s| shoot(view, 50.0, 12.0, s));
+        raining.push((changed(&still, &rain[0]), changed(&rain[0], &rain[1])));
+    }
+    println!("pixels the rain changes, and that move in 0.4 s: {raining:?}");
+    let all = (SIZE * SIZE) as usize;
+    for (rains, moves) in &raining[..2] {
+        assert!(*rains > all / 10 && *moves > all / 10, "{raining:?}");
+    }
+    assert_eq!(raining[2], (0, 0), "what moves carries no runs");
+}
+
+#[test]
+fn under_a_roof_nothing_rings() {
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let grey = rig.plain(MaterialParams::default());
+    rig.add_floor(0.0, 0.0, 20.0, grey);
+    // A roof 3 m up over the west half, with puddles left under it.
+    rig.add_box(at(-4.0, 3.1, 0.0), Vec3::new(8.0, 0.2, 8.0), grey);
+    let view = close_above(0.0, 2.5, 0.0);
+    let mut shoot = |mm: f32, seconds: f64| {
+        let mut world = even_world(soaked(1.0, 1.0, 0.0), view.position);
+        falls(&mut world, mm, 12.0, seconds);
+        rig.r.extract(&world);
+        let frame = rig.settle(&view);
+        rig.no_errors();
+        frame
+    };
+    let still = shoot(0.0, 10.0);
+    let (mut open, mut rings) = (0, 0);
+    for seconds in [10.0, 10.5, 11.1] {
+        let rain = shoot(50.0, seconds);
+        for i in 0..still.depth.len() {
+            let [x, _] = ground_at(&view, i as u32 % SIZE, i as u32 / SIZE).unwrap();
+            if x < -0.125 {
+                assert!(rain.same(&still, i), "a ring at x {x} under the roof");
+            } else if x > 0.125 {
+                open += 1;
+                rings += usize::from(!rain.same(&still, i));
+            }
+        }
+    }
+    println!("{rings} of {open} open pixels ring");
+    assert!(rings * 10 > open);
+}
+
 // ----- what a surface takes (ENV-35) -----
 
 /// Five 1.6 m strips of ground side by side along x, one a material, seen from above.
@@ -1312,8 +1424,13 @@ fn each_model_says_what_it_takes() {
             };
             counts[k] += 1;
             assert_eq!(dry.param(i).0, models[k].id, "{}", models[k].name);
-            let want =
-                env_model_weather(dry.pixel(i), models[k].weather, SurfaceTakes::default(), w);
+            let want = env_model_weather(
+                dry.pixel(i),
+                models[k].weather,
+                SurfaceTakes::default(),
+                w,
+                [0.0; 2],
+            );
             wet.holds(i, want);
             let kept =
                 |f: &Frame| [f.normal[i][0], f.normal[i][1], f.normal[i][3]].map(f32::to_bits);
@@ -1480,7 +1597,7 @@ fn terrain_layers_refuse_water_and_snow() {
         );
         assert!((takes.snow - share).abs() <= 1.0 / 14.0 + 1e-3, "{x}");
         let want = env_wetness(dry.pixel(i), takes, w, 0.4, [0.0; 2]);
-        wet.holds(i, env_snow(want, takes, w));
+        wet.holds(i, env_snow(want, takes, w, [0.0; 2]));
     }
     assert!(counts.iter().all(|n| *n > 500), "{counts:?}");
     assert!(dry.target(GBUFFER_EMISSIVE) == wet.target(GBUFFER_EMISSIVE));
@@ -2054,11 +2171,11 @@ impl Street {
         if depth <= 0.0 {
             return None;
         }
-        let (x, y) = (i as u32 % SHOT[0], i as u32 / SHOT[0]);
+        let (x, y) = (i as u32 % self.view.width, i as u32 / self.view.width);
         let eye = self.view.position;
         let inv = self.view.view_proj(eye).inverse().expect("invertible");
-        let ndc_x = (x as f32 + 0.5) / SHOT[0] as f32 * 2.0 - 1.0;
-        let ndc_y = 1.0 - (y as f32 + 0.5) / SHOT[1] as f32 * 2.0;
+        let ndc_x = (x as f32 + 0.5) / self.view.width as f32 * 2.0 - 1.0;
+        let ndc_y = 1.0 - (y as f32 + 0.5) / self.view.height as f32 * 2.0;
         let h = inv.mul_vec4(Vec4::new(ndc_x, ndc_y, depth, 1.0));
         let p = [h.x / h.w, h.y / h.w, h.z / h.w].map(f64::from);
         Some([eye.0.x + p[0], eye.0.y + p[1], eye.0.z + p[2]])
@@ -2091,6 +2208,11 @@ fn mean(values: impl Iterator<Item = f32>) -> f32 {
 
 /// Nits to display at `exposure`: a soft shoulder, then the sRGB curve.
 fn tonemap(radiance: &[[f32; 4]], exposure: f32) -> Image {
+    tonemap_at(SHOT, radiance, exposure)
+}
+
+/// The same for a picture of `size`.
+fn tonemap_at(size: [u32; 2], radiance: &[[f32; 4]], exposure: f32) -> Image {
     let rgba = radiance
         .iter()
         .flat_map(|px| {
@@ -2101,7 +2223,7 @@ fn tonemap(radiance: &[[f32; 4]], exposure: f32) -> Image {
             [shown(px[0]), shown(px[1]), shown(px[2]), 255]
         })
         .collect();
-    Image::new(SHOT[0], SHOT[1], rgba).expect("image")
+    Image::new(size[0], size[1], rgba).expect("image")
 }
 
 /// On a software driver, compares `image` with golden `name`, or writes it when blessing.
@@ -2186,6 +2308,45 @@ fn city_rain_golden() {
         street.rig.r.device(),
         "city_rain",
         &tonemap(&wet.hdr, EXPOSURE),
+    );
+}
+
+/// Rain at 20 mm/h on the soaked street, from as low and as near as a walker sees it: rings in the
+/// gutter's puddles and water running down a house (ENV-47).
+#[test]
+fn city_rain_falling_golden() {
+    let Some(mut street) = Street::new() else {
+        return;
+    };
+    // Twice as wide as the others: a run is 4 cm across.
+    let size = SHOT.map(|v| v * 2);
+    street.view = View::perspective(ViewId(0), at(-4.3, 1.5, -0.6), 0.9, size[0], size[1])
+        .looking_at(at(-5.0, 0.45, -3.2));
+    let mut world = street.world(soaked(1.0, 1.0, 0.0));
+    falls(&mut world, 0.0, 12.0, 100.0);
+    let still = street.shoot(Some(&world));
+    falls(&mut world, 20.0, 12.0, 100.0);
+    let rain = street.shoot(Some(&world));
+    let (mut puddle, mut wall) = ([0; 2], [0; 2]);
+    for i in 0..still.depth.len() {
+        let Some(p) = street.point(&still, i) else {
+            continue;
+        };
+        let before = still.pixel(i);
+        let changed = usize::from(!still.same(&rain, i));
+        if before.normal[1] < 0.01 && p[1] > 0.5 {
+            wall = [wall[0] + 1, wall[1] + changed];
+        } else if before.roughness < 0.06 {
+            puddle = [puddle[0] + 1, puddle[1] + changed];
+        }
+    }
+    println!("changed: {puddle:?} puddle px, {wall:?} wall px");
+    assert!(puddle[1] * 10 > puddle[0] && puddle[0] > 1_000);
+    assert!(wall[1] * 10 > wall[0] && wall[0] > 1_000);
+    against_golden(
+        street.rig.r.device(),
+        "city_rain_falling",
+        &tonemap_at(size, &rain.hdr, EXPOSURE),
     );
 }
 

@@ -73,7 +73,7 @@
 - **Missing:** fly-through (ENV-24),
   light pollution, the height fog and aerial perspective on
   translucents, the ocean's cascades (ENV-32, ENV-33), the water query's hard limits on the
-  reference runner (ENV-20, a Person check), the water agent surface, what each surface takes of the weather (ENV-35), rings, runs and settled snow (ENV-47), `env_wind()` in shaders, the rest of the `r.env.*` surface.
+  reference runner (ENV-20, a Person check), the water agent surface, `env_wind()` in shaders, the rest of the `r.env.*` surface.
   Settings: 22 keys, 15 live.
 
 ## Work packages
@@ -4752,7 +4752,7 @@ in `tests/water.rs`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | ENV-34, ENV-35 | todo |
+| P5 | M | ENV-34, ENV-35 | review |
 
 **Goal.** While it rains, puddles ring with drops and wet walls show water running down; deep snow looks deep. Nothing moves when it does not rain.
 
@@ -4786,6 +4786,21 @@ a branch that is ENV-35's code.
 **Settings.** None. **Docs.** Spec "Weather on surfaces" and What to build 12 (snow height and why not); guide `lighting-3d.md`, one line.
 **Review.** To VER-23: rings and runs in motion under temporal antialiasing, which a still on lavapipe cannot judge. To VER-20: pass time at 50 mm/h; aim for at most 0.15 ms over ENV-35 at 1440p.
 **The implementer must not** use `sin` on world coordinates, move geometry, spawn particles (VFX-23 has the splashes) or ring under a roof.
+**Built (review).**
+- `env_rain_rings` and `env_rain_runs` as the API says, behind `env_rained`, which the pass calls between `env_wetness` and `env_snow`; twins of the same names, with
+  `RainFall`. A position is `cell` and `frac`, as `env_wetness` takes it, not one `p`. `env_rain_runs` also takes the pixel's footprint: its 4 cm noise goes flat from
+  1 to 2 cm a pixel and leaves its mean. A ring wholly under a pixel leaves its mean too.
+- The waves are parabolas, so nothing calls `sin`. Rings and runs come round each 168 s, and the runs' pattern each 33.6 m of height (`RAIN_CYCLE_S`, `RAIN_CYCLE_M`).
+- The clipmap's snow is a share of the cap. `WetView.open_sky.w` holds `snow_cap_m`, and the pass turns the share into metres before any shared function sees it.
+- Snow's cover is `s(0.04 n, 0.04 n + 0.01, metres)`, `n` the puddles' noise. Leaves of `ModelWeather::snow` take the patches too, and keep their normals.
+- Past the rain map's edge, or with no map, the clipmap's shelter alone says where the rain arrives.
+- Runs are left off what is skinned (`FLAG_MOVES`), over which a pattern fixed to the world would slide.
+
+**Tests as built.** `euc_renderer`: `the_wgsl_matches_the_twin` (rings and runs too, 10,000 points; worst 2.1e-7), `more_rain_more_rings`, `a_ring_stays_in_its_cell`,
+`rings_keep_their_energy_and_come_round_again` (also at 2 cm), `runs_go_down_the_walls`, `no_rain_is_the_identity`, `deep_snow_lies_smooth`, `snow_lies_on_what_faces_up` (no point
+darker as snow deepens). `tests/wetness.rs`: `no_rain_no_rings`, `under_a_roof_nothing_rings`, `city_rain_falling_golden`. `city_rain.png` and `city_snow.png` kept their bytes. The new
+golden is 512 by 320 and taken from the pavement: from the others' camera a ring is less than a pixel.
+
 **Ruling.** `reviews/p5/env35-42-ruling.md`, item 2.
 **Spec.** [environment.md](../../modules/rendering/environment.md), "Weather on surfaces".
 
