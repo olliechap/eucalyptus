@@ -4418,7 +4418,8 @@ and is on the list of parked cars. To settle:
 no way leads to a place, the search looks at every lane that can be reached: 6.3 ms, 7.6 at worst, among 14,784 lanes.
 `LanePlanner::begin` and `go_on` do it in parts, as virtual trips do (POP-30). To settle: how many nodes a tick; what the
 car does until its plan is there, as it drives on and may pass the last place where the plan holds; whether to give up
-after so many nodes; and that towns whose plans are short keep their hashes.
+after so many nodes; how often a car asks for a place that no way leads to (a limit on the nodes may be enough); and
+that towns whose plans are short keep their hashes.
 
 ## Module rules for implementers
 

@@ -1828,9 +1828,9 @@ without trips are those from before; the benches are as said; the usual gate pas
 
 **Built, and what differs.**
 
-- Of NAV-27's 3,000 routes 2,719 are the same to the bit, 31 are quicker, 248 are new, and 2 are others that take the
-  same time to the bit of `cost_s`. Those two come round to the lane beside the start's and then into its own, which can
-  now change lanes one chunk earlier; of ways of one time the lower lane slot is given, as before.
+- Of NAV-27's 3,000 routes 2,719 are the same to the bit, 31 are quicker, 248 are new, and 2 are others with
+  the same `cost_s`: they come round to the lane beside the start's and can now change into its own one chunk earlier.
+  Which of two such ways is given is the same on every run.
 - `why_there_is_none`: of 300 pairs without a route none has one, so the second cause was not met.
 - `a_place_behind_the_car` runs in blocks of 200 m, in a street of one lane. In one of 100 m no place on a street is
   both far enough from the junction for a car to plan and far enough from a place behind it, and in a street of two
