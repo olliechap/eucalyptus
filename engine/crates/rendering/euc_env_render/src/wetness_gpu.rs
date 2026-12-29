@@ -13,6 +13,10 @@
 //! A dry world draws the same bits by construction: with no clipmap, or with nothing wet in it
 //! or in the open-sky sample, no pass is added and no texture is made.
 //!
+//! Where the view has a rain occlusion map (ENV-34), what stands under open sky is at least as
+//! wet and as white as open ground at the eye, so a roof is wet over a floor the shelter mask
+//! keeps dry. The puddle byte is left alone.
+//!
 //! The texture is a layer a clipmap level, `Rgba8Unorm`, toroidal as the clipmap is. A level's
 //! rows and its place ([`ClipCopy`]) are uploaded together, so a texel is never read at another
 //! texel's position. The puddle byte is used as it is: shelter and capacity are already in it,
@@ -25,10 +29,10 @@ use euc_math::WorldPos;
 use euc_renderer::deferred::{create_pipeline, GBUFFER_MODEL_WGSL};
 use euc_renderer::shaders::{FULLSCREEN_WGSL, VIEW_WGSL};
 use euc_renderer::{
-    BuildContext, DebugView, GraphTextureDesc, InsertionPoint, PassKind, PrepareContext,
-    RenderError, RenderGraph, ResourceUse, TextureRead, TextureWrite, UseKind, View, ViewId,
-    ViewKind, GBUFFER_ALBEDO, GBUFFER_DEPTH, GBUFFER_EMISSIVE, GBUFFER_NORMAL, SCENE_HDR,
-    SURFACE_WEATHER_WGSL,
+    rain_layout_entries, BuildContext, DebugView, GraphTextureDesc, InsertionPoint, PassKind,
+    PrepareContext, RainReads, RenderError, RenderGraph, ResourceUse, TextureRead, TextureWrite,
+    UseKind, View, ViewId, ViewKind, GBUFFER_ALBEDO, GBUFFER_DEPTH, GBUFFER_EMISSIVE,
+    GBUFFER_NORMAL, RAIN_OCCLUSION_WGSL, SCENE_HDR, SURFACE_WEATHER_WGSL,
 };
 use euc_rhi::{
     BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource, BindingType,
@@ -144,7 +148,7 @@ fn fs_surface_weather(@builtin(position) pos: vec4<f32>) -> SurfaceOut {
         discard;
     }
     let q = wet_point(pos, depth);
-    let v = wet_at(q);
+    let v = wet_open(wet_at(q), pos, depth);
     if (all(v == vec3<f32>(0.0))) {
         discard;
     }
@@ -173,6 +177,34 @@ fn fs_surface_weather(@builtin(position) pos: vec4<f32>) -> SurfaceOut {
 }
 "#;
 
+/// With no rain map the clipmap is all there is to go by.
+const NO_RAIN_WGSL: &str = r#"
+fn wet_open(v: vec3<f32>, pos: vec4<f32>, depth: f32) -> vec3<f32> {
+    return v;
+}
+"#;
+
+/// Under open sky the water and the snow are never less than open ground's at the eye. The
+/// point is taken 0.2 m off the surface: a wall belongs to what is in front of it.
+const RAIN_WGSL: &str = r#"
+@group(1) @binding(6) var rain_map_tex: texture_2d<f32>;
+@group(1) @binding(7) var<uniform> rain_params: RainParams;
+
+fn wet_open(v: vec3<f32>, pos: vec4<f32>, depth: f32) -> vec3<f32> {
+    let uv = pos.xy * u_view.viewport.zw;
+    let ndc = vec3<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth);
+    let p = u_view.inv_view_proj * vec4<f32>(ndc, 1.0);
+    let n = wet_oct_decode(textureLoad(normal_tex, vec2<i32>(pos.xy), 0).xy);
+    let q = p.xyz / p.w + 0.2 * n;
+    // Past the map nothing is known to be open, so the clipmap's shelter stands.
+    if (!rain_mapped(q.xz)) {
+        return v;
+    }
+    let open = 1.0 - rain_covered(q);
+    return vec3<f32>(max(v.x, wet.open_sky.x * open), v.y, max(v.z, wet.open_sky.z * open));
+}
+"#;
+
 const DEBUG_WGSL: &str = r#"
 @fragment
 fn fs_wetness_debug(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
@@ -187,13 +219,16 @@ fn fs_wetness_debug(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32>
 struct Pipelines {
     surface: PipelineHandle,
     surface_layout: BindGroupLayout,
+    /// The same with a rain map to read.
+    under_rain: PipelineHandle,
+    under_rain_layout: BindGroupLayout,
     debug: PipelineHandle,
     debug_layout: BindGroupLayout,
 }
 
 impl Pipelines {
     fn new(ctx: &PrepareContext<'_>) -> Result<Self, RenderError> {
-        let layout = |label: &str, textures: usize| {
+        let layout = |label: &str, textures: usize, rain: bool| {
             let clip = BindingType::SampledTexture {
                 sample: SampleKind::Float { filterable: true },
                 dimension: ViewDimension::D2Array,
@@ -204,6 +239,11 @@ impl Pipelines {
                 .chain(std::iter::repeat_n(BindingType::TEXTURE_2D, textures))
                 .enumerate()
                 .map(|(i, ty)| BindGroupLayoutEntry::new(i as u32, ShaderStages::FRAGMENT, ty))
+                .chain(
+                    rain_layout_entries(6, ShaderStages::FRAGMENT)
+                        .into_iter()
+                        .filter(|_| rain),
+                )
                 .collect();
             ctx.device
                 .create_bind_group_layout(&BindGroupLayoutDesc::new(label, entries))
@@ -215,25 +255,31 @@ impl Pipelines {
                 desc.layouts = vec![ctx.view_layout, group];
                 create_pipeline(ctx.device, ctx.shaders, PipelineDesc::Graphics(desc))
             };
-        let surface_layout = layout("env.surface_weather", 3)?;
-        let source = format!(
-            "{VIEW_WGSL}{FULLSCREEN_WGSL}{GBUFFER_MODEL_WGSL}{SURFACE_WEATHER_WGSL}\
-             {WET_VIEW_WGSL}{SURFACE_WGSL}"
-        );
         // Albedo's alpha is the material's occlusion: never written.
         let mut albedo = ColorTarget::new(Format::Rgba8UnormSrgb);
         albedo.write_mask = 0b0111;
-        let surface = pipeline(
-            GraphicsPipelineDesc::new(
-                "env.surface_weather",
-                ctx.shaders.stage(&source, "vs_fullscreen"),
-            ),
-            &source,
-            "fs_surface_weather",
-            vec![albedo, ColorTarget::new(Format::Rgba16Float)],
-            surface_layout,
+        let surface_with = |label: &str, open: &str, group| {
+            let source = format!(
+                "{VIEW_WGSL}{FULLSCREEN_WGSL}{GBUFFER_MODEL_WGSL}{SURFACE_WEATHER_WGSL}\
+                 {WET_VIEW_WGSL}{SURFACE_WGSL}{open}"
+            );
+            pipeline(
+                GraphicsPipelineDesc::new(label, ctx.shaders.stage(&source, "vs_fullscreen")),
+                &source,
+                "fs_surface_weather",
+                vec![albedo, ColorTarget::new(Format::Rgba16Float)],
+                group,
+            )
+        };
+        let surface_layout = layout("env.surface_weather", 3, false)?;
+        let surface = surface_with("env.surface_weather", NO_RAIN_WGSL, surface_layout)?;
+        let under_rain_layout = layout("env.surface_weather_rain", 3, true)?;
+        let under_rain = surface_with(
+            "env.surface_weather_rain",
+            &format!("{RAIN_OCCLUSION_WGSL}{RAIN_WGSL}"),
+            under_rain_layout,
         )?;
-        let debug_layout = layout("env.wetness_debug", 0)?;
+        let debug_layout = layout("env.wetness_debug", 0, false)?;
         let source = format!("{VIEW_WGSL}{FULLSCREEN_WGSL}{WET_VIEW_WGSL}{DEBUG_WGSL}");
         let debug = pipeline(
             GraphicsPipelineDesc::new(
@@ -248,6 +294,8 @@ impl Pipelines {
         Ok(Self {
             surface,
             surface_layout,
+            under_rain,
+            under_rain_layout,
             debug,
             debug_layout,
         })
@@ -309,6 +357,16 @@ impl Wetness {
             None => self.copy = None,
         }
         params
+    }
+
+    pub fn has_clipmap(&self) -> bool {
+        self.copy.is_some()
+    }
+
+    /// Whether open ground at the eye is wet or white, and drawn so.
+    pub fn lies_in_the_open(&self) -> bool {
+        let sky = self.copy.as_ref().map_or([0; 3], |copy| copy.open_sky);
+        sky[0] | sky[2] != 0
     }
 
     /// Uploads the changed rows; the first time anything is wet, makes the texture and uploads
@@ -393,7 +451,8 @@ impl Wetness {
         let bytes = view_bytes(copy, view.position, self.threshold);
         let debug_bytes = debug.then(|| bytes.clone());
         let view_layout = ctx.view_layout;
-        let (pipeline, layout) = (pipelines.surface, pipelines.surface_layout);
+        let no_map = (pipelines.surface, pipelines.surface_layout);
+        let with_map = (pipelines.under_rain, pipelines.under_rain_layout);
         let [w, h] = albedo.drawn_size();
         let like = |format: Format| GraphTextureDesc {
             format,
@@ -446,7 +505,10 @@ impl Wetness {
                     pass.texture(name)
                         .map(|t| pass.read_texture(t, TextureRead::Sampled))
                 });
+                let rain = RainReads::declare(pass);
                 Box::new(move |ctx| {
+                    let rain = rain.resolve(ctx);
+                    let (pipeline, layout) = if rain.is_some() { with_map } else { no_map };
                     let [Some(depth), Some(albedo), Some(normal), Some(emissive)] =
                         reads.map(|t| t.and_then(|t| ctx.texture(t)))
                     else {
@@ -475,7 +537,14 @@ impl Wetness {
                                 BindingResource::Texture(albedo),
                                 BindingResource::Texture(normal),
                                 BindingResource::Texture(emissive),
-                            ],
+                            ]
+                            .into_iter()
+                            .chain(rain.into_iter().flat_map(|(map, params)| {
+                                [
+                                    BindingResource::Texture(map),
+                                    BindingResource::buffer(params),
+                                ]
+                            })),
                         );
                         ctx.encoder.draw(3, 1, 0, 0);
                         ctx.end_render_pass();

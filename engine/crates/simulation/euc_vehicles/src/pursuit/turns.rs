@@ -36,6 +36,9 @@ const SWINGS_M: f32 = 0.5;
 /// stands.
 const LEAVES_M: f32 = 2.0;
 const WAITS_S: f32 = 2.5;
+/// The first for one that cannot back, in radii of its turn: its circle and the other's are to be clear
+/// of each other.
+const SWEEPS: f32 = 2.5;
 /// Where its nose still points against the way it does not wait beside that one, where it would be in
 /// its way, but drives on from it so fast at most, until it takes itself to be shut in, and turns there.
 const DRIVES_ON: f32 = -0.9;
@@ -102,7 +105,9 @@ impl Turn<'_> {
             };
             let nears =
                 |by_m: f32| touches(at, &then, by_m) && !touches(&self.driver.own, other, by_m);
-            [SPARES_M, 0.2 * SPARES_M].into_iter().any(nears)
+            [SPARES_M, 0.4 * SPARES_M, 0.16 * SPARES_M]
+                .into_iter()
+                .any(nears)
         })
     }
 
@@ -218,9 +223,11 @@ pub(super) fn comes_round(
     };
     let round = if side < 0.0 { -1.0 } else { 1.0 };
     let mut others = [None; MINDS];
+    // One that cannot back needs to see those that its circle may meet.
+    let sees_m = 3.0 + if backs { 0.0 } else { 2.0 * driver.tightest_m };
     let near = bodies.filter(|other| {
         let far = own.half.y + other.half.y + own.half.x + other.half.x;
-        other.at.length() < far + 0.5 * other.goes.length() + 3.0
+        other.at.length() < far + 0.5 * other.goes.length() + sees_m
     });
     for (place, other) in others.iter_mut().zip(near) {
         *place = Some(other);
@@ -278,11 +285,20 @@ pub(super) fn comes_round(
             return Some(input);
         }
         // Two that turn beside each other end nose to nose: whoever is further on goes first.
+        // One that cannot back needs its whole circle free of the other's. As it waits it falls behind
+        // that one, and still waits. What stands it sees on its own circle.
         let waits = others.iter().flatten().any(|other| {
-            other.at.dot(here.way) > 0.0
+            let sweeps = !backs && other.goes.length() > STANDS_MPS;
+            let leaves = if sweeps {
+                SWEEPS * turn.radius
+            } else {
+                LEAVES_M
+            };
+            (other.at.dot(here.way) > 0.0 || sweeps && state.waits)
                 && other.ahead.dot(here.way) < ENDS
-                && other.at.length() < own.half.length() + other.half.length() + LEAVES_M
+                && other.at.length() < own.half.length() + other.half.length() + leaves
         });
+        state.waits = waits && !backs;
         // Not off the beginning of the way.
         let room = here.along > looks + 4.0 * own.half.y;
         if waits && room && along < DRIVES_ON && state.turned_s < SHUT_IN_S {

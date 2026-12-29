@@ -88,7 +88,8 @@ pub use timing::PassTimings;
 pub use weather::{
     terminal_velocity, weather_intensity, wind_response, wrap_volume, VfxWind, WeatherDrive,
     WeatherEffects, WeatherLayer, WeatherVfx, WindVolumeRef, EXAMPLE_DUST_EFFECT,
-    EXAMPLE_RAIN_EFFECT, EXAMPLE_SNOW_EFFECT, RAIN_FULL_MM_PER_H, SNOW_FULL_MM_PER_H,
+    EXAMPLE_RAIN_EFFECT, EXAMPLE_SNOW_EFFECT, EXAMPLE_SPLASH_EFFECT, RAIN_FULL_MM_PER_H,
+    SNOW_FULL_MM_PER_H,
 };
 pub use world::{
     EmitterBounds, StepJob, StopMode, VfxBudgets, VfxImportance, VfxInstanceId, VfxInstanceInfo,
@@ -150,6 +151,9 @@ pub enum VfxError {
     /// A spawn scale that is not a number (VFX-12).
     #[error("a spawn scale must be a number")]
     BadSpawnScale,
+    /// A wind volume the simulation cannot read (VFX-23).
+    #[error("a wind volume must be a sampled 3D Rgba32Float texture")]
+    BadWindVolume,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

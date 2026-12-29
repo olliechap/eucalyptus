@@ -48,11 +48,12 @@ use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::create_pipeline;
 use euc_renderer::shaders::{FORWARD_LIGHT_WGSL, FORWARD_VOLUME_WGSL, MEDIA_WGSL, VIEW_WGSL};
 use euc_renderer::{
-    media_layout_entries, BuildContext, ForwardFogReads, ForwardLightReads, ForwardVolumeReads,
-    GraphTextureDesc, InsertionPoint, Mat4Ext, MediaWrites, PassKind, PrepareContext, QualityTier,
-    RenderError, RenderFeature, RenderGraph, ResourceUse, SortView, TextureRead, TranslucentItem,
-    TranslucentLayer, TranslucentOrdered, TranslucentSetup, UseKind, View, ViewId, ViewKind,
-    GBUFFER_DEPTH, GBUFFER_NORMAL, SCENE_HDR, TRANSLUCENT_QUEUE,
+    media_layout_entries, rain_layout_entries, BuildContext, ForwardFogReads, ForwardLightReads,
+    ForwardVolumeReads, GraphTextureDesc, InsertionPoint, Mat4Ext, MediaWrites, PassKind,
+    PrepareContext, QualityTier, RainMap, RainReads, RenderError, RenderFeature, RenderGraph,
+    ResourceUse, SortView, TextureRead, TranslucentItem, TranslucentLayer, TranslucentOrdered,
+    TranslucentSetup, UseKind, View, ViewId, ViewKind, GBUFFER_DEPTH, GBUFFER_NORMAL,
+    RAIN_OCCLUSION, RAIN_OCCLUSION_WGSL, SCENE_HDR, TRANSLUCENT_QUEUE,
 };
 use euc_rhi::{
     BindGroup, BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry,
@@ -178,7 +179,8 @@ struct Emitter {
     flipbook: vec4<f32>,
     sprite: vec4<f32>,
     renderer: vec4<f32>,
-    // x: follows the wind, y: its response per second.
+    // x: follows the wind, y: its response per second, z: its gust share; w: how far from the
+    // origin's height a surface rain meets may be to start on, 0 for anywhere (VFX-23).
     wind: vec4<f32>,
     // xyz: the wrap box's half-extents, w: wraps.
     wrap: vec4<f32>,
@@ -223,6 +225,9 @@ struct Step {
 // The scene field (VFX-20): per cell the height of the highest surface below it, in simulation
 // space, toroidally addressed; -1e30 for none.
 @group(1) @binding(10) var scene_field: texture_2d<f32>;
+// What rain cannot reach (ENV-34), as the view publishes it, or a map that covers nothing.
+@group(1) @binding(11) var rain_map_tex: texture_2d<f32>;
+@group(1) @binding(12) var<uniform> rain_params: RainParams;
 
 // The field's uniforms, read once at the top of `update` before any thread returns, so no
 // uniform load sits in a branch no thread may take (GEOM-27's lavapipe fault).
@@ -232,10 +237,11 @@ var<private> vfx_field_base: vec2<u32>;
 var<private> vfx_killed: bool;
 
 // The wind in m/s at `x` (VFX-12): the frame's one velocity, or the wind volume blended
-// between its eight nearest texels and held at its edges.
-fn vfx_wind(x: vec3<f32>) -> vec3<f32> {
+// between its eight nearest texels and held at its edges; w is the gust, the share of the mean
+// wind it adds, already in xyz.
+fn vfx_wind_gust(x: vec3<f32>) -> vec4<f32> {
     if (sim_step.wind.w == 0.0) {
-        return sim_step.wind.xyz;
+        return vec4<f32>(sim_step.wind.xyz, 0.0);
     }
     let top = vec3<f32>(textureDimensions(wind_tex)) - vec3<f32>(1.0);
     // Texel centres sit half a texel in from the corner.
@@ -243,17 +249,32 @@ fn vfx_wind(x: vec3<f32>) -> vec3<f32> {
     let i0 = vec3<i32>(floor(g));
     let i1 = min(i0 + vec3<i32>(1), vec3<i32>(top));
     let f = g - floor(g);
-    let c000 = textureLoad(wind_tex, vec3<i32>(i0.x, i0.y, i0.z), 0).xyz;
-    let c100 = textureLoad(wind_tex, vec3<i32>(i1.x, i0.y, i0.z), 0).xyz;
-    let c010 = textureLoad(wind_tex, vec3<i32>(i0.x, i1.y, i0.z), 0).xyz;
-    let c110 = textureLoad(wind_tex, vec3<i32>(i1.x, i1.y, i0.z), 0).xyz;
-    let c001 = textureLoad(wind_tex, vec3<i32>(i0.x, i0.y, i1.z), 0).xyz;
-    let c101 = textureLoad(wind_tex, vec3<i32>(i1.x, i0.y, i1.z), 0).xyz;
-    let c011 = textureLoad(wind_tex, vec3<i32>(i0.x, i1.y, i1.z), 0).xyz;
-    let c111 = textureLoad(wind_tex, vec3<i32>(i1.x, i1.y, i1.z), 0).xyz;
+    let c000 = textureLoad(wind_tex, vec3<i32>(i0.x, i0.y, i0.z), 0);
+    let c100 = textureLoad(wind_tex, vec3<i32>(i1.x, i0.y, i0.z), 0);
+    let c010 = textureLoad(wind_tex, vec3<i32>(i0.x, i1.y, i0.z), 0);
+    let c110 = textureLoad(wind_tex, vec3<i32>(i1.x, i1.y, i0.z), 0);
+    let c001 = textureLoad(wind_tex, vec3<i32>(i0.x, i0.y, i1.z), 0);
+    let c101 = textureLoad(wind_tex, vec3<i32>(i1.x, i0.y, i1.z), 0);
+    let c011 = textureLoad(wind_tex, vec3<i32>(i0.x, i1.y, i1.z), 0);
+    let c111 = textureLoad(wind_tex, vec3<i32>(i1.x, i1.y, i1.z), 0);
     let near = mix(mix(c000, c100, f.x), mix(c010, c110, f.x), f.y);
     let far = mix(mix(c001, c101, f.x), mix(c011, c111, f.x), f.y);
     return mix(near, far, f.z);
+}
+
+fn vfx_wind(x: vec3<f32>) -> vec3<f32> {
+    return vfx_wind_gust(x).xyz;
+}
+
+// The wind for a particle that takes `share` of the gust there on top of the air's own.
+fn vfx_gust_wind(x: vec3<f32>, share: f32) -> vec3<f32> {
+    let w = vfx_wind_gust(x);
+    return w.xyz * max(1.0 + share * w.w, 0.0);
+}
+
+// Whether something keeps the rain off `x` (VFX-23): the topmost surface of its texel is over it.
+fn vfx_covered(x: vec3<f32>) -> bool {
+    return rain_surface(x.xz) > x.y + 0.1;
 }
 
 fn vfx_user_base(job: Job) -> u32 {
@@ -265,6 +286,10 @@ fn vfx_user(base: u32, slot: u32) -> vec4<f32> {
 }
 
 const TAU: f32 = 6.2831853;
+// The life of a particle that could not start where it should: never drawn, and its slot is
+// free again at the next step. The spawn itself cannot free it, since other threads are still
+// taking slots from the end of the list.
+const STILLBORN: f32 = -2.0;
 
 // What a kernel's `vfx_init` gives a new particle, in effect space.
 struct VfxInit {
@@ -395,8 +420,14 @@ fn update(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups)
         return;
     }
     let p = particles[i];
-    if (p.p1.w <= 0.0) { return; }
     let r = job.a.x * 4u;
+    if (p.p1.w == STILLBORN) {
+        particles[i] = Particle(p.p0, vec4<f32>(p.p1.xyz, -1.0), p.p2);
+        let top = atomicAdd(&counters[r + 1u], 1);
+        dead[job.a.y + u32(top)] = local;
+        return;
+    }
+    if (p.p1.w <= 0.0) { return; }
     let dt = sim_step.shift.w;
     let age = p.p0.w + dt;
     if (age >= p.p1.w) {
@@ -408,6 +439,21 @@ fn update(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups)
     var x = p.p0.xyz + sim_step.shift.xyz;
     var v = p.p1.xyz;
     vfx_update(job, &x, &v, dt);
+    // Under cover (VFX-23), whichever kernel moved it. A wrapped emitter's drop that met a
+    // surface comes back in at the top of its box, as it would have through the bottom, so the
+    // air over the surface stays as full as with no surface there. Under cover there too, it dies.
+    if ((u32(params[job.a.w].collide.x) & 4u) != 0u) {
+        let surface = rain_surface(x.xz);
+        let covered = surface > x.y + 0.1;
+        let wrap = params[job.a.w].wrap;
+        if ((covered || vfx_killed) && wrap.w > 0.5 && surface > -1.0e8) {
+            let past = max(surface - x.y, 0.0);
+            x.y = job.origin.y + wrap.y - past;
+            vfx_killed = vfx_covered(x);
+        } else if (covered) {
+            vfx_killed = true;
+        }
+    }
     if (vfx_killed) {
         particles[i] = Particle(vec4<f32>(x, age), vec4<f32>(v, -1.0), p.p2);
         let top = atomicAdd(&counters[r + 1u], 1);
@@ -448,11 +494,24 @@ fn spawn(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) 
     let vel = init.vel;
     let life = init.life;
     let size = init.size;
+    var x = job.origin.xyz + rotate(job.rot, pos);
+    var born = true;
+    let e = params[job.a.w];
+    // On the surface rain meets (VFX-23), half a gap over it.
+    if (e.wind.w > 0.0) {
+        let surface = rain_surface(x.xz);
+        x.y = surface + 0.05;
+        born = abs(surface - job.origin.y) <= e.wind.w;
+    }
+    if ((u32(e.collide.x) & 4u) != 0u && vfx_covered(x)) {
+        born = false;
+    }
     particles[job.a.y + local] = Particle(
-        vec4<f32>(job.origin.xyz + rotate(job.rot, pos), 0.0),
-        vec4<f32>(rotate(job.rot, vel), life),
+        vec4<f32>(x, 0.0),
+        vec4<f32>(rotate(job.rot, vel), select(STILLBORN, life, born)),
         vec4<f32>(size, rand(key, serial, 10u), f32(serial & 0xffffffu), 0.0),
     );
+    if (!born) { return; }
     atomicAdd(&counters[r], 1);
     atomicAdd(&counters[r + 2u], 1);
 }
@@ -495,11 +554,11 @@ fn vfx_update(job: Job, x: ptr<function, vec3<f32>>, v: ptr<function, vec3<f32>>
     let e = params[job.a.w];
     *v = *v + e.forces.xyz * dt;
     if (e.wind.x > 0.5) {
-        *v = *v + (vfx_wind(*x) - *v) * (1.0 - exp(-e.wind.y * dt));
+        *v = *v + (vfx_gust_wind(*x, e.wind.z) - *v) * (1.0 - exp(-e.wind.y * dt));
     }
     *v = *v * max(0.0, 1.0 - e.forces.w * dt);
     *x = *x + *v * dt;
-    // Collide flags: 1 the depth buffer, 2 the scene field (VFX-20).
+    // Collide flags: 1 the depth buffer, 2 the scene field (VFX-20); `update` reads 4.
     let flags = u32(e.collide.x);
     if (sim_step.counts.w != 0u && (flags & 1u) != 0u) {
         collide(x, v, e.collide.y, e.collide.z, dt);
@@ -914,6 +973,8 @@ struct Shared {
     sim_origin: Option<WorldPos>,
     /// The wind particles with a `Wind` module follow (VFX-12).
     wind: VfxWind,
+    /// The device, while the feature is registered, to look at a wind volume with.
+    device: Option<Device>,
     heap: Option<Heap>,
     draw_count: u32,
     draw_total: u32,
@@ -1041,6 +1102,15 @@ fn field_uniform(state: &Shared, origin: WorldPos) -> (Option<Texture>, [f32; 4]
         [corner_x, corner_z, cell as f32, state.field.cells() as f32],
         [tx, tz, 0, 0],
     )
+}
+
+/// Whether the simulation can read `texture` as a wind volume.
+fn is_wind_volume(device: &Device, texture: Texture) -> bool {
+    device.texture_desc(texture).is_some_and(|desc| {
+        desc.dimension == euc_rhi::TextureDimension::D3
+            && desc.format == Format::Rgba32Float
+            && desc.usage.contains(TextureUsage::SAMPLED)
+    })
 }
 
 /// The step uniform's three wind `vec4`s: the velocity and whether the volume holds it, the
@@ -1182,9 +1252,29 @@ impl Vfx {
 
     /// The wind that effects with a `Wind` module follow, from the next fixed step (VFX-12).
     /// A game gives it the wind at the camera, and the environment's wind volume when it has
-    /// one. Calm by default.
-    pub fn set_wind(&self, wind: VfxWind) {
-        self.lock().wind = wind.cleaned();
+    /// one. Calm by default. A volume that is not a sampled 3D `Rgba32Float` texture is
+    /// [`VfxError::BadWindVolume`] and leaves the wind as it was (VFX-23).
+    /// Before the feature is registered, and once the texture is destroyed, there is nothing to
+    /// ask: such a volume is taken and read as none.
+    pub fn set_wind(&self, wind: VfxWind) -> Result<(), VfxError> {
+        let mut state = self.lock();
+        if let (Some(volume), Some(device)) = (wind.volume, &state.device)
+            && !is_wind_volume(device, volume.texture)
+        {
+            return Err(VfxError::BadWindVolume);
+        }
+        state.wind = wind.cleaned();
+        Ok(())
+    }
+
+    /// The one velocity of the wind, keeping whatever volume is set.
+    pub(crate) fn set_wind_velocity(&self, velocity_m_s: Vec3) {
+        let mut state = self.lock();
+        state.wind = VfxWind {
+            velocity_m_s,
+            ..state.wind
+        }
+        .cleaned();
     }
 
     pub fn wind(&self) -> VfxWind {
@@ -1368,6 +1458,8 @@ struct Gpu {
     dummy_normal: Texture,
     dummy_wind: Texture,
     dummy_field: Texture,
+    /// The parameters of a rain map that covers nothing.
+    dummy_rain: Buffer,
     /// Each effect's fused kernel pipelines, by effect id, once built.
     fused: BTreeMap<u32, FusedPipelines>,
     /// Effects whose fused kernel did not build: they run the shared kernel.
@@ -1407,6 +1499,7 @@ impl VfxFeature {
                 origin: WorldPos::ORIGIN,
                 sim_origin: None,
                 wind: VfxWind::default(),
+                device: None,
                 heap: None,
                 draw_count: 0,
                 draw_total: 0,
@@ -1963,12 +2056,13 @@ impl RenderFeature for VfxFeature {
             if let Some((buffer, _)) = state.debug_vertices.take() {
                 device.destroy_buffer(buffer);
             }
+            state.device = None;
             if let Some((texture, _)) = state.field_tex.take() {
                 device.destroy_texture(texture);
             }
         }
         if let Some(gpu) = self.gpu.take() {
-            for buffer in [gpu.jobs, gpu.steps, gpu.draw_jobs] {
+            for buffer in [gpu.jobs, gpu.steps, gpu.draw_jobs, gpu.dummy_rain] {
                 device.destroy_buffer(buffer);
             }
             for (buffer, _) in [gpu.params, gpu.user].into_iter().flatten() {
@@ -1998,6 +2092,7 @@ impl RenderFeature for VfxFeature {
             ),
             ResourceUse::new(InsertionPoint::Lighting, GBUFFER_DEPTH, UseKind::Read),
             ResourceUse::new(InsertionPoint::Lighting, GBUFFER_NORMAL, UseKind::Read),
+            ResourceUse::new(InsertionPoint::Lighting, RAIN_OCCLUSION, UseKind::Read),
         ]
     }
 
@@ -2010,6 +2105,7 @@ impl RenderFeature for VfxFeature {
         let device = ctx.device;
         let compute = ShaderStages::COMPUTE;
         let entry = BindGroupLayoutEntry::new;
+        let [rain_map, rain_params] = rain_layout_entries(11, compute);
         let sim_layout = device.create_bind_group_layout(&BindGroupLayoutDesc::new(
             "vfx.simulate",
             vec![
@@ -2032,6 +2128,8 @@ impl RenderFeature for VfxFeature {
                     },
                 ),
                 entry(10, compute, BindingType::TEXTURE_2D_UNFILTERED),
+                rain_map,
+                rain_params,
             ],
         ))?;
         let gather_layout = device.create_bind_group_layout(&BindGroupLayoutDesc::new(
@@ -2054,7 +2152,8 @@ impl RenderFeature for VfxFeature {
         let volume_inputs_layout =
             device.create_bind_group_layout(&particle_volume_inputs_layout_desc())?;
         let view_layout = ctx.view_layout;
-        let sim_source = format!("{VIEW_WGSL}{COMMON_WGSL}{SIM_WGSL}{SHARED_KERNEL_WGSL}");
+        let sim_source =
+            format!("{VIEW_WGSL}{COMMON_WGSL}{RAIN_OCCLUSION_WGSL}{SIM_WGSL}{SHARED_KERNEL_WGSL}");
         let gather_source = format!("{VIEW_WGSL}{COMMON_WGSL}{GATHER_WGSL}");
         let draw_source = format!(
             "{VIEW_WGSL}{FORWARD_LIGHT_WGSL}{FORWARD_VOLUME_WGSL}{FORWARD_WGSL}\
@@ -2228,6 +2327,17 @@ impl RenderFeature for VfxFeature {
         desc.dimension = euc_rhi::TextureDimension::D3;
         let dummy_wind = device.create_texture(&desc)?;
         // Bound when there is no scene field; the step's cell count of 0 keeps it unread.
+        let dummy_rain = device.create_buffer(&BufferDesc::new(
+            "vfx.no_rain_map",
+            RainMap::BYTES,
+            BufferUsage::UNIFORM | BufferUsage::COPY_DST,
+        ))?;
+        let nowhere = RainMap {
+            corner: [1.0e12; 2],
+            ..RainMap::default()
+        };
+        device.write_buffer(dummy_rain, 0, &nowhere.to_bytes(WorldPos::ORIGIN))?;
+        self.lock().device = Some(device.clone());
         let dummy_field = device.create_texture(&TextureDesc::d2(
             "vfx.no_scene_field",
             1,
@@ -2274,6 +2384,7 @@ impl RenderFeature for VfxFeature {
             dummy_normal,
             dummy_wind,
             dummy_field,
+            dummy_rain,
             fused: BTreeMap::new(),
             fused_failed: Default::default(),
         });
@@ -2413,7 +2524,10 @@ impl RenderFeature for VfxFeature {
                 let id = VfxSystemId(system);
                 let built = match state.world.kernel(id) {
                     Some(Ok(kernel)) => {
-                        let source = format!("{VIEW_WGSL}{COMMON_WGSL}{SIM_WGSL}{}", kernel.wgsl);
+                        let source = format!(
+                            "{VIEW_WGSL}{COMMON_WGSL}{RAIN_OCCLUSION_WGSL}{SIM_WGSL}{}",
+                            kernel.wgsl
+                        );
                         let pipeline = |entry: &str| {
                             create_pipeline(
                                 device,
@@ -2595,6 +2709,7 @@ impl RenderFeature for VfxFeature {
             };
             let (dummy_depth, dummy_normal) = (gpu.dummy_depth, gpu.dummy_normal);
             let (dummy_wind, dummy_field) = (gpu.dummy_wind, gpu.dummy_field);
+            let dummy_rain = gpu.dummy_rain;
             let timings = timings.clone();
             graph.add_pass(
                 SIM_PASS,
@@ -2606,11 +2721,14 @@ impl RenderFeature for VfxFeature {
                     for t in [depth, normal].into_iter().flatten() {
                         pass.read_texture(t, TextureRead::Sampled);
                     }
+                    let rain = RainReads::declare(pass);
                     pass.side_effect();
                     Box::new(move |ctx| {
                         let Some(view_buffer) = ctx.view_uniforms() else {
                             return;
                         };
+                        let (rain_map, rain_params) =
+                            rain.resolve(ctx).unwrap_or((dummy_field, dummy_rain));
                         let depth_tex = depth.and_then(|t| ctx.texture(t));
                         let normal_tex = normal.and_then(|t| ctx.texture(t));
                         let collide = depth_tex.is_some() && normal_tex.is_some();
@@ -2641,7 +2759,9 @@ impl RenderFeature for VfxFeature {
                         // The frame's wind (VFX-12), with the volume's corner in simulation
                         // space.
                         let wind = state.wind;
-                        let wind_tex = wind.volume.map_or(dummy_wind, |v| v.texture);
+                        let volume = wind.volume.filter(|v| is_wind_volume(device, v.texture));
+                        let wind = VfxWind { volume, ..wind };
+                        let wind_tex = volume.map_or(dummy_wind, |v| v.texture);
                         let wind_words = wind_uniform(&wind, origin, device);
                         // The scene field (VFX-20), when the prepare filled one this frame.
                         let (field_tex, field_words, field_base) = field_uniform(state, origin);
@@ -2763,6 +2883,8 @@ impl RenderFeature for VfxFeature {
                                     BindingResource::buffer(user_block),
                                     BindingResource::Texture(wind_tex),
                                     BindingResource::Texture(field_tex),
+                                    BindingResource::Texture(rain_map),
+                                    BindingResource::buffer(rain_params),
                                 ],
                             );
                             let (update, spawn) =

@@ -647,7 +647,7 @@ here, for a person to confirm:
 - The sprite stage's shared prelude changed with the block, so a game reruns its PSO cook once.
 
 Still open:
-- Weather falls under roofs: no occlusion map (ENV-34). No splashes. No gust read. VFX-23 owns them.
+- Weather under roofs, splashes and the gust: VFX-23, in review.
 - Carried to VER-20 (delegated review, Decision Maker, 2026-11-21): VFX-12: time the rain example (8,192 particles) and the weather step on the reference GPU against vfx's budget rows.
 - Carried to VER-23 (delegated review, Decision Maker, 2026-11-21): VFX-12: run cargo test -p euc_vfx on real GPU hardware and look at the three example effects in a game, in wind and while moving fast.
 - Person check (delegated, Decision Maker, 2026-11-21): confirm the intensity curves and that the weather data arrives through the Vfx handle until the environment publishes WetnessParams: met; the curves are documented, clamped constants (weather.rs:36 to :42, intensity_follows_the_rates_and_the_wind at ci L10211) a game can bypass with set_spawn_scale, and the handle keeps euc_vfx free of euc_weather and euc_env_render (layer check L13513). The hand-off to WetnessParams is recorded in ENV-09. reviews/done-sweep/batch14-ruling-c.md C3.
@@ -1478,7 +1478,7 @@ opacity is unchanged against the twin; a dropped view frees its buffer.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | VFX-12, ENV-34 | todo |
+| P5 | M | VFX-12, ENV-34 | review |
 
 **Goal.** Filed by the VFX-12 done ruling (`reviews/done-sweep/batch14-ruling-c.md` C3), for the module's What to build item 13
 ("environment occlusion depth map … splash spawns on surfaces"), which no WP held. Rain and snow
@@ -1486,11 +1486,40 @@ are removed under the environment's top-down rain occlusion depth map (ENV-34); 
 where rain meets a surface; the `Wind` module may read the volume's gust channel (ENV-12); and
 `set_wind` refuses a volume texture that is not a 3D `Rgba32Float`.
 
-**Tests.** No particle survives under a covered texel of the occlusion map; splashes spawn on a
+**Tests.** After any step no live particle is under a covered texel of the occlusion map: it dies, or in a wrapped
+emitter comes in again at the top of its box where that is open; the air over open ground stays as full as with no map; splashes spawn on a
 surface the rain meets; a gust in the volume changes the particles' velocity; a 2D or non-float
 wind texture is refused.
 
 **Spec.** [vfx.md](../../modules/rendering/vfx.md) (item 13).
+
+**Built (review).**
+- **`RainCover`** (Update). A particle whose texel of the rain occlusion map has a surface more than 0.1 m over it dies at
+  the end of the step, and none starts there. In a wrapped emitter one that lands comes in again at the top of the box, if
+  that is open: else rain over flat ground would thin to a fifth. The air over open ground stays as full as with no map
+  (measured: 4,495 drops against 7,200 times ten sixteenths). The step reads ENV-34's `rain.occlusion` through the renderer's `RainReads`,
+  so `euc_vfx` still has no edge to the environment; with no map nothing is covered. The example rain and snow have it.
+- **`RainSurface { reach_m }`** (Init). A splash takes the height of the surface rain meets at its x and z, and does not
+  start where that is further than `reach_m` from the effect's origin. Splashes are drawn over the same ground as the drops
+  and at the same rate; no drop hands one on, so nothing is read back or passed between emitters.
+  `EXAMPLE_SPLASH_EFFECT` and `WeatherLayer::Splash` run it with the rain.
+- **`Wind { gust }`**. The volume's velocity already holds the gust, so the module's default of 0 leaves it as it was; above
+  0 the wind is multiplied by `1 + gust × g`, `g` the volume's fourth channel.
+- **`Vfx::set_wind`** returns a `Result`: a volume that is not a sampled 3D `Rgba32Float` texture is `BadWindVolume` and the
+  wind stays. A volume destroyed later is read as none, and `WeatherVfx` runs on with it.
+- A particle that may not start is marked, not drawn or counted, and gives its slot back at the next step. The parameter
+  block is still 304 bytes; the step binds a texture and a uniform more, and no storage buffer.
+
+**Tests.** `euc_vfx` `tests/weather_cover.rs`, on both kernels, 5 km out, with the map's publisher added after VFX:
+`no_particle_lives_under_cover`, `splashes_start_on_the_surface_the_rain_meets`, `a_gust_in_the_volume_changes_the_velocity`,
+`a_wind_volume_that_cannot_be_read_is_refused`. `euc_env_render` `tests/rain_map.rs`:
+`rain_and_its_splashes_follow_the_drawn_map` (the example effects under the map the environment draws) and
+`a_new_map_is_read_in_the_frame_that_draws_it`, which also guards how full the air is (4,300 to 4,700 drops). `euc_vfx_graph`:
+`rain_modules_lower_both_ways`.
+
+**Limits.** Cover is straight up: a drop blown in under an awning dies at its edge. Water and anything else that casts no
+shadow takes no splash. Splashes, like the example rain, are unlit, so both are dark against a sky of thousands of nits
+until a game gives them a lit material (VFX-27).
 
 ### VFX-24 Impact table size limits and zero scales
 
@@ -1931,12 +1960,22 @@ Person checks:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P6 | M | VFX-17, VFX-27 | todo |
+| P5 | S | VFX-17 | todo |
 
-**Scope.** Outline, filed by `reviews/p5/vfx17-ruling.md`; expand before starting. Pixel entries for
-the ribbon, beam and mesh stages, and lighting-volume modes evaluated at the pixel.
-
-**Spec.** [vfx.md](../../modules/rendering/vfx.md); VFX-17 and VFX-27 above.
+**Goal.** A trail, a beam or a debris mesh with a normal map is lit by it, as a sprite is.
+**Change.** `euc_vfx`: `sprite.rs` (`vfx_quad_tangent` to a text of its own, `QUAD_TANGENT_WGSL`; the sprite's joined text stays the same bytes), `renderers.rs` (`RIBBON_PIXEL_WGSL`, `BEAM_PIXEL_WGSL`, `MESH_PIXEL_WGSL`, entries `vs_vfx_ribbon_pixel`, `vs_vfx_beam_pixel`, `vs_vfx_mesh_pixel`; twins beside the corner twins). The stages' own texts keep their bytes.
+**Rules.** The normal is the one the `_lit` entry uses. Tangents: *beam* `along`, made square to the eye, which is `cross(to_cam, side)`; `dv = -side`. *Ribbon* the same with `next - prev`, its sign that of `t` at `next` less `t` at `prev`, since `uv.x` is the particle's age and may run either way (equal ages: plus). *Mesh* from the triangle's three world corners and
+UVs, so a stretched mesh is right; no new table. A dead vertex returns the collapsed clip position.
+**Tests** (`tests/pixel_lit.rs`, `renderers.rs`).
+- `only_the_sprite_stage_has_a_pixel_part_and_it_lights_nothing` becomes `every_stage_has_a_pixel_part_and_none_lights`; `other_renderers_draw_it_per_vertex` is replaced by the next two. This ruling allows both edits.
+- `ribbons_beams_and_meshes_are_lit_at_each_pixel`: a near lamp and a tilted normal map, against the CPU twin, `|gpu - twin| <= 2e-3 + 1e-2 |twin|` (VFX-17's bound) on at least 100 pixels each; run counts are per pixel; no fallback; and the picture differs from `Lit`'s.
+- `a_turned_map_turns_the_light`: the map's x and y flipped flips which side of a beam, of a ribbon each way in age, and of each face of box and prism is bright.
+- `every_mesh_triangle_has_a_tangent`: UV area not 0 and handedness as the convention, on all live triangles of both shapes.
+- `low_tier_draws_per_vertex`: extended to the three. Every material and stage hash pin stays as it is.
+**Goldens, settings.** None. **Docs.** `vfx.md` status and Limits; volume at the pixel struck out with its reason.
+**Review.** To VER-23 with VFX-17's own check; to VER-20: `LitPerPixel` debris. **The implementer must not** touch `euc_materials`, add bend to ribbons or give a shipped effect the mode.
+**Ruling.** `reviews/p5/env35-42-ruling.md`, item 6.
+**Spec.** [vfx.md](../../modules/rendering/vfx.md); VFX-17 above.
 
 ### VFX-29 Particles meet the sea in any feature order
 

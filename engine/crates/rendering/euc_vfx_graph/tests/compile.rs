@@ -111,6 +111,8 @@ fn every_builtin_module_compiles() {
             r#"(module: "WrapVolume", stage: Update, inputs: {"half_extents_m": Value(Vec3((12.0, 8.0, 12.0)))})"#,
             "*x = o + d - 2.0 * h * floor((d + h) / (2.0 * h));",
         ),
+        (r#"(module: "RainCover", stage: Update)"#, ""),
+        (r#"(module: "RainSurface", stage: Init)"#, ""),
         (r#"(module: "ColorOverLife", stage: Update)"#, ""),
         (r#"(module: "SizeOverLife", stage: Update)"#, ""),
         (r#"(module: "Sprite", stage: Render)"#, ""),

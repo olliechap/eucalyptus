@@ -166,7 +166,13 @@ impl ModuleRegistry {
                     input("kill", ParamValue::Bool(false)),
                 ],
             ),
-            module("Wind", Update, vec![float("response_per_s", 1.0)]),
+            module(
+                "Wind",
+                Update,
+                vec![float("response_per_s", 1.0), float("gust", 0.0)],
+            ),
+            module("RainCover", Update, vec![]),
+            module("RainSurface", Init, vec![float("reach_m", 10.0)]),
             module(
                 "WrapVolume",
                 Update,

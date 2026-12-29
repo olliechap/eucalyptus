@@ -35,7 +35,8 @@ use crate::modules::ModuleRegistry;
 /// channel) -> vec3<f32>`, `collide(x, v, bounce, friction, dt)`, `collide_scene(x, v, bounce,
 /// friction, kill, dt)` (the scene field, VFX-20; it does nothing without one), the `sim_step` uniform
 /// (`counts.w` is non-zero when the view has depth to collide with), `vfx_wind(x) -> vec3<f32>`
-/// (the wind in m/s at a position, VFX-12), and the instance's user
+/// (the wind in m/s at a position, VFX-12), `vfx_gust_wind(x, share) -> vec3<f32>` (that wind
+/// times one and `share` of its gust, VFX-23), and the instance's user
 /// block (VFX-18): `vfx_user_base(job) -> u32` and `vfx_user(base, slot) -> vec4<f32>`, the
 /// value of run-time user parameter `slot` ([`FusedKernel::user_params`]).
 ///
@@ -547,6 +548,9 @@ pub(crate) fn emit_builtin(
         // The CPU spawn schedule and the draw's parameter block hold these.
         "SpawnRate" | "SpawnBurst" | "SpawnDuration" | "ColorOverLife" | "SizeOverLife"
         | "Sprite" | "Ribbon" | "Beam" | "Mesh" | "Flipbook" | "FogMedium" => Ok(()),
+        // The runtime's own step reads these from the parameter block, for either kernel.
+        "RainCover" => Ok(()),
+        "RainSurface" => ctx.float("reach_m").map(|_| ()),
         "Lifetime" => {
             let (min, max) = (ctx.float_expr("min_s")?, ctx.float_expr("max_s")?);
             ctx.set_init(
@@ -643,9 +647,15 @@ pub(crate) fn emit_builtin(
         }
         "Wind" => {
             let k = ctx.float_expr("response_per_s")?;
+            let gust = ctx.float("gust")?;
+            let wind = if gust == 0.0 {
+                "vfx_wind(*x)".to_string()
+            } else {
+                format!("vfx_gust_wind(*x, {})", lit(gust))
+            };
             ctx.force(
                 force_order::WIND,
-                format!("*v = *v + (vfx_wind(*x) - *v) * (1.0 - exp(-{k} * dt));"),
+                format!("*v = *v + ({wind} - *v) * (1.0 - exp(-{k} * dt));"),
             );
             Ok(())
         }

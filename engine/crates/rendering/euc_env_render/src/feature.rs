@@ -37,6 +37,10 @@
 //! `env.surface_weather` puts it on the G-buffer at the end of `MaterialResolve`, before
 //! lighting (ENV-09; `wetness_gpu.rs`).
 //!
+//! While it rains or snows at the main view, and while the ground there is wet from it, the
+//! feature publishes a map of what stands under a roof, drawn from straight above (ENV-34;
+//! `rain_map.rs`).
+//!
 //! With [`EnvironmentHandle::draw_water`] the sea, the lakes, the pools and the rivers
 //! `euc_env_water` answers for are drawn, before the sky and the fog, so both see them as surfaces
 //! (ENV-07, ENV-38, ENV-08; `water_gpu.rs`, `ocean_gpu.rs`, `river_gpu.rs`).
@@ -52,7 +56,7 @@ use euc_renderer::{
     BufferRead, BufferWrite, BuildContext, ForwardFog, GraphTextureDesc, InsertionPoint, MediaGrid,
     PassKind, PrepareContext, RenderError, RenderFeature, RenderGraph, ResourceUse, TextureRead,
     TextureWrite, UseKind, View, ViewId, ViewKind, FORWARD_FOG, FORWARD_FOG_VOLUME, GBUFFER_DEPTH,
-    MEDIA_FROXEL_BYTES, MEDIA_GRID, MEDIA_TARGET, SCENE_HDR,
+    MEDIA_FROXEL_BYTES, MEDIA_GRID, MEDIA_TARGET, RAIN_OCCLUSION, SCENE_HDR,
 };
 use euc_rhi::{
     AccessScope, BindGroupDesc, BindGroupEntry, BindGroupLayout, BindGroupLayoutDesc,
@@ -86,6 +90,7 @@ use crate::fog_gpu::{
 use crate::fog_share::{all_fog, FogShareGpu, FOG_SHARE, FOG_SHARE_WGSL};
 use crate::noise_set::CloudNoiseSet;
 use crate::ocean::OceanLook;
+use crate::rain_map::RainOcclusion;
 use crate::settings::{self, CloudMode, EnvDebugView, EnvSettings};
 use crate::sky::{
     sky_ambient, sky_light_sh, sky_scale, AnalyticSky, DistanceFog, FogReference, FogSettings,
@@ -286,7 +291,7 @@ fn sky_radiance(d: vec3<f32>, disc: bool) -> vec3<f32> {
     var c: vec3<f32>;
     var horizon: vec3<f32>;
     if (params.grad_zenith.w > 0.5) {
-        // The gradient (`SkyGradient`), mirroring `gradient_shape`.
+        // The gradient (`SkyGradient`), mirroring `gradient_parts`.
         let side = pow(clamp((dot(flat_unit(d), flat_unit(s)) + 1.0) * 0.5, 0.0, 1.0),
             params.grad_horizon.w);
         horizon = mix(params.grad_horizon.rgb, params.grad_sun.rgb, side);
@@ -311,8 +316,7 @@ fn sky_radiance(d: vec3<f32>, disc: bool) -> vec3<f32> {
     }
     let ground = horizon * params.sky.y;
     let below = smoothstep(0.0, 0.1, -d.y);
-    c = mix(c, ground, below);
-    var out = c * mix(params.lower.rgb, params.upper.rgb, 1.0 - below);
+    var out = mix(c * params.upper.rgb, ground * params.lower.rgb, below);
     let r = max(sun.dir.w, 1e-4);
     if (disc && cs >= cos(r) && d.y > -0.01) {
         out = out + min(sun.color.w / (3.14159265 * r * r), params.flags.w) * sun.color.rgb;
@@ -1199,6 +1203,7 @@ pub struct EnvironmentFeature {
     frame_fog_volumes: Vec<FogVolume>,
     /// Water and snow on surfaces (ENV-09).
     wetness: Wetness,
+    rain: RainOcclusion,
     /// The sea, the lakes and the pools (ENV-07, ENV-38).
     water: Water,
 }
@@ -1269,6 +1274,7 @@ impl EnvironmentFeature {
             fog_stage: None,
             frame_fog_volumes: Vec::new(),
             wetness: Wetness::default(),
+            rain: RainOcclusion::default(),
             water: Water::default(),
         }
     }
@@ -2764,6 +2770,12 @@ impl EnvironmentFeature {
     fn extract_wetness(&mut self, world: &euc_ecs::World) {
         let WetnessShared { params, off, .. } = self.shared.lock().wetness;
         let params = self.wetness.extract(world, !off, params.puddle_threshold);
+        self.rain.extract(
+            world.resource::<WeatherGrid>().is_some() || self.wetness.has_clipmap(),
+            &params,
+            self.wetness.lies_in_the_open(),
+            world.resource::<WorldClock>(),
+        );
         // A threshold set since this one was read stays.
         let held = &mut self.shared.lock().wetness.params;
         *held = WetnessParams {
@@ -3566,6 +3578,7 @@ impl RenderFeature for EnvironmentFeature {
             gpu.destroy(device);
         }
         self.wetness.free(device);
+        self.rain.free(device);
         self.water.destroy(device);
     }
 
@@ -3593,6 +3606,11 @@ impl RenderFeature for EnvironmentFeature {
         }
     }
 
+    /// The view the rain occlusion map is drawn from, when it is time for one (ENV-34).
+    fn extra_views(&mut self, views: &[View], _frame: u64, out: &mut Vec<View>) {
+        self.rain.extra_views(views, out);
+    }
+
     /// Draws the sky and blends fog over the lit HDR, after lighting has written it, and wets
     /// the G-buffer after its last writer at `MaterialResolve`.
     fn uses(&self) -> Vec<ResourceUse> {
@@ -3601,6 +3619,7 @@ impl RenderFeature for EnvironmentFeature {
             SCENE_HDR,
             UseKind::Modify,
         )];
+        uses.push(ResourceUse::creates(RAIN_OCCLUSION));
         uses.extend(Wetness::uses());
         uses.extend(Water::uses());
         uses
@@ -3659,6 +3678,7 @@ impl RenderFeature for EnvironmentFeature {
         self.captured_this_frame = false;
         self.cubed_this_frame = false;
         self.poll_capture(ctx.device);
+        self.rain.prepare(ctx)?;
         self.prepare_wetness(ctx)?;
         self.prepare_water(ctx)?;
         if self.fog_share.is_none() && ctx.scene.has_material_fog() {
@@ -3959,6 +3979,7 @@ impl RenderFeature for EnvironmentFeature {
 
     fn build(&mut self, view: &View, graph: &mut RenderGraph, ctx: &BuildContext<'_>) {
         let wetness_view = self.shared.lock().settings.debug_view == EnvDebugView::Wetness;
+        self.rain.build(view, graph, ctx);
         self.wetness.build(view, graph, ctx, wetness_view);
         self.build_water(view, graph, ctx);
         if view.kind == ViewKind::Shadow
@@ -4078,6 +4099,7 @@ impl RenderFeature for EnvironmentFeature {
     }
 
     fn counters(&self) -> Vec<(&'static str, u64)> {
+        let [maps, map_bytes] = self.rain.counters();
         let s = self.shared.lock();
         vec![
             ("env.sky_fog_draws", s.draws),
@@ -4091,6 +4113,8 @@ impl RenderFeature for EnvironmentFeature {
             ("env.fog_material_fallbacks", s.fog_material_fallbacks),
             ("env.cloud_frames", s.cloud_frames),
             ("env.wetness_rows", s.wetness.rows),
+            maps,
+            map_bytes,
         ]
     }
 }
