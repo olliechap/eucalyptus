@@ -286,7 +286,7 @@ fn sky_radiance(d: vec3<f32>, disc: bool) -> vec3<f32> {
     var c: vec3<f32>;
     var horizon: vec3<f32>;
     if (params.grad_zenith.w > 0.5) {
-        // The gradient (`SkyGradient`), mirroring `gradient_shape`.
+        // The gradient (`SkyGradient`), mirroring `gradient_parts`.
         let side = pow(clamp((dot(flat_unit(d), flat_unit(s)) + 1.0) * 0.5, 0.0, 1.0),
             params.grad_horizon.w);
         horizon = mix(params.grad_horizon.rgb, params.grad_sun.rgb, side);
@@ -311,8 +311,7 @@ fn sky_radiance(d: vec3<f32>, disc: bool) -> vec3<f32> {
     }
     let ground = horizon * params.sky.y;
     let below = smoothstep(0.0, 0.1, -d.y);
-    c = mix(c, ground, below);
-    var out = c * mix(params.lower.rgb, params.upper.rgb, 1.0 - below);
+    var out = mix(c * params.upper.rgb, ground * params.lower.rgb, below);
     let r = max(sun.dir.w, 1e-4);
     if (disc && cs >= cos(r) && d.y > -0.01) {
         out = out + min(sun.color.w / (3.14159265 * r * r), params.flags.w) * sun.color.rgb;

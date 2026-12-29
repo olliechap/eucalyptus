@@ -242,8 +242,15 @@ fn luma(c: [f32; 3]) -> f32 {
 
 /// The sky's shape along unit `d`, before [`SkyScale`]: unitless, about 0.2 to 1 overhead.
 fn sky_shape(sky: &AnalyticSky, s: Vec3, sun_color: [f32; 3], d: Vec3) -> [f32; 3] {
+    let (above, ground) = sky_parts(sky, s, sun_color, d);
+    mix3(above, ground, smoothstep(0.0, 0.1, -d.y))
+}
+
+/// The two halves of [`sky_shape`] along unit `d`: the sky's, and the ground's. Each has a
+/// scale of its own, so they are scaled first and blended after ([`sky_radiance_scaled`]).
+fn sky_parts(sky: &AnalyticSky, s: Vec3, sun_color: [f32; 3], d: Vec3) -> ([f32; 3], [f32; 3]) {
     if let Some(gradient) = sky.gradient {
-        return gradient_shape(sky, &gradient.cleaned(), s, sun_color, d);
+        return gradient_parts(sky, &gradient.cleaned(), s, sun_color, d);
     }
     let base = sky_rgb(s.y);
     let top = base[0].max(base[1]).max(base[2]);
@@ -254,18 +261,17 @@ fn sky_shape(sky: &AnalyticSky, s: Vec3, sun_color: [f32; 3], d: Vec3) -> [f32; 
     let g = sky.glow.max(0.0) * ((cos + 1.0) * 0.5).powi(32);
     let l = luma(base);
     c = [0, 1, 2].map(|i| c[i] + g * l * sun_color[i]);
-    let ground = horizon.map(|h| h * sky.ground_albedo.max(0.0));
-    mix3(c, ground, smoothstep(0.0, 0.1, -d.y))
+    (c, horizon.map(|h| h * sky.ground_albedo.max(0.0)))
 }
 
-/// [`sky_shape`] with a [`SkyGradient`] (already cleaned).
-fn gradient_shape(
+/// [`sky_parts`] with a [`SkyGradient`] (already cleaned).
+fn gradient_parts(
     sky: &AnalyticSky,
     gradient: &SkyGradient,
     s: Vec3,
     sun_color: [f32; 3],
     d: Vec3,
-) -> [f32; 3] {
+) -> ([f32; 3], [f32; 3]) {
     let horizon = gradient.horizon_at(s, d);
     let w = (1.0 - d.y.max(0.0)).clamp(0.0, 1.0).powf(gradient.falloff);
     let mut c = mix3(gradient.zenith, horizon, w);
@@ -274,18 +280,18 @@ fn gradient_shape(
     // the sun rather than a white blob.
     let g = gradient.glow * ((cos + 1.0) * 0.5).powf(gradient.glow_power);
     c = [0, 1, 2].map(|i| c[i] + g * gradient.horizon_sun[i] * sun_color[i]);
-    let ground = horizon.map(|h| h * sky.ground_albedo.max(0.0));
-    mix3(c, ground, smoothstep(0.0, 0.1, -d.y))
+    (c, horizon.map(|h| h * sky.ground_albedo.max(0.0)))
 }
 
-/// Share of the shape's upper-hemisphere scale used along `d`: 1 above the horizon, falling to
-/// 0 at 0.1 below it, the band where the shape fades to the ground.
+/// The sky's share along `d`, the rest being the ground's: 1 above the horizon, falling to 0 at
+/// 0.1 below it.
 fn upper_share(d_y: f32) -> f32 {
     1.0 - smoothstep(0.0, 0.1, -d_y)
 }
 
 /// What the sky's shape is multiplied by to give nits, per channel, above the horizon
-/// (`upper`) and below it (`lower`); between them it blends over the ground band.
+/// (`upper`) and below it (`lower`); in the ground band the scaled sky blends into the scaled
+/// ground.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SkyScale {
     pub upper: [f32; 3],
@@ -336,10 +342,12 @@ pub fn sky_radiance(sky: &AnalyticSky, sun: &Sun, dir: Vec3) -> [f32; 3] {
 pub fn sky_radiance_scaled(sky: &AnalyticSky, sun: &Sun, scale: &SkyScale, dir: Vec3) -> [f32; 3] {
     let d = dir.normalize_or_zero();
     let s = sun_direction(sun.to_sun);
-    let c = sky_shape(sky, s, sun.color, d);
+    let (above, ground) = sky_parts(sky, s, sun.color, d);
     let k = upper_share(d.y);
+    // Scaled, then blended: mixing the shapes and the scales apart would draw a line under the
+    // horizon brighter than either side of it (ENV-46).
     let mut out =
-        [0, 1, 2].map(|i| c[i] * (scale.lower[i] + (scale.upper[i] - scale.lower[i]) * k));
+        [0, 1, 2].map(|i| above[i] * scale.upper[i] * k + ground[i] * scale.lower[i] * (1.0 - k));
     let cos = d.dot(s).clamp(-1.0, 1.0);
     let r = sun.angular_radius_rad.max(1e-4);
     if sky.sun_disc && cos >= r.cos() && d.y > -0.01 {
@@ -378,8 +386,11 @@ pub fn sky_light_sh(sky: &AnalyticSky, sun: &Sun) -> SkySh {
     // Rings of equal area, so every direction weighs the same: 16 by 32, 6 degrees apart at the
     // horizon, where the colours change fastest.
     let (rings, segments) = (16, 32);
+    // A ring's middle stands a little nearer the horizon than its light does on average. This
+    // puts the rings where `y * y` averages 1/3, so an even sky has no direction.
+    let spread = (1.0 - 1.0 / (rings * rings) as f32).sqrt().recip();
     let directions = (0..rings * segments).map(|i| {
-        let y = 1.0 - (2 * (i / segments) + 1) as f32 / rings as f32;
+        let y = (1.0 - (2 * (i / segments) + 1) as f32 / rings as f32) * spread;
         let across = (1.0 - y * y).sqrt();
         let phi = ((i % segments) as f32 + 0.5) / segments as f32 * std::f32::consts::TAU;
         Vec3::new(across * phi.cos(), y, across * phi.sin())
@@ -926,6 +937,56 @@ mod tests {
                 .iter()
                 .all(|v| v.is_finite() && *v >= 0.0));
         }
+    }
+
+    /// ENV-46: a sky of one brightness is that brightness everywhere, through the band under the
+    /// horizon where the sky gives way to the ground, and lights with no direction at all.
+    #[test]
+    fn an_even_sky_has_no_line_under_the_horizon() {
+        let even = AnalyticSky {
+            brightness: SkyBrightness::Hemispheres {
+                upper: [1_000.0; 3],
+                lower: [1_000.0; 3],
+            },
+            sun_disc: false,
+            gradient: Some(SkyGradient {
+                zenith: [1.0; 3],
+                horizon: [1.0; 3],
+                horizon_sun: [1.0; 3],
+                glow: 0.0,
+                ..SkyGradient::default()
+            }),
+            ..AnalyticSky::default()
+        };
+        let sun = Sun::default();
+        for i in 0..=200 {
+            let y = i as f32 / 100.0 - 1.0;
+            let d = Vec3::new((1.0 - y * y).max(0.0).sqrt(), y, 0.0);
+            let got = sky_radiance(&even, &sun, d);
+            assert!(
+                got.iter().all(|v| (v - 1_000.0).abs() < 0.5),
+                "{y}: {got:?}"
+            );
+        }
+        let sh = sky_light_sh(&even, &sun).coefficients;
+        for band in &sh[1..] {
+            assert!(band.iter().all(|v| v.abs() < 1e-5 * sh[0][0]), "{sh:?}");
+        }
+        // Between a sky and a ground of different brightness it only falls.
+        let uneven = AnalyticSky {
+            brightness: SkyBrightness::Hemispheres {
+                upper: [1_000.0; 3],
+                lower: [300.0; 3],
+            },
+            ..even
+        };
+        let down: Vec<f32> = (0..=20)
+            .map(|i| {
+                let y = i as f32 * -0.01;
+                sky_radiance(&uneven, &sun, Vec3::new((1.0 - y * y).sqrt(), y, 0.0))[0]
+            })
+            .collect();
+        assert!(down.windows(2).all(|p| p[1] <= p[0] + 0.1), "{down:?}");
     }
 
     /// ENV-31: the harmonics light every direction as the sky itself does, within L2's error.

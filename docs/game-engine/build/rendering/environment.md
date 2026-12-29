@@ -4595,3 +4595,30 @@ included.
 `a_materials_fog_reaches_the_scene_and_an_instance_overrides_it` in `euc_materials`.
 
 **Spec.** [environment.md](../../modules/rendering/environment.md).
+
+### ENV-46 An even sky lights evenly
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | XS | ENV-31 | review |
+
+**Goal.** Found while building ENV-08: since ENV-31, a nearly black surface under a sky of one
+brightness changed by up to 2% from a frame to the next.
+
+**The cause.** The sky was not even. In the band from the horizon to 0.1 under it, where the sky gives
+way to the ground, the sky's shape and its scale were each blended, and the product of two blends is not
+the blend of two products. With `SkyBrightness::Hemispheres` or `Lighting` and the default
+`ground_albedo`, an even sky of 1,000 nits was drawn as a line of up to 1,560 there. ENV-31 fed that line to
+lighting by direction, and a rough reflection looks another way each frame.
+
+**Built (review).** The sky and the ground are scaled first and blended after, in the shader and its CPU
+twin. `SkyBrightness::Sun` has one scale and is drawn as it was. The directions `sky_light_sh` reads are moved so
+that an even sky has no direction to within rounding (they had 0.2% of one). Measured on lavapipe: a frame
+differed from the next by up to 1.7% on black ground, and by 0.3% now, as with the flat pair.
+`city_rain.png` and `city_snow.png` are re-blessed (FLIP 0.0112 and 0.0110 against the old ones, bound 0.01): the
+bright line under the horizon is gone. The water tests light by direction again.
+
+**Tests.** `an_even_sky_has_no_line_under_the_horizon` in `sky.rs`; `an_even_sky_lights_alike_from_everywhere`
+in `tests/water.rs`.
+
+**Spec.** [environment.md](../../modules/rendering/environment.md); ENV-31.

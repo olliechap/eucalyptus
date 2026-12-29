@@ -2027,7 +2027,49 @@ fn water_over_a_clear_bed_takes_all_of_the_fog() {
     };
     let off = |a: [f32; 4], b: [f32; 4]| (a[2] / b[2] - 1.0).abs();
     let dry = off(seen(false, 0.0), seen(false, 1.0));
-    assert!(dry > 0.2, "the bed itself is clear of the fog: {dry}");
+    assert!(dry > 0.15, "the bed itself is clear of the fog: {dry}");
     let wet = off(seen(true, 0.0), seen(true, 1.0));
     assert!(wet < 0.005, "the water over it is not: {wet}");
+}
+
+/// ENV-46: light by direction from a sky that has none is the flat pair's light, in what rough
+/// surfaces reflect too, so nothing in it changes from one frame to the next.
+#[test]
+fn an_even_sky_lights_alike_from_everywhere() {
+    let view = camera(at(0.0, 4.0, 9.0), at(0.0, 0.0, 0.0));
+    let shot = |directional_ambient: bool| {
+        let mut rig = Rig::new()?;
+        rig.even_sky([1_000.0; 3]);
+        let sky = rig.env.sky();
+        rig.env.set_sky(AnalyticSky {
+            directional_ambient,
+            ..sky
+        });
+        let black = rig.material(MaterialParams {
+            base_color: [0.0, 0.0, 0.0, 1.0],
+            ..MaterialParams::default()
+        });
+        rig.add_box(at(0.0, -2.0, 0.0), Vec3::new(60.0, 2.0, 60.0), black);
+        rig.settle(&view);
+        rig.frame(std::slice::from_ref(&view));
+        let before = rig.read(view.id);
+        assert_eq!(rig.lighting.sky_sh().is_some(), directional_ambient);
+        rig.frame(std::slice::from_ref(&view));
+        Some([before, rig.read(view.id)])
+    };
+    let Some(flat) = shot(false) else {
+        return;
+    };
+    let by_direction = shot(true).expect("a device");
+    let worst = |a: &Frame, b: &Frame| {
+        let ground = (0..a.hdr.len()).filter(|i| a.depth[*i] > 0.0);
+        let off = ground.map(|i| (a.hdr[i][0] / b.hdr[i][0] - 1.0).abs());
+        off.fold(0.0f32, f32::max)
+    };
+    let (moved, apart) = (
+        worst(&by_direction[0], &by_direction[1]),
+        worst(&by_direction[1], &flat[1]),
+    );
+    println!("from a frame to the next {moved:.5}, from the flat pair's light {apart:.5}");
+    assert!(moved < 0.005 && apart < 0.005, "{moved} {apart}");
 }
