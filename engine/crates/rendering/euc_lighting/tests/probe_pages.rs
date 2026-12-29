@@ -13,12 +13,12 @@ use euc_lighting::settings::{SHADOW_METHOD, TIME_KEY_BLEND};
 use euc_lighting::time_keys::blend_probe_entries;
 use euc_lighting::{
     LightDesc, LightingFeature, LightingHandle, LightingSettings, PagedCell, PagedProbes,
-    ProbeCellDesc, ProbeVolume,
+    PagedRoom, ProbeCellDesc, ProbeRoomDesc, ProbeVolume,
 };
 use euc_math::{DVec3, Vec3, WorldPos};
 use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::create_pipeline;
-use euc_renderer::forward_light::{twin, PROBE_CHANNEL_SUN};
+use euc_renderer::forward_light::{twin, PROBE_CHANNEL_SUN, PROBE_NO_PAGE, PROBE_ROOMS_PER_CELL};
 use euc_renderer::graph::RenderGraph;
 use euc_renderer::shaders::{FORWARD_LIGHT_WGSL, VIEW_WGSL};
 use euc_renderer::{
@@ -41,12 +41,14 @@ fn at(x: f64, y: f64, z: f64) -> WorldPos {
 const PER_SAMPLE: usize = 10;
 
 const READER_WGSL: &str = r#"
+// Two entries a sample: the point and the normal.
 @group(1) @binding(0) var<storage, read> samples: array<vec4<f32>>;
 @group(1) @binding(1) var<storage, read_write> results: array<vec4<f32>>;
 
 @compute @workgroup_size(1)
 fn read_pages(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let p = samples[gid.x].xyz;
+    let p = samples[gid.x * 2u].xyz;
+    fwd_probe_normal = samples[gid.x * 2u + 1u].xyz;
     let sh = fwd_probe_sh(p);
     for (var k = 0u; k < 9u; k = k + 1u) {
         results[gid.x * 10u + k] = sh[k];
@@ -56,9 +58,9 @@ fn read_pages(@builtin(global_invocation_id) gid: vec3<u32>) {
 "#;
 
 /// A test feature that runs the forward probe reads at given points, relative to the world
-/// origin (the scene origin stays there in these tests).
+/// origin (the scene origin stays there in these tests), each with its surface's normal or zero.
 struct Reader {
-    samples: Vec<Vec3>,
+    samples: Vec<(Vec3, Vec3)>,
     gpu: Option<(
         PipelineHandle,
         BindGroupLayout,
@@ -102,7 +104,7 @@ impl RenderFeature for Reader {
         let bytes: Vec<u8> = self
             .samples
             .iter()
-            .flat_map(|p| [p.x, p.y, p.z, 0.0])
+            .flat_map(|(p, n)| [p.x, p.y, p.z, 0.0, n.x, n.y, n.z, 0.0])
             .flat_map(f32::to_le_bytes)
             .collect();
         let input = device.create_buffer(&BufferDesc::new(
@@ -195,6 +197,11 @@ fn settings(changes: &[(&str, SettingValue)]) -> LightingSettings {
 
 impl Rig {
     fn new(samples: Vec<Vec3>, settings: LightingSettings) -> Option<Self> {
+        let bare = samples.into_iter().map(|p| (p, Vec3::ZERO)).collect();
+        Self::with_normals(bare, settings)
+    }
+
+    fn with_normals(samples: Vec<(Vec3, Vec3)>, settings: LightingSettings) -> Option<Self> {
         let device = Device::headless_for_test()?;
         let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
         let feature = LightingFeature::new();
@@ -349,15 +356,25 @@ fn samples() -> Vec<Vec3> {
 }
 
 fn check(results: &[[f32; 4]], twin_cells: &PagedProbes, what: &str) -> usize {
+    let bare: Vec<_> = samples().into_iter().map(|p| (p, Vec3::ZERO)).collect();
+    check_at(&bare, results, twin_cells, what)
+}
+
+fn check_at(
+    samples: &[(Vec3, Vec3)],
+    results: &[[f32; 4]],
+    twin_cells: &PagedProbes,
+    what: &str,
+) -> usize {
     let view = euc_renderer::ForwardViewLight {
         probes: Some(twin_cells.grid(WorldPos::ORIGIN)),
         probe_sun_shadow: true,
         ..Default::default()
     };
     let mut covered = 0;
-    for (i, p) in samples().into_iter().enumerate() {
+    for (i, (p, n)) in samples.iter().copied().enumerate() {
         let got = &results[i * PER_SAMPLE..(i + 1) * PER_SAMPLE];
-        let want = twin::probe_sh(&view, &twin_cells.entries, p);
+        let want = twin::probe_sh_at(&view, &twin_cells.entries, p, n);
         match want {
             None => assert!(
                 got[0][3] <= 0.0,
@@ -380,7 +397,7 @@ fn check(results: &[[f32; 4]], twin_cells: &PagedProbes, what: &str) -> usize {
                 }
             }
         }
-        let vis = twin::probe_sun(&view, &twin_cells.entries, p);
+        let vis = twin::probe_sun_at(&view, &twin_cells.entries, p, n);
         assert!(
             (got[9][0] - vis).abs() <= 1e-4,
             "{what} {p:?} sun visibility: gpu {} twin {vis}",
@@ -429,6 +446,7 @@ fn the_paged_reader_matches_its_twin() {
     };
     let covered = check(&results, &paged(true), "seams");
     assert!(covered > 150, "{covered} covered");
+    without_rooms(&paged(true), &volumes);
     let stats = rig.lighting.probe_page_stats();
     assert_eq!((stats.cells, stats.pages, stats.table_cells), (3, 3, 4));
     assert_eq!(stats.resident_keys, 0);
@@ -440,6 +458,287 @@ fn the_paged_reader_matches_its_twin() {
     )]));
     let results = rig.render(1);
     check(&results, &paged(false), "no seams");
+    assert_eq!(rig.r.device().take_validation_errors().len(), 0);
+}
+
+/// A buffer without rooms is the table, each cell's page and nothing else, as before LGT-67.
+fn without_rooms(paged: &PagedProbes, volumes: &[ProbeVolume]) {
+    let bits = |e: &[f32; 4]| e.map(f32::to_bits);
+    let mut at = 4;
+    let mut table = [PROBE_NO_PAGE; 4];
+    for (slot, v) in [0, 1, 3].into_iter().zip(volumes) {
+        table[slot] = at as u32;
+        let probes = v.gpu_coefficients();
+        let from = at + euc_renderer::forward_light::PROBE_PAGE_HEADER as usize;
+        at = from + probes.len();
+        for (got, want) in paged.entries[from..at].iter().zip(&probes) {
+            assert_eq!(bits(got), bits(want));
+        }
+    }
+    assert_eq!(paged.entries.len(), at);
+    for (entry, page) in paged.entries.iter().zip(table) {
+        assert_eq!(bits(entry), [page, 0, 0, 0]);
+    }
+}
+
+/// A room's volume in the box: 1 m between probes, all of them inside, one value and seed.
+fn room_volume(min: [f64; 3], max: [f64; 3], seed: f32) -> ProbeVolume {
+    let n = std::array::from_fn(|a| ((max[a] - min[a]).ceil() as u32).max(1));
+    let first = |a: usize| min[a] + 0.5 * (max[a] - min[a] - f64::from(n[a] - 1));
+    let mut v = ProbeVolume::new(at(first(0), first(1), first(2)), 1.0, n);
+    for (i, p) in v.probes.iter_mut().enumerate() {
+        for (k, c) in p.coeffs.iter_mut().enumerate() {
+            *c = [seed + 0.01 * i as f32, seed * 0.5 + 0.1 * k as f32, 0.3];
+        }
+    }
+    v.shadow_sun = true;
+    v.shadow = (0..v.len())
+        .map(|i| [((i * 3) % 7) as f32 / 7.0, 0.0, 0.0, 0.0])
+        .collect();
+    v
+}
+
+type Corners = ([f64; 3], [f64; 3]);
+
+/// A room over two leaf cells, a smaller one in it, one that touches the first, and one over the
+/// cell without a page.
+const ROOMS: [Corners; 4] = [
+    ([12.0, 0.0, 4.0], [20.0, 4.0, 10.0]),
+    ([13.0, 0.0, 5.0], [15.0, 3.0, 7.0]),
+    ([20.0, 0.0, 4.0], [24.0, 4.0, 10.0]),
+    ([2.0, 0.0, 18.0], [8.0, 4.0, 24.0]),
+];
+
+fn pos(c: [f64; 3]) -> WorldPos {
+    at(c[0], c[1], c[2])
+}
+
+fn room_desc((min, max): Corners, keys: usize) -> ProbeRoomDesc {
+    ProbeRoomDesc {
+        bounds_min: pos(min),
+        bounds_max: pos(max),
+        keys: desc(0.0, 0.0, keys).keys,
+        points: Vec::new(),
+    }
+}
+
+/// Points about every face of the boxes, a little inside, on it and a little outside, bare and with
+/// the normals of a surface there, and each box's middle.
+fn room_samples(rooms: &[Corners]) -> Vec<(Vec3, Vec3)> {
+    let mut out = Vec::new();
+    for (min, max) in rooms {
+        let mid: [f64; 3] = std::array::from_fn(|a| 0.5 * (min[a] + max[a]) + 0.13);
+        let point = |c: [f64; 3]| Vec3::new(c[0] as f32, c[1] as f32, c[2] as f32);
+        out.push((point(mid), Vec3::ZERO));
+        for a in 0..3 {
+            for face in [min[a], max[a]] {
+                for d in [-0.3, -0.07, -0.03, 0.0, 0.03, 0.07, 0.3] {
+                    let mut p = mid;
+                    p[a] = face + d;
+                    let mut n = [0.0; 3];
+                    for side in [0.0, 1.0, -1.0] {
+                        n[a] = side;
+                        out.push((point(p), point(n)));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn leaf_cells(volumes: &[ProbeVolume; 2]) -> [PagedCell<'_>; 2] {
+    // (16, 16) makes the table 2 by 2, so (0, 16) is in it and has no page.
+    [(0.0, 0.0, &volumes[0]), (16.0, 16.0, &volumes[1])].map(|(x, z, volume)| PagedCell {
+        footprint_min: at(x, 0.0, z),
+        footprint_max: at(x + 16.0, 0.0, z + 16.0),
+        volume,
+        lights: [PROBE_CHANNEL_SUN, 0, 0, 0],
+    })
+}
+
+fn paged_room((min, max): Corners, volume: &ProbeVolume) -> PagedRoom<'_> {
+    PagedRoom {
+        bounds_min: pos(min),
+        bounds_max: pos(max),
+        volume,
+        lights: [PROBE_CHANNEL_SUN, 0, 0, 0],
+    }
+}
+
+fn place_leaves(lighting: &LightingHandle, volumes: &[ProbeVolume; 2]) {
+    for (x, v) in [0.0, 16.0].into_iter().zip(volumes) {
+        let key = cell_key(x, x);
+        lighting.set_probe_cell(key, desc(x, x, 1)).unwrap();
+        lighting
+            .set_probe_cell_key(key, 0, Some(v.clone()))
+            .unwrap();
+    }
+}
+
+/// LGT-67: rooms are read before their cells, on the GPU as in the twin.
+#[test]
+fn rooms_match_their_twin() {
+    let samples = room_samples(&ROOMS);
+    let Some(mut rig) = Rig::with_normals(samples.clone(), settings(&[])) else {
+        return;
+    };
+    let leaves = [volume(0.0, 0.0, 2.0, 1.0), volume(16.0, 16.0, 4.0, 2.0)];
+    place_leaves(&rig.lighting, &leaves);
+    let without = rig.render(1);
+    let bare = PagedProbes::build(&leaf_cells(&leaves), true).unwrap();
+    check_at(&samples, &without, &bare, "no rooms");
+
+    let volumes: Vec<ProbeVolume> = (0..4u8)
+        .map(|i| room_volume(ROOMS[i as usize].0, ROOMS[i as usize].1, 5.0 + f32::from(i)))
+        .collect();
+    for (i, v) in volumes.iter().enumerate() {
+        rig.lighting
+            .set_probe_room(i as u64, room_desc(ROOMS[i], 1))
+            .unwrap();
+        rig.lighting
+            .set_probe_room_key(i as u64, 0, Some(v.clone()))
+            .unwrap();
+    }
+    let rooms: Vec<PagedRoom> = ROOMS
+        .into_iter()
+        .zip(&volumes)
+        .map(|(c, v)| paged_room(c, v))
+        .collect();
+    let twin_rooms = PagedProbes::build_with_rooms(&leaf_cells(&leaves), &rooms, true).unwrap();
+    let results = rig.render(1);
+    let covered = check_at(&samples, &results, &twin_rooms, "rooms");
+    assert!(covered > 300, "{covered} covered");
+    let stats = rig.lighting.probe_page_stats();
+    assert_eq!(
+        (stats.cells, stats.rooms, stats.pages, stats.table_cells),
+        (2, 4, 6, 4)
+    );
+    assert_eq!(stats.rooms_left_out, 0);
+
+    // Gone again, every read is what it was, to the bit.
+    for i in 0..4 {
+        rig.lighting.remove_probe_room(i);
+    }
+    let bits = |all: &[[f32; 4]]| -> Vec<_> { all.iter().map(|v| v.map(f32::to_bits)).collect() };
+    assert_eq!(bits(&rig.render(1)), bits(&without));
+    assert_eq!(rig.r.device().take_validation_errors().len(), 0);
+}
+
+/// LGT-67: rooms are added and removed, outgrow the room for their lists, blend their keys, and the
+/// largest of 17 waits for a place.
+#[test]
+fn rooms_come_go_and_blend() {
+    let corners = |i: usize| -> Corners {
+        let x = 1.0 + (i % 4) as f64 * 3.0;
+        let z = 1.0 + (i / 4) as f64 * 3.0;
+        // Each a little larger than the one before, the last the largest.
+        ([x, 0.0, z], [x + 2.0, 3.0 + 0.01 * i as f64, z + 2.0])
+    };
+    let most = PROBE_ROOMS_PER_CELL as usize;
+    let all: Vec<Corners> = (0..=most).map(corners).collect();
+    let samples = room_samples(&all);
+    let Some(mut rig) = Rig::with_normals(samples.clone(), settings(&[])) else {
+        return;
+    };
+    let leaves = [volume(0.0, 0.0, 2.0, 1.0), volume(16.0, 16.0, 4.0, 2.0)];
+    let volumes: Vec<ProbeVolume> = all
+        .iter()
+        .enumerate()
+        .map(|(i, c)| room_volume(c.0, c.1, 3.0 + i as f32))
+        .collect();
+    let place = |rig: &Rig, i: usize| {
+        let room = i as u64;
+        rig.lighting
+            .set_probe_room(room, room_desc(all[i], 1))
+            .unwrap();
+        rig.lighting
+            .set_probe_room_key(room, 0, Some(volumes[i].clone()))
+            .unwrap();
+    };
+    let twin_of = |rooms: &[usize]| {
+        let rooms: Vec<PagedRoom> = rooms
+            .iter()
+            .map(|i| paged_room(all[*i], &volumes[*i]))
+            .collect();
+        PagedProbes::build_with_rooms(&leaf_cells(&leaves), &rooms, true).unwrap()
+    };
+    // Rooms alone wait for a cell.
+    place(&rig, 0);
+    let results = rig.render(1);
+    assert!(results.chunks(PER_SAMPLE).all(|r| r[0][3] <= 0.0));
+    let stats = rig.lighting.probe_page_stats();
+    assert_eq!((stats.cells, stats.rooms, stats.pages), (0, 1, 0));
+    place_leaves(&rig.lighting, &leaves);
+    let results = rig.render(1);
+    check_at(&samples, &results, &twin_of(&[0]), "the first room");
+
+    // One by one until the lists outgrow their room: the pages pack again.
+    let repacks = rig.lighting.probe_page_stats().repacks;
+    for i in 1..most {
+        place(&rig, i);
+        let results = rig.render(1);
+        let placed: Vec<usize> = (0..=i).collect();
+        check_at(&samples, &results, &twin_of(&placed), "growing");
+    }
+    let stats = rig.lighting.probe_page_stats();
+    assert!(stats.repacks > repacks, "{stats:?}");
+    assert_eq!((stats.rooms, stats.rooms_left_out), (16, 0));
+
+    // The 17th, the largest, has no place; when another goes it has.
+    place(&rig, most);
+    let results = rig.render(1);
+    let every: Vec<usize> = (0..=most).collect();
+    check_at(&samples, &results, &twin_of(&every), "17 rooms");
+    let without_last = twin_of(&every[..most]);
+    check_at(&samples, &results, &without_last, "the 17th left out");
+    assert_eq!(rig.lighting.probe_page_stats().rooms_left_out, 1);
+    rig.lighting.remove_probe_room(5);
+    let results = rig.render(1);
+    let left: Vec<usize> = every.iter().copied().filter(|i| *i != 5).collect();
+    check_at(&samples, &results, &twin_of(&left), "the 17th in");
+    assert_eq!(rig.lighting.probe_page_stats().rooms_left_out, 0);
+    place(&rig, 5);
+    rig.lighting.remove_probe_room(most as u64);
+    let results = rig.render(1);
+    check_at(&samples, &results, &without_last, "placed again");
+
+    // Two keys of a room, the sun halfway between them.
+    for i in 1..most {
+        rig.lighting.remove_probe_room(i as u64);
+    }
+    let two = room_desc(all[0], 2);
+    let mid = (two.keys[0] + two.keys[1]).normalize_or_zero();
+    let pair = euc_lighting::time_keys::key_blend(&two.keys, &[true, true], mid).unwrap();
+    rig.lighting.set_key_sun(Some(mid));
+    rig.lighting.set_probe_room(0, two).unwrap();
+    let keys = [&volumes[0], &room_volume(all[0].0, all[0].1, 9.0)].map(Clone::clone);
+    for (k, v) in keys.iter().enumerate() {
+        rig.lighting
+            .set_probe_room_key(0, k, Some(v.clone()))
+            .unwrap();
+    }
+    let results = rig.render(2);
+    let mut blend = keys[0].clone();
+    let (a, b) = (keys[0].gpu_coefficients(), keys[1].gpu_coefficients());
+    let e = blend_probe_entries(&a, &b, pair.weight);
+    for (i, p) in blend.probes.iter_mut().enumerate() {
+        for (k, c) in p.coeffs.iter_mut().enumerate() {
+            *c = [e[i * 9 + k][0], e[i * 9 + k][1], e[i * 9 + k][2]];
+        }
+        blend.shadow[i][0] = e[i * 9 + 1][3];
+    }
+    let room = [paged_room(all[0], &blend)];
+    let want = PagedProbes::build_with_rooms(&leaf_cells(&leaves), &room, true).unwrap();
+    check_at(&samples, &results, &want, "two keys");
+    assert!(rig.lighting.probe_page_stats().blends > 0);
+
+    // A room without an inside, or a key it does not have, is refused.
+    let mut flat = room_desc(all[0], 1);
+    flat.bounds_max.0.y = 0.0;
+    assert!(rig.lighting.set_probe_room(3, flat).is_err());
+    assert!(rig.lighting.set_probe_room_key(0, 2, None).is_err());
+    assert!(rig.lighting.set_probe_room_key(99, 0, None).is_err());
     assert_eq!(rig.r.device().take_validation_errors().len(), 0);
 }
 
@@ -681,7 +980,8 @@ fn measure_probe_pages() {
     let Some(device) = Device::headless_for_test() else {
         return;
     };
-    let resolve_ms = |paged: bool| -> f64 {
+    // `rooms` boxes of 3 m and more over the cell, all apart from the view's ground but in the list.
+    let resolve_ms = |paged: bool, rooms: u32| -> f64 {
         let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
         let feature = LightingFeature::new();
         let lighting = feature.handle();
@@ -702,6 +1002,17 @@ fn measure_probe_pages() {
         if paged {
             lighting.set_probe_cell(1, desc(0.0, 0.0, 1)).unwrap();
             lighting.set_probe_cell_key(1, 0, Some(v)).unwrap();
+            for i in 0..rooms {
+                let x = f64::from(i % 4) * 4.0;
+                let z = f64::from(i / 4) * 4.0;
+                let corners = ([x, 0.5, z], [x + 3.0, 3.5, z + 3.0]);
+                let room = u64::from(i);
+                lighting
+                    .set_probe_room(room, room_desc(corners, 1))
+                    .unwrap();
+                let v = room_volume(corners.0, corners.1, 1.0);
+                lighting.set_probe_room_key(room, 0, Some(v)).unwrap();
+            }
         } else {
             lighting.set_probes(Some(v));
         }
@@ -728,9 +1039,20 @@ fn measure_probe_pages() {
         samples.sort_by(f64::total_cmp);
         samples[samples.len() / 2]
     };
-    let (flat, paged_ms) = (resolve_ms(false), resolve_ms(true));
+    let runs = [(false, 0), (true, 0), (true, 1), (true, 4), (true, 16)];
+    let mut times = [const { Vec::new() }; 5];
+    for _ in 0..5 {
+        for (t, (paged, rooms)) in times.iter_mut().zip(runs) {
+            t.push(resolve_ms(paged, rooms));
+        }
+    }
+    let [flat, paged_ms, one, four, sixteen] = times.map(|mut t| {
+        t.sort_by(f64::total_cmp);
+        t[2]
+    });
     println!(
-        "measure: lighting.resolve, 256² view, median of 20 frames: flat {flat:.3} ms, paged \
-         {paged_ms:.3} ms"
+        "measure: lighting.resolve, 256² view, medians of 5 runs of 20 frames: flat {flat:.3} ms, \
+         paged {paged_ms:.3} ms, with 1, 4 and 16 rooms over the cell {one:.3}, {four:.3} and \
+         {sixteen:.3} ms"
     );
 }

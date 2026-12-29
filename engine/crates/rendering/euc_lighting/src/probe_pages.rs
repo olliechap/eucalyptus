@@ -10,7 +10,9 @@
 //! gives them. A reader finds the page by position, reads its header and samples its grid; a
 //! point within half a spacing of its page's grid on the ground plane blends in the neighbour
 //! across the border ([`euc_renderer::forward_light::PROBE_PAGE_SEAMS`]), so cells meet without
-//! a seam. [`PagedProbes`] builds the whole layout at once and reads it on the CPU; the run time
+//! a seam. A room may have a volume of its own (LGT-67): it is in the list of rooms of each leaf
+//! cell it is over, which stand behind the table, and what is in its box reads its page alone.
+//! [`PagedProbes`] builds the whole layout at once and reads it on the CPU; the run time
 //! (`ProbePages`) keeps it up to date page by page and blends each page's time keys at its
 //! offset.
 
@@ -19,6 +21,7 @@ use std::collections::BTreeMap;
 use euc_math::{Vec3, WorldPos};
 use euc_renderer::forward_light::{
     twin, ForwardProbeGrid, PROBE_NO_PAGE, PROBE_PAGE_HEADER, PROBE_PAGE_SEAMS,
+    PROBE_ROOMS_PER_CELL, ROOM_FRONT_M,
 };
 use euc_renderer::{InsertionPoint, PassKind, RenderError, RenderGraph};
 use euc_rhi::{
@@ -54,14 +57,32 @@ pub struct ProbeCellDesc {
     pub points: Vec<LightKey>,
 }
 
+/// A room's probes, as placed with [`crate::LightingHandle::set_probe_room`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProbeRoomDesc {
+    /// The room with its walls, no farther than their outer faces: what is in here reads the
+    /// room's probes and no others.
+    pub bounds_min: WorldPos,
+    pub bounds_max: WorldPos,
+    /// As [`ProbeCellDesc::keys`].
+    pub keys: Vec<Vec3>,
+    /// As [`ProbeCellDesc::points`].
+    pub points: Vec<LightKey>,
+}
+
 /// What `ProbePages` did, as of the last frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ProbePageStats {
     /// Cells placed.
     pub cells: u32,
-    /// Cells with a page in the buffer: at least one key loaded.
+    /// Rooms placed (LGT-67).
+    pub rooms: u32,
+    /// Rooms with a page that some leaf cell under them has no place for in its list: there the
+    /// leaf cell's probes light them.
+    pub rooms_left_out: u32,
+    /// Cells and rooms with a page in the buffer: at least one key loaded.
     pub pages: u32,
-    /// Keys on the CPU, every cell.
+    /// Keys on the CPU, every cell and room.
     pub loaded_keys: u32,
     /// The most keys any cell holds on the GPU for a blend (0 while every page sits on a key).
     pub resident_keys: u32,
@@ -77,7 +98,14 @@ pub struct ProbePageStats {
     pub repacks: u64,
 }
 
-/// A cell as the handle holds it.
+/// Where a volume belongs. Cells come first, so that rooms do not move their pages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum ProbePlace {
+    Cell(u64),
+    Room(u64),
+}
+
+/// A cell or a room as the handle holds it. A room's footprint is its box.
 pub(crate) struct ProbeCell {
     pub(crate) desc: ProbeCellDesc,
     /// Each key's volume while it is loaded.
@@ -100,6 +128,21 @@ pub(crate) fn check_footprint(min: WorldPos, max: WorldPos) -> Result<f64, Strin
         return Err(format!("a footprint of {sx} × {sz} m is not a square"));
     }
     Ok(sx)
+}
+
+fn room_size(min: WorldPos, max: WorldPos) -> [f64; 3] {
+    let (lo, hi) = (min.0, max.0);
+    [hi.x - lo.x, hi.y - lo.y, hi.z - lo.z]
+}
+
+/// Refuses a room without an inside.
+pub(crate) fn check_room(min: WorldPos, max: WorldPos) -> Result<(), String> {
+    let sizes = room_size(min, max);
+    if sizes.iter().all(|s| s.is_finite() && *s > 0.0) {
+        Ok(())
+    } else {
+        Err(format!("a room of {sizes:?} m"))
+    }
 }
 
 /// Refuses a key's volume that does not match the cell's other keys.
@@ -198,6 +241,83 @@ impl PageTable {
     }
 }
 
+/// A room's box: its low and its high corner.
+type RoomBox = (WorldPos, WorldPos);
+
+/// The rooms over each leaf cell of a table, the smallest box first, then in the order given.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct RoomLists {
+    /// By table entry, numbers of rooms.
+    cells: Vec<Vec<u32>>,
+    /// Rooms that some cell has no place for.
+    left_out: u32,
+}
+
+impl RoomLists {
+    fn new(table: &PageTable, rooms: &[RoomBox]) -> Self {
+        let mut cells = vec![Vec::new(); table.len()];
+        let mut left_out = 0;
+        let volume = |(min, max): &RoomBox| room_size(*min, *max).iter().product::<f64>();
+        let mut order: Vec<usize> = (0..rooms.len()).collect();
+        order.sort_by(|a, b| volume(&rooms[*a]).total_cmp(&volume(&rooms[*b])));
+        // A surface just outside of the box may face into it.
+        let reach = f64::from(ROOM_FRONT_M);
+        for room in order {
+            let (min, max) = rooms[room];
+            let span = |lo: f64, hi: f64, n: u32| {
+                let first = ((lo - reach) / table.cell_m).floor().max(0.0) as u32;
+                let end = ((hi + reach) / table.cell_m).floor() + 1.0;
+                first..end.clamp(0.0, f64::from(n)) as u32
+            };
+            let (o, dims) = (table.origin.0, table.dims);
+            let mut is_out = false;
+            for z in span(min.0.z - o.z, max.0.z - o.z, dims[1]) {
+                for x in span(min.0.x - o.x, max.0.x - o.x, dims[0]) {
+                    let list = &mut cells[(z * dims[0] + x) as usize];
+                    if list.len() < PROBE_ROOMS_PER_CELL as usize {
+                        list.push(room as u32);
+                    } else {
+                        is_out = true;
+                    }
+                }
+            }
+            left_out += u32::from(is_out);
+        }
+        Self { cells, left_out }
+    }
+
+    /// Entries the table takes with the lists behind it.
+    fn entries(&self) -> u32 {
+        let rooms: usize = self.cells.iter().map(Vec::len).sum();
+        (self.cells.len() + 2 * rooms) as u32
+    }
+
+    /// The table and the lists. `own` has each cell's page and `pages` each room's.
+    fn write(
+        &self,
+        table: &PageTable,
+        rooms: &[RoomBox],
+        own: &[u32],
+        pages: &[u32],
+    ) -> Vec<[f32; 4]> {
+        let mut head = Vec::with_capacity(self.entries() as usize);
+        let mut at = table.len() as u32;
+        for (page, list) in own.iter().zip(&self.cells) {
+            let n = list.len() as u32;
+            let first = if n > 0 { at } else { 0 };
+            head.push([*page, first, n, 0].map(f32::from_bits));
+            at += 2 * n;
+        }
+        for room in self.cells.iter().flatten() {
+            let (min, max) = rooms[*room as usize];
+            let (lo, hi) = (min.relative_to(table.origin), max.relative_to(table.origin));
+            head.push([lo.x, lo.y, lo.z, f32::from_bits(pages[*room as usize])]);
+            head.push([hi.x, hi.y, hi.z, 0.0]);
+        }
+        head
+    }
+}
+
 /// A page's header: the volume's probe (0, 0, 0) relative to the table's corner and its spacing;
 /// its dims and flags; the bits of what each shadow channel holds.
 pub fn page_header(
@@ -231,6 +351,16 @@ pub struct PagedCell<'a> {
     pub lights: [u32; 4],
 }
 
+/// One room of a [`PagedProbes`] (LGT-67).
+#[derive(Clone, Copy, Debug)]
+pub struct PagedRoom<'a> {
+    pub bounds_min: WorldPos,
+    pub bounds_max: WorldPos,
+    pub volume: &'a ProbeVolume,
+    /// As [`PagedCell::lights`].
+    pub lights: [u32; 4],
+}
+
 /// A paged probe buffer built at once, packed in the cells' order: what the run time keeps up
 /// to date page by page, and the CPU twin of what every reader samples.
 #[derive(Clone, Debug, PartialEq)]
@@ -241,6 +371,15 @@ pub struct PagedProbes {
 
 impl PagedProbes {
     pub fn build(cells: &[PagedCell<'_>], seams: bool) -> Result<Self, LightingError> {
+        Self::build_with_rooms(cells, &[], seams)
+    }
+
+    /// [`Self::build`] with rooms over the cells, their pages after the cells'.
+    pub fn build_with_rooms(
+        cells: &[PagedCell<'_>],
+        rooms: &[PagedRoom<'_>],
+        seams: bool,
+    ) -> Result<Self, LightingError> {
         let footprints: Vec<_> = cells
             .iter()
             .map(|c| (c.footprint_min, c.footprint_max))
@@ -248,18 +387,32 @@ impl PagedProbes {
         let table = PageTable::covering(&footprints)
             .map_err(LightingError::BadProbeVolume)?
             .ok_or_else(|| LightingError::BadProbeVolume("no cells".into()))?;
-        let mut entries = vec![[f32::from_bits(PROBE_NO_PAGE), 0.0, 0.0, 0.0]; table.len()];
+        let boxes: Vec<RoomBox> = rooms.iter().map(|r| (r.bounds_min, r.bounds_max)).collect();
+        for (min, max) in &boxes {
+            check_room(*min, *max).map_err(LightingError::BadProbeVolume)?;
+        }
+        let lists = RoomLists::new(&table, &boxes);
+        let mut entries = vec![[0.0; 4]; lists.entries() as usize];
+        let mut own = vec![PROBE_NO_PAGE; table.len()];
         for cell in cells {
             let slot = table.slot(cell.footprint_min);
-            if entries[slot][0].to_bits() != PROBE_NO_PAGE {
+            if own[slot] != PROBE_NO_PAGE {
                 return Err(LightingError::BadProbeVolume(
                     "two cells in one place".into(),
                 ));
             }
-            entries[slot][0] = f32::from_bits(entries.len() as u32);
+            own[slot] = entries.len() as u32;
             entries.extend(page_header(&table, cell.volume, cell.lights, seams));
             entries.extend(cell.volume.gpu_coefficients());
         }
+        let mut pages = Vec::with_capacity(rooms.len());
+        for room in rooms {
+            pages.push(entries.len() as u32);
+            entries.extend(page_header(&table, room.volume, room.lights, false));
+            entries.extend(room.volume.gpu_coefficients());
+        }
+        let head = lists.write(&table, &boxes, &own, &pages);
+        entries[..head.len()].copy_from_slice(&head);
         Ok(Self { table, entries })
     }
 
@@ -270,12 +423,18 @@ impl PagedProbes {
     /// The blended probes at `p` as every reader computes them; `None` where no valid probe
     /// covers it.
     pub fn sample(&self, p: WorldPos) -> Option<ShL2> {
+        self.sample_at(p, Vec3::ZERO)
+    }
+
+    /// [`Self::sample`] on a surface with this normal, which says on which side of a room's wall
+    /// it is; zero for none.
+    pub fn sample_at(&self, p: WorldPos, normal: Vec3) -> Option<ShL2> {
         let view = euc_renderer::forward_light::ForwardViewLight {
             probes: Some(self.grid(WorldPos::ORIGIN)),
             ..Default::default()
         };
-        twin::probe_sh(&view, &self.entries, p.relative_to(WorldPos::ORIGIN))
-            .map(|coeffs| ShL2 { coeffs })
+        let p = p.relative_to(WorldPos::ORIGIN);
+        twin::probe_sh_at(&view, &self.entries, p, normal).map(|coeffs| ShL2 { coeffs })
     }
 
     /// The static visibility at `p` of the light whose channel code is `code`.
@@ -343,9 +502,11 @@ pub(crate) struct PagedFrame {
 #[derive(Default)]
 pub(crate) struct ProbePages {
     table: Option<PageTable>,
-    /// Entries reserved for the table at the buffer's head; pages start after it.
+    /// Entries reserved for the table and the lists of rooms at the buffer's head; pages start
+    /// after them.
     table_capacity: u32,
-    pages: BTreeMap<u64, Page>,
+    lists: RoomLists,
+    pages: BTreeMap<ProbePlace, Page>,
     /// Free ranges `(start, len)` between pages, by start.
     free: Vec<(u32, u32)>,
     /// One past the last entry in use.
@@ -376,6 +537,7 @@ impl ProbePages {
         }
         self.table = None;
         self.table_capacity = 0;
+        self.lists = RoomLists::default();
         self.free.clear();
         self.end = 0;
         self.pending.clear();
@@ -387,7 +549,7 @@ impl ProbePages {
         };
     }
 
-    fn release(&mut self, device: &Device, cell: u64) {
+    fn release(&mut self, device: &Device, cell: ProbePlace) {
         if let Some(mut page) = self.pages.remove(&cell) {
             page.free_gpu(device);
             self.free.push((page.offset, page.len));
@@ -425,9 +587,9 @@ impl ProbePages {
         s
     }
 
-    /// Lays every page out again, packed in cell order after the table's room.
-    fn repack(&mut self, table_len: u32) {
-        self.table_capacity = table_len.max(MIN_TABLE_CAPACITY).next_power_of_two();
+    /// Lays every page out again, packed in cell order after the room for the table and its lists.
+    fn repack(&mut self, head_len: u32) {
+        self.table_capacity = head_len.max(MIN_TABLE_CAPACITY).next_power_of_two();
         self.free.clear();
         self.end = self.table_capacity;
         for page in self.pages.values_mut() {
@@ -447,7 +609,7 @@ impl ProbePages {
     pub(crate) fn update(
         &mut self,
         device: &Device,
-        cells: &BTreeMap<u64, ProbeCell>,
+        cells: &BTreeMap<ProbePlace, ProbeCell>,
         to_sun: Option<Vec3>,
         settings: &LightingSettings,
         lights: &dyn Fn(&ProbeCell, &ProbeVolume) -> [u32; 4],
@@ -455,7 +617,7 @@ impl ProbePages {
     ) -> Result<Option<PagedFrame>, RenderError> {
         self.pending.clear();
         // Pages whose cell went, was placed again or has no key loaded go first.
-        let gone: Vec<u64> = self
+        let gone: Vec<ProbePlace> = self
             .pages
             .iter()
             .filter(|(id, page)| {
@@ -469,34 +631,43 @@ impl ProbePages {
         for id in gone {
             self.release(device, id);
         }
-        let live: Vec<(&u64, &ProbeCell)> = cells
+        let live: Vec<(&ProbePlace, &ProbeCell)> = cells
             .iter()
             .filter(|(_, c)| c.template().is_some())
             .collect();
-        let footprints: Vec<_> = live
+        let is_room = |place: &ProbePlace| matches!(place, ProbePlace::Room(_));
+        let (rooms, footprints): (Vec<_>, Vec<_>) = live
             .iter()
-            .map(|(_, c)| (c.desc.footprint_min, c.desc.footprint_max))
-            .collect();
+            .map(|(place, c)| (is_room(place), (c.desc.footprint_min, c.desc.footprint_max)))
+            .partition(|(is_room, _)| *is_room);
+        let boxes = |of: Vec<(bool, RoomBox)>| of.into_iter().map(|(_, b)| b).collect::<Vec<_>>();
+        let (rooms, footprints) = (boxes(rooms), boxes(footprints));
+        let placed_rooms = cells.keys().filter(|place| is_room(place)).count() as u32;
+        let placed_cells = cells.len() as u32 - placed_rooms;
         // The handle checked each cell; a set that disagrees (cells of two grids) keeps the
         // first lattice's cells.
         let table = PageTable::covering(&footprints).unwrap_or_default();
         let Some(table) = table else {
             self.clear(device);
             self.stats = ProbePageStats {
-                cells: cells.len() as u32,
+                cells: placed_cells,
+                rooms: placed_rooms,
                 ..self.stats
             };
             return Ok(None);
         };
         let table_changed = self.table != Some(table);
         self.table = Some(table);
-        let mut rewrite = self.table_capacity < table.len() as u32;
-        let mut added = false;
+        let added = live.iter().any(|(id, _)| !self.pages.contains_key(id));
+        if table_changed || added || removed {
+            self.lists = RoomLists::new(&table, &rooms);
+        }
+        let head = self.lists.entries();
+        let mut rewrite = self.table_capacity < head;
         for (id, cell) in &live {
             if self.pages.contains_key(id) {
                 continue;
             }
-            added = true;
             let len = page_entries(cell.template().expect("live"));
             self.pages.insert(
                 **id,
@@ -517,13 +688,13 @@ impl ProbePages {
             }
         }
         if rewrite || self.table_capacity == 0 {
-            self.repack(table.len() as u32);
+            self.repack(head);
             rewrite = true;
         }
         let (gpu, fresh) = buffer(device, u64::from(self.end) * 16)?;
         if fresh && !rewrite {
             // The buffer grew: its contents are gone, and the pages pack again.
-            self.repack(table.len() as u32);
+            self.repack(head);
             rewrite = true;
             let (_, _) = buffer(device, u64::from(self.end) * 16)?;
         }
@@ -549,7 +720,9 @@ impl ProbePages {
             let codes = lights(cell, template);
             frame.shadow |= codes != [0; 4];
             frame.sun_channel |= codes[0] == crate::lightmap_pass::SUN_CHANNEL;
-            let header = page_header(&table, template, codes, settings.probe_page_seams);
+            // A room's page never blends with another.
+            let seams = settings.probe_page_seams && !is_room(id);
+            let header = page_header(&table, template, codes, seams);
             let bits = header.map(|e| e.map(f32::to_bits));
             if table_changed || page.header != Some(bits) {
                 let bytes: Vec<u8> = header
@@ -653,21 +826,30 @@ impl ProbePages {
                 page.written = Some(pair);
             }
         }
-        // The table, whenever it or a page moved.
+        // The table and the lists of rooms, whenever they or a page moved.
         if table_changed || rewrite || added || removed {
-            let mut entries = vec![PROBE_NO_PAGE; table.len()];
+            let mut own = vec![PROBE_NO_PAGE; table.len()];
+            let mut room_pages = Vec::with_capacity(rooms.len());
             for (id, cell) in &live {
-                entries[table.slot(cell.desc.footprint_min)] = self.pages[id].offset;
+                let page = self.pages[id].offset;
+                if is_room(id) {
+                    room_pages.push(page);
+                } else {
+                    own[table.slot(cell.desc.footprint_min)] = page;
+                }
             }
-            let bytes: Vec<u8> = entries
+            let head = self.lists.write(&table, &rooms, &own, &room_pages);
+            let bytes: Vec<u8> = head
                 .iter()
-                .flat_map(|e| [*e, 0, 0, 0])
-                .flat_map(u32::to_le_bytes)
+                .flatten()
+                .flat_map(|v| v.to_le_bytes())
                 .collect();
             device.write_buffer(gpu, 0, &bytes)?;
         }
         self.capacity = self.end;
-        self.stats.cells = cells.len() as u32;
+        self.stats.cells = placed_cells;
+        self.stats.rooms = placed_rooms;
+        self.stats.rooms_left_out = self.lists.left_out;
         self.stats.pages = self.pages.len() as u32;
         self.stats.loaded_keys = loaded;
         self.stats.resident_keys = most_resident;
@@ -751,6 +933,80 @@ mod tests {
 
     fn at(x: f64, y: f64, z: f64) -> WorldPos {
         WorldPos(DVec3::new(x, y, z))
+    }
+
+    /// LGT-67: the smallest of nested rooms is read, whatever the order they are given in, and with
+    /// one room too many the largest gives way.
+    #[test]
+    fn the_smallest_room_comes_first() {
+        let leaf = volume(0.0, 0.0, 4.0, 1.0, 0.0);
+        let cell = [PagedCell {
+            footprint_min: at(0.0, 0.0, 0.0),
+            footprint_max: at(16.0, 0.0, 16.0),
+            volume: &leaf,
+            lights: [0; 4],
+        }];
+        let one = |value: f32| {
+            let mut v = ProbeVolume::new(at(8.0, 2.0, 8.0), 64.0, [1; 3]);
+            v.probes[0].coeffs[0] = [value; 3];
+            v
+        };
+        let n = PROBE_ROOMS_PER_CELL as usize + 1;
+        let values: Vec<ProbeVolume> = (0..n).map(|i| one(10.0 + i as f32)).collect();
+        // Room i reaches 1 + 0.25 i m to each side of the middle.
+        let room = |i: usize| {
+            let r = 1.0 + 0.25 * i as f64;
+            PagedRoom {
+                bounds_min: at(8.0 - r, 0.0, 8.0 - r),
+                bounds_max: at(8.0 + r, 4.0, 8.0 + r),
+                volume: &values[i],
+                lights: [0; 4],
+            }
+        };
+        let read = |rooms: &[PagedRoom<'_>], p: WorldPos| {
+            let paged = PagedProbes::build_with_rooms(&cell, rooms, true).unwrap();
+            paged.sample(p).unwrap().coeffs[0][0]
+        };
+        let small_first: Vec<_> = (0..n).map(room).collect();
+        let large_first: Vec<_> = (0..n).rev().map(room).collect();
+        for rooms in [small_first, large_first] {
+            assert_eq!(read(&rooms, at(8.0, 2.0, 8.0)), 10.0);
+            assert_eq!(read(&rooms, at(9.1, 2.0, 8.0)), 11.0);
+            // In the largest alone: left out, so the cell's probes light it.
+            let edge = at(8.0 + 1.0 + 0.25 * (n - 1) as f64 - 0.1, 2.0, 8.0);
+            assert_eq!(read(&rooms, edge), 1.0);
+            let largest = room(n - 1);
+            assert_eq!(read(&[largest], edge), 10.0 + (n - 1) as f32);
+        }
+    }
+
+    /// The resolve chooses a room as the forward shaders do: the same constants and the same text.
+    #[test]
+    fn the_shaders_choose_a_room_alike() {
+        let resolve = [crate::shaders::COMMON_WGSL, crate::shaders::AMBIENT_WGSL].concat();
+        let forward = euc_renderer::shaders::FORWARD_LIGHT_WGSL
+            .replace("fwd_view_light", "lighting")
+            .replace("fwd_", "")
+            .replace("FWD_", "");
+        for start in [
+            "const ROOMS_PER_CELL",
+            "const ROOM_INSET_M",
+            "const ROOM_FRONT_M",
+            "fn find_own_page",
+            "fn own_page",
+        ] {
+            let part = |text: &str| -> String {
+                let at = text.find(start).expect(start);
+                let end = if start.starts_with("fn") {
+                    "\n}\n"
+                } else {
+                    "\n"
+                };
+                let len = text[at..].find(end).expect(start);
+                text[at..at + len].to_string()
+            };
+            assert_eq!(part(&resolve), part(&forward));
+        }
     }
 
     /// A volume over the footprint `[x0, x0 + 16] × [z0, z0 + 16]`, centres half a spacing
@@ -945,7 +1201,7 @@ mod tests {
         assert_eq!((a, b, c), (64, 164, 214));
         for (id, (offset, len)) in [(1, (a, 100)), (2, (b, 50)), (3, (c, 70))] {
             pages.pages.insert(
-                id,
+                ProbePlace::Cell(id),
                 Page {
                     generation: 0,
                     offset,
@@ -959,7 +1215,7 @@ mod tests {
             );
         }
         // Freeing the middle leaves a hole the next small page takes.
-        let freed = pages.pages.remove(&2).unwrap();
+        let freed = pages.pages.remove(&ProbePlace::Cell(2)).unwrap();
         pages.free.push((freed.offset, freed.len));
         assert_eq!(pages.allocate(40), 164);
         assert_eq!(pages.free, vec![(204, 10)]);
@@ -967,8 +1223,8 @@ mod tests {
         assert_eq!(pages.allocate(30), 284);
         pages.repack(300);
         assert_eq!(pages.table_capacity, 512);
-        assert_eq!(pages.pages[&1].offset, 512);
-        assert_eq!(pages.pages[&3].offset, 612);
+        assert_eq!(pages.pages[&ProbePlace::Cell(1)].offset, 512);
+        assert_eq!(pages.pages[&ProbePlace::Cell(3)].offset, 612);
         assert_eq!(pages.end, 682);
     }
 }

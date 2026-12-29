@@ -86,8 +86,8 @@ use crate::lights::{GpuLight, LightKey, LightList, LIGHT_STRIDE};
 use crate::ltc::{LTC_SIZE, LTC_TABLE};
 use crate::probe_keys::{KeyedProbeSet, ProbeKeys};
 use crate::probe_pages::{
-    check_footprint, check_same_grid, PagedFrame, ProbeCell, ProbeCellDesc, ProbePageStats,
-    ProbePages,
+    check_footprint, check_room, check_same_grid, PagedFrame, ProbeCell, ProbeCellDesc,
+    ProbePageStats, ProbePages, ProbePlace, ProbeRoomDesc,
 };
 use crate::probes::{cube_face_rotation, ProbeVolume, ShL2};
 use crate::radiance_cache::{RadianceCache, RadianceCacheSettings, RadianceCacheStats};
@@ -405,7 +405,7 @@ struct Shared {
     keyed_probes: Option<KeyedProbeSet>,
     /// Streamed cells' probes (LGT-37), by the caller's cell key; while any has a key loaded
     /// they replace `probes`.
-    probe_cells: BTreeMap<u64, ProbeCell>,
+    probe_cells: BTreeMap<ProbePlace, ProbeCell>,
     /// What the pages did, as of the last frame.
     probe_pages: ProbePageStats,
     next_probe_generation: u64,
@@ -463,6 +463,13 @@ struct Shared {
 }
 
 impl Shared {
+    /// Whether some cell has a key loaded, so that probes are read from pages. Rooms alone do not
+    /// count: they lie over cells.
+    fn has_probe_cells(&self) -> bool {
+        let mut placed = self.probe_cells.iter();
+        placed.any(|(p, c)| matches!(p, ProbePlace::Cell(_)) && c.template().is_some())
+    }
+
     /// Measures SDF GI's GPU memory into `gi_memory` (LGT-41).
     fn measure_gi(&mut self, device: &Device) {
         self.gi_memory = GiMemory {
@@ -1120,13 +1127,34 @@ impl LightingHandle {
     pub fn set_probe_cell(&self, cell: u64, desc: ProbeCellDesc) -> Result<(), LightingError> {
         let bad = LightingError::BadProbeVolume;
         check_footprint(desc.footprint_min, desc.footprint_max).map_err(bad)?;
+        self.place_probes(ProbePlace::Cell(cell), desc)
+    }
+
+    /// Places a room's own probes (LGT-67) under `room`, the caller's key, with no key loaded yet;
+    /// it replaces what `room` held. While it has a key loaded and is over a leaf cell of
+    /// [`Self::set_probe_cell`], whatever is in its box is lit by its probes and by no others: the
+    /// smallest room that holds a point, of at most 16 over one leaf cell. The light steps where
+    /// the box ends. Without cells rooms wait.
+    pub fn set_probe_room(&self, room: u64, desc: ProbeRoomDesc) -> Result<(), LightingError> {
+        check_room(desc.bounds_min, desc.bounds_max).map_err(LightingError::BadProbeVolume)?;
+        let desc = ProbeCellDesc {
+            footprint_min: desc.bounds_min,
+            footprint_max: desc.bounds_max,
+            keys: desc.keys,
+            points: desc.points,
+        };
+        self.place_probes(ProbePlace::Room(room), desc)
+    }
+
+    fn place_probes(&self, place: ProbePlace, desc: ProbeCellDesc) -> Result<(), LightingError> {
+        let bad = LightingError::BadProbeVolume;
         crate::lightmap_pass::check_keys(&desc.keys, desc.keys.len()).map_err(bad)?;
         let mut s = self.lock();
         s.next_probe_generation += 1;
         let generation = s.next_probe_generation;
         let keys = desc.keys.len();
         s.probe_cells.insert(
-            cell,
+            place,
             ProbeCell {
                 desc: ProbeCellDesc {
                     keys: desc.keys.iter().map(|k| k.normalize_or_zero()).collect(),
@@ -1149,14 +1177,38 @@ impl LightingHandle {
         key: usize,
         volume: Option<ProbeVolume>,
     ) -> Result<(), LightingError> {
-        let bad = |why: String| LightingError::BadProbeVolume(format!("cell {cell:#x}: {why}"));
+        self.set_probes_key(ProbePlace::Cell(cell), key, volume)
+    }
+
+    /// [`Self::set_probe_cell_key`] for a room.
+    pub fn set_probe_room_key(
+        &self,
+        room: u64,
+        key: usize,
+        volume: Option<ProbeVolume>,
+    ) -> Result<(), LightingError> {
+        self.set_probes_key(ProbePlace::Room(room), key, volume)
+    }
+
+    fn set_probes_key(
+        &self,
+        place: ProbePlace,
+        key: usize,
+        volume: Option<ProbeVolume>,
+    ) -> Result<(), LightingError> {
+        let bad = |why: String| {
+            LightingError::BadProbeVolume(match place {
+                ProbePlace::Cell(cell) => format!("cell {cell:#x}: {why}"),
+                ProbePlace::Room(room) => format!("room {room:#x}: {why}"),
+            })
+        };
         if let Some(v) = &volume
             && (v.is_empty() || v.spacing_m <= 0.0)
         {
             return Err(bad("an empty volume".into()));
         }
         let mut s = self.lock();
-        let Some(entry) = s.probe_cells.get(&cell) else {
+        let Some(entry) = s.probe_cells.get(&place) else {
             return Err(bad("not placed".into()));
         };
         if key >= entry.volumes.len() {
@@ -1173,21 +1225,26 @@ impl LightingHandle {
                 check_same_grid(t, v).map_err(bad)?;
             }
         }
-        let entry = s.probe_cells.get_mut(&cell).expect("found above");
+        let entry = s.probe_cells.get_mut(&place).expect("found above");
         entry.volumes[key] = volume;
         Ok(())
     }
 
     /// Takes a streamed cell's probes away.
     pub fn remove_probe_cell(&self, cell: u64) {
-        self.lock().probe_cells.remove(&cell);
+        self.lock().probe_cells.remove(&ProbePlace::Cell(cell));
+    }
+
+    /// Takes a room's probes away.
+    pub fn remove_probe_room(&self, room: u64) {
+        self.lock().probe_cells.remove(&ProbePlace::Room(room));
     }
 
     /// The keys of a placed cell that are loaded, in key order.
     pub fn probe_cell_keys(&self, cell: u64) -> Option<Vec<bool>> {
         self.lock()
             .probe_cells
-            .get(&cell)
+            .get(&ProbePlace::Cell(cell))
             .map(|c| c.volumes.iter().map(Option::is_some).collect())
     }
 
@@ -1195,7 +1252,7 @@ impl LightingHandle {
     pub fn probe_cell_volume(&self, cell: u64, key: usize) -> Option<ProbeVolume> {
         self.lock()
             .probe_cells
-            .get(&cell)
+            .get(&ProbePlace::Cell(cell))
             .and_then(|c| c.volumes.get(key).cloned().flatten())
     }
 
@@ -3260,7 +3317,7 @@ impl RenderFeature for LightingFeature {
             let emitter_parts = (all.len() - before) as u32;
             // Streamed cells' pages replace the flat volume while any has a key loaded
             // (LGT-37); the flat volume is written again the frame they go.
-            let paged = s.probe_cells.values().any(|c| c.template().is_some());
+            let paged = s.has_probe_cells();
             let probes = if paged {
                 None
             } else if s.probes_dirty || self.paged.is_some() {
@@ -3372,7 +3429,7 @@ impl RenderFeature for LightingFeature {
                 settings.time_key_hysteresis_deg,
             )?;
             let probe_uploads = self.probe_keys.uploads;
-            let paging = s.probe_cells.values().any(|c| c.template().is_some());
+            let paging = s.has_probe_cells();
             self.probe_keys.update(
                 device,
                 s.keyed_probes.as_ref().filter(|_| !paging),
@@ -3433,7 +3490,10 @@ impl RenderFeature for LightingFeature {
                 self.probe_pages.clear(device);
             }
             s.probe_pages = self.probe_pages.stats;
-            s.probe_pages.cells = s.probe_cells.len() as u32;
+            let cells = s.probe_cells.keys();
+            let cells = cells.filter(|p| matches!(p, ProbePlace::Cell(_))).count() as u32;
+            s.probe_pages.cells = cells;
+            s.probe_pages.rooms = s.probe_cells.len() as u32 - cells;
             self.lightmap_frame.skipped
         };
         // A gone view's state is freed in `forget_view`, after the renderer's one grace
