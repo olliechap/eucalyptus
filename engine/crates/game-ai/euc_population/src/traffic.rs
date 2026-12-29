@@ -30,8 +30,8 @@
 use euc_ecs::Resource;
 use euc_math::{mix64, Rng, StreamId, Vec3, WorldPos};
 use euc_nav::{
-    ConnectorKind, JunctionId, LaneConnector, LaneGraph, LaneId, LaneKind, LanePlanner,
-    SignalSlotId, SignalState,
+    ConnectorKind, JunctionId, LaneConnector, LaneGraph, LaneId, LaneKind, SignalSlotId,
+    SignalState,
 };
 
 use crate::congestion::Congestion;
@@ -46,7 +46,7 @@ use crate::lane_change::{
 use crate::parking::SpotKey;
 use crate::road_users::{strip_half_m, Crowd, InWay, InWays};
 use crate::signals::TrafficController;
-use crate::trips::{leads, leads_from, to_line_m, Exit, Leads, Order, Trip};
+use crate::trips::{leads, leads_from, to_line_m, Exit, Leads, Order, Trip, WaySearch};
 use crate::{AgentId, CarTrip, DriverParams, PopulationError, RoadUser, TripEnd};
 
 /// Connectors a car draws ahead. What lies past them counts as a standing car.
@@ -547,8 +547,8 @@ pub struct TrafficFlow {
     kerbs: Vec<LaneId>,
     /// How many cars were taken out while they had spots at the kerb.
     left_kerb: u64,
-    /// Plans the ways of cars on trips.
-    planner: LanePlanner,
+    /// Plans the ways of cars on trips, one after another.
+    ways: WaySearch,
     /// The trips that ended in the last step.
     ended: Vec<(AgentId, TripEnd)>,
     /// The junctions a car is in, ascending.
@@ -601,7 +601,7 @@ impl TrafficFlow {
             left_kerb: 0,
             shut_in: Vec::new(),
             kerbs: Vec::new(),
-            planner: LanePlanner::new(),
+            ways: WaySearch::new(),
             ended: Vec::new(),
             occupied: Vec::new(),
             stats: TrafficStats::default(),
@@ -717,6 +717,7 @@ impl TrafficFlow {
             return false;
         };
         let car = self.cars.remove(at);
+        self.ways.stop_for(id);
         if car.kerb.is_some_and(|kerb| !kerb.is_coming()) {
             self.left_kerb += 1;
         }
@@ -762,6 +763,7 @@ impl TrafficFlow {
         let Ok(at) = self.cars.binary_search_by_key(&id, |c| c.id) else {
             return;
         };
+        self.ways.stop_for(id);
         let car = &mut self.cars[at];
         car.trip = order.map(Trip::new);
         car.kerb_waited_s = 0.0;
@@ -1010,6 +1012,7 @@ impl TrafficFlow {
             }
         }
         self.congestion.hashed().for_each(&mut add);
+        self.ways.hashed().for_each(&mut add);
         h
     }
 
@@ -1130,7 +1133,8 @@ impl TrafficFlow {
     }
 
     /// Notes how each trip stands. Now and then one car plans, the one that has waited longest of
-    /// those whose line is so far off that they claim no way there yet.
+    /// those whose line is so far off that they claim no way there yet. A long search goes on in each
+    /// tick until it is done (POP-33), and no other car plans meanwhile.
     fn plan_ways(&mut self, lanes: &LaneGraph) {
         self.ended.clear();
         self.ended.reserve(self.cars.len());
@@ -1150,16 +1154,30 @@ impl TrafficFlow {
                 next = Some((asked, i));
             }
         }
-        let Some((_, i)) = next.filter(|_| self.tick.is_multiple_of(self.plan_every)) else {
-            return;
+        let (i, at_once) = match self.ways.car() {
+            Some(id) => {
+                let Ok(i) = self.cars.binary_search_by_key(&id, |c| c.id) else {
+                    self.ways.stop();
+                    return;
+                };
+                (i, None)
+            }
+            None => {
+                let next = next.filter(|_| self.tick.is_multiple_of(self.plan_every));
+                let Some((_, i)) = next else { return };
+                let c = &self.cars[i];
+                let Some(trip) = &c.trip else { return };
+                let from = (c.lane, c.s_m);
+                (i, self.ways.begin(lanes, c.id, trip, from, self.tick))
+            }
         };
         let c = &mut self.cars[i];
-        let from = (c.lane, c.s_m);
-        if let Some(end) = c
-            .trip
-            .as_mut()
-            .and_then(|trip| trip.plan(lanes, &mut self.planner, from))
-        {
+        let found = at_once.or_else(|| self.ways.go_on(lanes, c.trip.as_ref()));
+        // By now its line may be too near for another way.
+        let Some(found) = found.filter(|_| c.may_draw_anew()) else {
+            return;
+        };
+        if let Some(end) = c.trip.as_mut().and_then(|trip| trip.take(found)) {
             c.trip = None;
             self.ended.push((c.id, end));
         }
@@ -3835,7 +3853,9 @@ mod tests {
 
     use super::watch::Watch;
     use super::*;
-    use crate::roads::{cross, lane_at, End, Roads, ONE_WAY, THREE_ONE_WAY, TWO_ONE_WAY};
+    use crate::roads::{
+        cross, grid, lane_at, End, Roads, ONE_WAY, THREE_ONE_WAY, TWO_ONE_WAY, TWO_WAY,
+    };
 
     #[test]
     fn a_held_car_keeps_its_line_over_a_cell_edge() {
@@ -4458,6 +4478,160 @@ mod tests {
         }
         assert!(there_at.is_some());
         assert!(flow.cars[0].trip.is_none());
+    }
+
+    fn to(x: f64, z: f64) -> Option<Order> {
+        Some(Order {
+            to: WorldPos(DVec3::new(x, 0.0, z)),
+            stands_s: None,
+        })
+    }
+
+    fn planned(flow: &TrafficFlow) -> bool {
+        let trip = flow.cars[0].trip.as_ref();
+        trip.is_some_and(|trip| trip.shown(false).junctions_left.is_some())
+    }
+
+    #[test]
+    fn a_place_that_no_way_leads_to() {
+        let mut r = grid(20, 100.0);
+        r.street(
+            End::Open(600.0, -200.0),
+            End::Open(1_200.0, -200.0),
+            TWO_WAY,
+        );
+        let g = r.graph();
+        let mut flow = TrafficFlow::new(60).unwrap();
+        let from = lane_at(&g, 930.0, 1.75, 1.0, 0.0);
+        flow.insert(&g, plain(0, from, 0.0)).unwrap();
+        flow.set_trip(&g, AgentId(0), to(950.0, -205.0));
+        let (mut searches, mut ticks, mut longest, mut moved_m) = (0, 0, 0, 0.0f32);
+        let (mut had, mut in_a_row) = (false, 0);
+        while flow.ended().is_empty() {
+            flow.step(&g);
+            ticks += 1;
+            assert!(ticks < 10 * 60 * 60);
+            moved_m += flow.cars[0].speed_mps / 60.0;
+            let has = flow.ways.car().is_some();
+            searches += u32::from(has && !had);
+            in_a_row = if has { in_a_row + 1 } else { 0 };
+            (had, longest) = (has, longest.max(in_a_row));
+        }
+        println!(
+            "gave up after {} s, {searches} searches, the longest {longest} ticks",
+            ticks / 60
+        );
+        assert_eq!(flow.ended(), [(AgentId(0), TripEnd::GaveUp)]);
+        assert!(searches >= 6 && longest > 1);
+        // It drove on all the while, but for the junctions.
+        assert!(moved_m > 3.0 * ticks as f32 / 60.0, "{moved_m} m");
+    }
+
+    #[test]
+    fn a_long_way_round_is_found() {
+        // The street is 300 m from the town, and 5 km along the only road there.
+        let mut r = grid(20, 100.0);
+        let (east, north) = (r.junction(4_000.0, 0.0), r.junction(4_000.0, -300.0));
+        r.street(End::At(19), End::At(east), TWO_WAY);
+        r.street(End::At(east), End::At(north), TWO_WAY);
+        r.street(End::At(north), End::Open(700.0, -300.0), TWO_WAY);
+        let g = r.graph();
+        for nodes in [2_000, 50] {
+            let mut flow = TrafficFlow::new(60).unwrap();
+            flow.ways.nodes = nodes;
+            let from = lane_at(&g, 920.0, 1.75, 1.0, 0.0);
+            flow.insert(&g, plain(0, from, 0.0)).unwrap();
+            flow.set_trip(&g, AgentId(0), to(950.0, -306.0));
+            let mut searched = 0;
+            while !planned(&flow) {
+                flow.step(&g);
+                searched += u32::from(flow.ways.car().is_some());
+                assert!(searched < 600 && flow.cars[0].trip.is_some());
+            }
+            let mut ticks = 0;
+            while flow.ended().is_empty() {
+                flow.step(&g);
+                ticks += 1;
+                assert!(ticks < 20 * 60 * 60);
+            }
+            println!(
+                "{nodes} nodes a tick: {searched} ticks to search, there after {} s",
+                ticks / 60
+            );
+            assert_eq!(flow.ended(), [(AgentId(0), TripEnd::There)]);
+            assert!(searched >= 1);
+        }
+    }
+
+    #[test]
+    fn a_plan_for_a_street_that_is_behind() {
+        let mut g = grid(6, 200.0).graph();
+        let begun = |g: &LaneGraph, x: f32, nodes: u32| {
+            let mut flow = TrafficFlow::new(60).unwrap();
+            flow.ways.nodes = nodes;
+            let from = lane_at(g, x, 1.75, 1.0, 0.0);
+            flow.insert(g, plain(0, from, 0.0)).unwrap();
+            flow.set_trip(g, AgentId(0), to(650.0, 806.0));
+            while flow.ways.car().is_none() {
+                flow.step(g);
+                assert!(flow.tick < 60);
+            }
+            flow
+        };
+        let plans = |flow: &mut TrafficFlow, g: &LaneGraph| {
+            flow.ways.nodes = 2_000;
+            let mut ticks = 0;
+            while !planned(flow) {
+                flow.step(g);
+                ticks += 1;
+                assert!(ticks < 60 * 60);
+            }
+            assert_eq!(flow.cars[0].trip.as_ref().unwrap().in_vain(), 0);
+            ticks
+        };
+        // It is too near its line when the search is done, or in another street before it is.
+        for is_done in [true, false] {
+            let mut flow = begun(&g, 130.0, 0);
+            let street = g.lane(flow.cars[0].lane).unwrap().key();
+            while flow.cars[0].may_draw_anew() {
+                flow.step(&g);
+            }
+            flow.ways.nodes = if is_done { 2_000 } else { 0 };
+            let mut ticks = 0;
+            while flow.ways.car().is_some() {
+                assert!(!planned(&flow) && ticks < 60 * 60);
+                flow.step(&g);
+                ticks += 1;
+            }
+            assert_eq!(ticks == 1, is_done);
+            assert!(!planned(&flow));
+            plans(&mut flow, &g);
+            let now = g.lane(flow.cars[0].lane).unwrap().key();
+            assert_ne!((street.road, street.reverse), (now.road, now.reverse));
+        }
+        // Another trip, though to the same place.
+        let mut flow = begun(&g, 30.0, 0);
+        flow.set_trip(&g, AgentId(0), to(650.0, 806.0));
+        assert_eq!(flow.ways.car(), None);
+        assert!(plans(&mut flow, &g) <= 3);
+        // None.
+        let mut flow = begun(&g, 30.0, 0);
+        flow.set_trip(&g, AgentId(0), None);
+        assert_eq!(flow.ways.car(), None);
+        // Taken out, and another with its number comes in.
+        let mut flow = begun(&g, 30.0, 0);
+        assert!(flow.remove(AgentId(0)));
+        assert_eq!(flow.ways.car(), None);
+        let from = lane_at(&g, 30.0, 401.75, 1.0, 0.0);
+        flow.insert(&g, plain(0, from, 0.0)).unwrap();
+        flow.set_trip(&g, AgentId(0), to(350.0, 6.0));
+        assert!(plans(&mut flow, &g) <= 3);
+        // A chunk goes.
+        let mut flow = begun(&g, 30.0, 0);
+        assert!(g.remove_chunk(crate::roads::chunk_at(1_000.0, 1_000.0)));
+        flow.step(&g);
+        assert_eq!(flow.ways.car(), None);
+        assert!(plans(&mut flow, &g) <= 3);
     }
 
     #[test]

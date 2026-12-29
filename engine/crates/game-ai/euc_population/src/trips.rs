@@ -11,13 +11,18 @@ use std::sync::Arc;
 use euc_math::{Vec3, WorldPos};
 use euc_nav::{
     ConnectorKind, JunctionId, LaneConnector, LaneCost, LaneGraph, LaneId, LaneKind, LaneKindMask,
-    LanePlanner, RouteVia,
+    LanePlanner, LaneRoute, NavError, RouteVia,
 };
 
 use crate::lane_change::{beside, next_piece, Side};
+use crate::AgentId;
 
 /// A longer way is planned in parts: in a town of 2,025 junctions 2 km would take 2 ms.
 const PART_M: f64 = 800.0;
+/// How many nodes of a search are looked at in a tick (POP-33), 0.3 to 0.6 ms. A usual plan takes 25
+/// to 500, and one of 800 m through streets 100 m apart 1,000 at the most, so it is done in the tick in
+/// which it begins. A place that no way leads to takes every lane that can be reached.
+const PLAN_NODES: u32 = 2_000;
 /// A place further than this from every lane has none that leads there.
 const NEAR_LANE_M: f64 = 50.0;
 /// From here to the line a car wants to be in the lane its turn needs.
@@ -197,44 +202,170 @@ pub(crate) struct Plan {
     is_last: bool,
 }
 
-/// Plans from a place on a lane.
-pub(crate) fn plan(
-    lanes: &LaneGraph,
-    planner: &mut LanePlanner,
-    from: (LaneId, f32),
+/// The search for the way of one car, over as many ticks as it takes.
+#[derive(Clone, Debug)]
+pub(crate) struct WaySearch {
+    planner: LanePlanner,
+    /// So many of the planner's nodes a tick.
+    pub(crate) nodes: u32,
+    under_way: Option<UnderWay>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct UnderWay {
+    id: AgentId,
     to: WorldPos,
-) -> Option<Plan> {
-    let cost = LaneCost {
+    /// The number of the street in which it began, where, and in which tick.
+    street: u32,
+    from: (LaneId, f32),
+    tick: u64,
+    left_m: f64,
+    /// Where this part of the way ends, and whether it is the last.
+    at: WorldPos,
+    is_last: bool,
+}
+
+/// What a search came to: the way, if there is one, and how far it was to the place when it began.
+pub(crate) struct Found {
+    plan: Option<Plan>,
+    left_m: f64,
+}
+
+impl WaySearch {
+    pub(crate) fn new() -> Self {
+        Self {
+            planner: LanePlanner::new(),
+            nodes: PLAN_NODES,
+            under_way: None,
+        }
+    }
+
+    /// Whose way it searches for.
+    pub(crate) fn car(&self) -> Option<AgentId> {
+        self.under_way.map(|search| search.id)
+    }
+
+    /// Drops the search under way.
+    pub(crate) fn stop(&mut self) {
+        self.under_way = None;
+    }
+
+    /// Drops the search under way if it is for this car.
+    pub(crate) fn stop_for(&mut self, id: AgentId) {
+        if self.car() == Some(id) {
+            self.stop();
+        }
+    }
+
+    /// Begins with the way of a car. What needs no search is found at once.
+    pub(crate) fn begin(
+        &mut self,
+        lanes: &LaneGraph,
+        id: AgentId,
+        trip: &Trip,
+        from: (LaneId, f32),
+        tick: u64,
+    ) -> Option<Found> {
+        self.stop();
+        let to = trip.to;
+        let left_m = lanes
+            .lane(from.0)
+            .map_or(f64::INFINITY, |l| l.point_at(from.1).distance(to));
+        let at_once = |plan| Some(Found { plan, left_m });
+        if let Some(beside) = plan_beside(lanes, from, to, trip.stands_s.is_some()) {
+            return at_once(Some(beside));
+        }
+        let Some((goal, at, is_last)) = end_of_part(lanes, from, to) else {
+            return at_once(None);
+        };
+        if self.planner.begin(lanes, from, goal, &car_lanes()).is_err() {
+            return at_once(None);
+        }
+        self.under_way = Some(UnderWay {
+            id,
+            to,
+            street: trip.streets,
+            from,
+            tick,
+            left_m,
+            at,
+            is_last,
+        });
+        None
+    }
+
+    /// Searches on for a tick. None if it is not done. It is dropped, and none too, once the car has
+    /// another place to go to, has left the street, or wants no plan any more, and if a chunk came or
+    /// went.
+    pub(crate) fn go_on(&mut self, lanes: &LaneGraph, trip: Option<&Trip>) -> Option<Found> {
+        let search = self.under_way?;
+        let is_for =
+            |t: &Trip| t.to == search.to && t.streets == search.street && t.asked.is_some();
+        if !trip.is_some_and(is_for) {
+            self.stop();
+            return None;
+        }
+        let route = self.planner.go_on(lanes, &mut { self.nodes })?;
+        self.stop();
+        if matches!(route, Err(NavError::LanesChanged)) {
+            return None;
+        }
+        let exits_of = |route: LaneRoute| {
+            let exits = route.steps.iter().filter_map(|step| match step.via {
+                RouteVia::Junction { junction, .. } => Some(Exit::into(lanes, junction, step.lane)),
+                _ => None,
+            });
+            exits.collect::<Option<Vec<Exit>>>()
+        };
+        let plan = route.ok().and_then(exits_of).map(|exits| Plan {
+            exits: exits.into(),
+            at: search.at,
+            is_last: search.is_last,
+        });
+        Some(Found {
+            plan,
+            left_m: search.left_m,
+        })
+    }
+
+    /// The search under way, for a hash.
+    pub(crate) fn hashed(&self) -> impl Iterator<Item = u64> + '_ {
+        self.under_way.into_iter().flat_map(|search| {
+            let (lane, s_m) = search.from;
+            [
+                search.id.0,
+                u64::from(lane.to_bits()) << 32 | u64::from(s_m.to_bits()),
+                search.tick << 32 | u64::from(search.street),
+            ]
+        })
+    }
+}
+
+fn car_lanes() -> LaneCost {
+    LaneCost {
         kinds: LaneKindMask::of(LaneKind::Car),
         ..LaneCost::default()
-    };
+    }
+}
+
+/// Where the next part of a way ends, on a lane and in the world, and whether it is the last one.
+fn end_of_part(
+    lanes: &LaneGraph,
+    from: (LaneId, f32),
+    to: WorldPos,
+) -> Option<((LaneId, f32), WorldPos, bool)> {
     let pos = lanes.lane(from.0)?.point_at(from.1);
     let on_lane = |near: WorldPos| {
-        let (lane, s_m) = lanes.nearest_lane(near, Vec3::ZERO, cost.kinds)?;
+        let (lane, s_m) = lanes.nearest_lane(near, Vec3::ZERO, car_lanes().kinds)?;
         Some(((lane, s_m), lanes.lane(lane)?.point_at(s_m)))
     };
     let far_m = pos.distance(to);
-    let place = if far_m <= PART_M { on_lane(to) } else { None };
-    let is_last = place.is_some_and(|(_, at)| at.distance(to) <= NEAR_LANE_M);
-    let (goal, at) = if far_m <= PART_M {
-        place?
-    } else {
-        on_lane(pos.offset(to.relative_to(pos) * (PART_M / far_m) as f32))?
-    };
-    let route = planner.route(lanes, from, goal, &cost).ok()?;
-    let exits: Option<Vec<Exit>> = route
-        .steps
-        .iter()
-        .filter_map(|step| match step.via {
-            RouteVia::Junction { junction, .. } => Some(Exit::into(lanes, junction, step.lane)),
-            _ => None,
-        })
-        .collect();
-    Some(Plan {
-        exits: exits?.into(),
-        at,
-        is_last,
-    })
+    if far_m <= PART_M {
+        let (goal, at) = on_lane(to)?;
+        return Some((goal, at, at.distance(to) <= NEAR_LANE_M));
+    }
+    let (goal, at) = on_lane(pos.offset(to.relative_to(pos) * (PART_M / far_m) as f32))?;
+    Some((goal, at, false))
 }
 
 /// The way to a place beside a car in its own street, which has no turn. A route finds none there:
@@ -466,32 +597,27 @@ impl Trip {
         best.map(|(_, goal_m)| goal_m)
     }
 
+    #[cfg(test)]
+    pub(crate) fn in_vain(&self) -> u8 {
+        self.in_vain
+    }
+
     /// Since when it waits for a plan.
     pub(crate) fn asked(&self) -> Option<u64> {
         self.asked
     }
 
-    /// Plans from where the car is. The end of the trip, if this was one plan in vain too many.
-    pub(crate) fn plan(
-        &mut self,
-        lanes: &LaneGraph,
-        planner: &mut LanePlanner,
-        from: (LaneId, f32),
-    ) -> Option<TripEnd> {
+    /// Takes the plan that was found. The end of the trip, if this was one in vain too many.
+    pub(crate) fn take(&mut self, found: Found) -> Option<TripEnd> {
         self.asked = None;
         self.plans_from = self.streets + 1;
-        let left_m = lanes
-            .lane(from.0)
-            .map_or(f64::INFINITY, |l| l.point_at(from.1).distance(self.to));
-        let beside = plan_beside(lanes, from, self.to, self.stands_s.is_some());
-        let found = beside.or_else(|| plan(lanes, planner, from, self.to));
-        if found.is_none() || left_m > self.nearest_m - NEARER_M {
+        if found.plan.is_none() || found.left_m > self.nearest_m - NEARER_M {
             self.in_vain += 1;
         }
-        self.nearest_m = self.nearest_m.min(left_m);
-        self.off = found.is_none();
-        if let Some(found) = found {
-            (self.plan, self.passed) = (found, 0);
+        self.nearest_m = self.nearest_m.min(found.left_m);
+        self.off = found.plan.is_none();
+        if let Some(plan) = found.plan {
+            (self.plan, self.passed) = (plan, 0);
         }
         (self.in_vain >= IN_VAIN).then_some(TripEnd::GaveUp)
     }
@@ -582,6 +708,8 @@ impl Trip {
 
 #[cfg(test)]
 mod tests {
+    use euc_math::{DVec3, Rng, StreamId};
+
     use super::*;
     use crate::roads::*;
 
@@ -643,6 +771,60 @@ mod tests {
         }
     }
 
+    /// The plan of a car that stands, with so many nodes a tick, and the ticks it takes.
+    fn plan_in_parts(
+        g: &LaneGraph,
+        search: &mut WaySearch,
+        from: (LaneId, f32),
+        to: WorldPos,
+    ) -> (Option<Plan>, u32) {
+        let mut trip = Trip::new(Order { to, stands_s: None });
+        trip.note(g, Some(from), 1);
+        if let Some(found) = search.begin(g, AgentId(1), &trip, from, 1) {
+            return (found.plan, 1);
+        }
+        let mut ticks = 1;
+        loop {
+            if let Some(found) = search.go_on(g, Some(&trip)) {
+                return (found.plan, ticks);
+            }
+            assert_eq!(search.car(), Some(AgentId(1)));
+            ticks += 1;
+        }
+    }
+
+    fn plan(g: &LaneGraph, from: (LaneId, f32), to: WorldPos) -> Option<Plan> {
+        let mut search = WaySearch::new();
+        let (plan, ticks) = plan_in_parts(g, &mut search, from, to);
+        assert_eq!(ticks, 1);
+        plan
+    }
+
+    #[test]
+    fn parts_do_not_change_the_way() {
+        let g = grid(12, 100.0).graph();
+        let mut parts = WaySearch::new();
+        parts.nodes = 20;
+        let mut rng = Rng::stream(1, StreamId(1));
+        let (mut most, mut ways) = (0, 0);
+        for n in 0..100 {
+            let mut place = || {
+                let mut m = || 1_100.0 * f64::from(rng.f32());
+                WorldPos(DVec3::new(m(), 0.0, m()))
+            };
+            let (from, to) = (place(), place());
+            let from = g.nearest_lane(from, Vec3::ZERO, car_lanes().kinds).unwrap();
+            let whole = plan(&g, from, to);
+            let (in_parts, ticks) = plan_in_parts(&g, &mut parts, from, to);
+            let shown = |p: &Option<Plan>| p.as_ref().map(|p| (p.exits.clone(), p.at, p.is_last));
+            assert_eq!(shown(&whole), shown(&in_parts), "{n}");
+            most = most.max(ticks);
+            ways += usize::from(whole.is_some());
+        }
+        println!("{ways} ways, in {most} ticks at the most");
+        assert!(most > 10 && ways > 80);
+    }
+
     #[test]
     fn a_route_is_its_streets() {
         let chunks = || grid(6, 100.0).chunks();
@@ -650,7 +832,7 @@ mod tests {
         let from = |g: &LaneGraph| lane_at(g, 30.0, 1.75, 1.0, 0.0);
         let to = lane_at(&g, 298.25, 250.0, 0.0, 1.0);
         let to = g.lane(to.0).unwrap().point_at(to.1);
-        let first = plan(&g, &mut LanePlanner::new(), from(&g), to).unwrap();
+        let first = plan(&g, from(&g), to).unwrap();
         assert!(first.is_last && first.at.distance(to) < 0.01);
         assert_eq!(first.exits.len(), 5);
         let cells = [(100.0, 0.0), (200.0, 0.0), (300.0, 0.0), (300.0, 200.0)];
@@ -669,18 +851,14 @@ mod tests {
             g.insert_chunk(chunk).unwrap();
         }
         assert!(ids.iter().all(|id| g.lane(*id).is_none()));
-        let again = plan(&g, &mut LanePlanner::new(), from(&g), to).unwrap();
+        let again = plan(&g, from(&g), to).unwrap();
         assert_eq!(first.exits, again.exits);
         // Too far for one part, and too far from every lane.
         let g = graph_of(long_grid(16, 2, 100.0).chunks());
-        let far = WorldPos(euc_math::DVec3::new(1_450.0, 0.0, 0.0));
-        let part = plan(&g, &mut LanePlanner::new(), from(&g), far).unwrap();
+        let far = WorldPos(DVec3::new(1_450.0, 0.0, 0.0));
+        let part = plan(&g, from(&g), far).unwrap();
         assert!(!part.is_last && part.exits.len() == 8);
-        let off = WorldPos(euc_math::DVec3::new(250.0, 0.0, -80.0));
-        assert!(
-            !plan(&g, &mut LanePlanner::new(), from(&g), off)
-                .unwrap()
-                .is_last
-        );
+        let off = WorldPos(DVec3::new(250.0, 0.0, -80.0));
+        assert!(!plan(&g, from(&g), off).unwrap().is_last);
     }
 }

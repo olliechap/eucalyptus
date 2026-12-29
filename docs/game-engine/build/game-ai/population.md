@@ -4643,7 +4643,7 @@ and is on the list of parked cars. To settle:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | NAV-28 | todo |
+| P4 | S | NAV-28 | review |
 
 **Goal.** No car's plan takes more than about 0.6 ms of a tick, also to a place that no way leads to. Today that is
 6.3 ms, six times for each such trip. Towns whose plans are short run as before, to the bit.
@@ -4716,6 +4716,38 @@ POP-30). A budget shared by both: together they are at most 2,600 nodes, about 0
 is as said; the usual gate passes.
 
 **Review.** The Decision Maker, with the counts of step 1, the bench and the longest wait. No pictures.
+
+**Built.** `WaySearch` in `src/trips.rs`: `begin` finds what needs no search, `go_on` gives the planner 2,000 nodes a
+tick, and `Trip::take` counts. `plan_ways` in `src/traffic.rs` holds the search under way.
+
+Step 1, in nodes for each plan:
+
+| Where | Plans | Median | 99 of 100 | Most |
+|---|---|---|---|---|
+| The towns of TOURHASH and TRIPHASH | 2,379 | 25 | 687 | 991 |
+| `bench_trips` | 539 | 288 | 976 | 1,039 |
+| 300 random places 800 m off in `grid(45)` | 300 | 465 | 914 | 1,036 |
+
+No car plans in the town of CITYHASH. So 2,000 it is, with twice the room, and TOURHASH, TRIPHASH and CITYHASH stay.
+
+`bench_trips` prints what a place costs that no way leads to in `grid(45)`, the best of five for each tick: 32 ticks of
+searching in all, 0.49 ms in the median and 0.51 at worst. All in one tick it was 5.37. `bench_trips` itself is a
+difference of two towns, 0.0116 ms against 0.0098 in one run each, which is about its spread.
+
+The longest wait for a plan of the 100 cars on usual trips is 27.2 s, that of the 20 sent to the street apart 98 s. Both
+are the same with the whole search in one tick: they come from cars that stand too near their line to plan.
+
+*Differs*:
+
+- The search is dropped as soon as it is for nothing (another trip, another street, no plan wanted any more), not only at
+  its end, so the next car waits less.
+- `a_place_that_no_way_leads_to` and `a_long_way_round_is_found` are unit tests in `src/traffic.rs`, with a flow and no
+  vehicles: they look at the search. "The same twice" is in `others_plan_meanwhile`: ten minutes with the cars put in
+  forwards and backwards, by the hash of each tick.
+- In `tests/traffic_alloc.rs` a plan that is found still allocates its list of streets, as before.
+- By hand each of these makes a test fail: the plan is taken whatever the car did, or without `may_draw_anew`; given up
+  after the first tick's nodes; a new trip or a car taken out does not stop the search; a chunk that goes counts as one
+  in vain.
 
 ## Module rules for implementers
 

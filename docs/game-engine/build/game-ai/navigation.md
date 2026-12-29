@@ -1838,7 +1838,7 @@ without trips are those from before; the benches are as said; the usual gate pas
 - Each change by hand makes its test fail. The hashes of towns without trips are those from before.
 
 Measured in the town of 14,784 lanes, one core of the build container: 30 m behind the start 0.019 ms, worst 0.05 (6.1
-ms before, to find none); to a place that no way leads to 6.3 ms, worst 7.6. That one is in POP-33. `bench_lane_route` is
+ms before, to find none); to a place that no way leads to 6.3 ms, worst 7.6. Cars search in parts since POP-33. `bench_lane_route` is
 as before.
 
 ### NAV-29 Streamed tiles rebuilt while the game runs

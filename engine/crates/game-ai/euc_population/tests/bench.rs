@@ -679,6 +679,53 @@ fn bench_trips() {
     );
     print_congestion(tours);
     print_kerbs();
+    print_in_vain();
+}
+
+/// The search for a way to a street that no way leads to, in the town of the bench (POP-33). The best
+/// of five for each tick, for a single one may be the machine's. Not a budget.
+fn print_in_vain() {
+    let mut r = roads::grid(45, 100.0);
+    let ends = [2_000.0, 2_500.0].map(|x| roads::End::Open(x, -200.0));
+    r.street(ends[0], ends[1], roads::TWO_WAY);
+    let mut town = Town::new(r.graph(), town::anywhere(), NoHooks);
+    town.sources(town::everywhere(2_250.0, 1.75));
+    town.add(town::record(0, 1, town::at(2_230.0, 1.75), 0));
+    town.populate();
+    town.populate();
+    let errand = Errand {
+        activity: ActivityRef(2),
+        destination: town::at(2_250.0, -205.0),
+        dwell_s: 0.0,
+    };
+    send_member(&mut town.world, AgentId(0), errand, false).unwrap();
+    town.populate();
+    let mut best = vec![f64::INFINITY; 60 * HZ as usize];
+    for _ in 0..5 {
+        let mut traffic = Traffic::new(HZ).unwrap();
+        let mut lanes = town.lanes.clone();
+        // The first step of all looks at every junction.
+        traffic.step(&mut lanes);
+        traffic.flow = town.flow().clone();
+        for best in &mut best {
+            let start = Instant::now();
+            traffic.step(&mut lanes);
+            *best = best.min(start.elapsed().as_secs_f64() * 1_000.0);
+        }
+    }
+    best.sort_unstable_by(f64::total_cmp);
+    let usual = best[best.len() / 2];
+    let searched: Vec<f64> = best
+        .iter()
+        .copied()
+        .filter(|ms| *ms > usual + 0.1)
+        .collect();
+    println!(
+        "a place that no way leads to: {} ticks of searching, median {:.4} ms, worst {:.4}; other ticks {usual:.4}",
+        searched.len(),
+        searched[searched.len() / 2],
+        best[best.len() - 1],
+    );
 }
 
 /// What it costs to measure how full the lanes are (POP-20): the town of the bench beside itself.

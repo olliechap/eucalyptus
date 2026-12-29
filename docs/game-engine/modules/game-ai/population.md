@@ -330,6 +330,10 @@ tick more than wandering ones at 2,025 junctions, in a 4-core container. Limits:
 - A place further than 50 m from every lane is never reached. One that is not loaded is driven towards by the straight
   line, 800 m at a time: at a river that can be the wrong bank, and then the car gives up. It arrives on the side of the
   street that is nearest to the place.
+- A long search for a car's way runs in parts, 2,000 nodes and 0.5 ms a tick (POP-33, in review), and no other car plans
+  meanwhile: about 0.2 s among 15,000 lanes. A place that no way leads to takes six such searches before the car gives up,
+  and nobody remembers it: many cars that are sent there hold up the others' plans. Congestion counts as it is when the
+  search comes to a lane.
 - A car made by `TrafficDensity` wanders unless a game sends it, and its record goes when its car does.
 - After a live car has arrived, its record's next errand begins only when the car is a record again. A trip that goes on
   as a record keeps its time of arrival, so a car that was late is there at once.
