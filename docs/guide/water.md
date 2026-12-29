@@ -289,6 +289,11 @@ surface. An orthographic view shows lakes and rivers but no sea.
 - **The water.** `env.set_ocean_look(OceanLook { .. })` sets how much light a metre of water absorbs
   and scatters, for red, green and blue, and how rough the surface is below the smallest wave. The
   default is clear sea water; raise the absorption and the scattering for a murky one.
+- **Small waves and foam.** A sea raised by a wind (`OceanWaves::Spectrum`) also gets waves too small for a
+  boat to feel, down to 8 cm, and foam where they break: hardly any in 5 m/s of wind, about a hundredth of
+  the sea in 10, a tenth in 20. They are only drawn, so no query knows of them and nothing has to be sent.
+  `r.env.ocean_cascades` (0 to 3, by preset) sets how many layers of them a player's machine draws. A sea made
+  from your own list of waves has neither.
 - **The bed.** Put ground under the shallows. Where nothing is behind the water it is bottomless.
 
 ## Phones and browsers
@@ -316,6 +321,32 @@ next multiple. Measured on a shared 4-vCPU container (slower than the reference 
 (`bench_water_batch_by_waves`). Keep to 12 or fewer unless a profile says you can afford more;
 many boats on a server multiply the cost.
 
+## A busier sea for less
+
+Twelve waves look sparse from a boat. A grid of short wind waves gives the sea hundreds more, and boats
+feel them, for less than twelve waves cost:
+
+```rust
+let settings = OceanSettings {
+    waves: OceanWaves::Spectrum { count: 12, /* as before */ },
+    cascade: Some(OceanCascade { res: 64 }),
+    ..settings
+};
+// Once a tick, before anything asks about the water:
+water.prepare(tick);
+```
+
+- **What it takes over.** The waves from four cells of the grid (15.6 m at 64) to 62.5 m. Those among your
+  waves give way to it, with the same energy, so the sea is no rougher. Longer swell stays as it was.
+- **Same number on every side.** The sea's height depends on `res`, so a server and its clients must use
+  the same one: send it with the sea's other settings. Read `r.env.water.cpu_fft_res` once at the start if you
+  want players' machines or your server to set it; the world never reads the setting itself.
+- **`prepare`.** Without it the answers are the same, but each call for a new tick builds the grid again.
+- **Sizes.** 32, 64, 128 or 256. Each doubling costs over four times as much a tick; 64 is the usual one.
+- **It only moves water up and down.** The current a query gives is the long waves' alone, and a sea given as
+  a list of waves (`OceanWaves::Waves`) cannot have a grid.
+- **Far away** its waves are drawn as roughness, from about 200 m off at a boat's height.
+
 ## The surface from below
 
 From under the water, the surface shows the sky through a round window and mirrors the water outside it. It
@@ -325,7 +356,7 @@ first. Raise it for bright shallow water; 0 leaves the mirror black.
 ## Limits
 
 - **Only what is on the screen is mirrored** in lakes, pools and rivers, and nothing of the scene in the sea. Thick
-  volumetric fog does not dim the image. There is no foam, underwater fog or caustics.
+  volumetric fog does not dim the image. There is no underwater fog or caustics.
 - **Under the surface.** Glass and particles do not show through it. Meshes, impostors and meshlets do,
   and water never culls them. That also holds for murky water, so what lies deep under it still costs its
   drawing.
@@ -337,6 +368,4 @@ first. Raise it for bright shallow water; 0 leaves the mirror black.
 - **Lakes and rivers that overlap.** At different heights the higher one shows, although a query may name the lower
   one by its priority (ENV-42). Within 2 cm, the one a query names shows. A lake at the height of a calm
   sea can flicker against it: keep them a few centimetres apart.
-- **The sea's waves.** An FFT cascade for the open sea (ENV-33) will carry the small wind waves, so fewer
-  Gerstner waves are summed directly, and ENV-32 adds finer detail to the drawn sea. The 12-wave limits
-  are not yet met on every machine (ENV-30).
+- **The sea's waves.** The 12-wave limits are not yet met on every machine (ENV-30).

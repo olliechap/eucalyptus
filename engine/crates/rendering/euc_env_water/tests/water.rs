@@ -3,10 +3,10 @@
 //! from the origin.
 
 use euc_env_water::{
-    GerstnerWave, OceanSettings, OceanWaves, OceanWind, RiseKey, RiverPoint, RiverRock, StillWater,
-    Underwater, WaterBed, WaterBody, WaterBodyId, WaterBodyKind, WaterError, WaterOverBed,
-    WaterQuery, WaterSample, WaterShape, WaterWorld, WaveSpectrum, GRAVITY, MAX_RISE_KEYS,
-    MAX_RISE_M,
+    GerstnerWave, OceanCascade, OceanSettings, OceanWaves, OceanWind, RiseKey, RiverPoint,
+    RiverRock, StillWater, Underwater, WaterBed, WaterBody, WaterBodyId, WaterBodyKind, WaterError,
+    WaterOverBed, WaterQuery, WaterSample, WaterShape, WaterWorld, WaveSpectrum, GRAVITY,
+    MAX_RISE_KEYS, MAX_RISE_M,
 };
 use euc_math::{DAabb, DVec3, OctNormal16, Rng, StreamId, Vec2, Vec3, WorldPos};
 use euc_terrain::{
@@ -1758,4 +1758,125 @@ fn no_rock_ends_at_a_line() {
         }
     }
     assert!(inside > 2_000, "{inside}");
+}
+
+// ----- the wind sea's cascade (ENV-33) -----
+
+/// [`storm_sea`] with its short waves in a grid of `res`.
+fn cascade_sea(seed: u64, res: u32) -> OceanSettings {
+    OceanSettings {
+        cascade: Some(OceanCascade { res }),
+        ..storm_sea(seed)
+    }
+}
+
+/// A tick that was prepared reads what one that was not does, in and out of a change of sea, one
+/// point at a time and in a batch, and however many ticks were prepared since.
+#[test]
+fn a_cold_tick_is_a_prepared_one() {
+    let make = || {
+        let mut world = ocean_world(cascade_sea(1, 64));
+        world.set_ocean(cascade_sea(2, 32), 100, 40).unwrap();
+        world
+    };
+    let cold = make();
+    let mut warm = make();
+    let points = random_points(8, 40, 3_000.0);
+    for tick in 60..180 {
+        warm.prepare(tick);
+        warm.prepare(tick);
+        // A rollback of 20 ticks, one of 50, and now.
+        for asked in [tick, tick - 20, tick - 50] {
+            let mut out = vec![None; points.len()];
+            warm.sample_batch(&points, asked, &mut out);
+            assert_eq!(
+                out.iter().map(bits).collect::<Vec<_>>(),
+                read(&cold, &points, asked)[..points.len()],
+                "{asked} at {tick}"
+            );
+        }
+        assert_eq!(warm.ocean_surface(tick, 0.0), cold.ocean_surface(tick, 0.0));
+    }
+    // Between ticks the renderer's grid is made at its own time, and at 1 is the next tick's.
+    let next = warm.ocean_surface(170, 1.0);
+    assert_eq!(next, warm.ocean_surface(171, 0.0));
+    assert_ne!(next, warm.ocean_surface(170, 0.5));
+}
+
+#[test]
+fn the_cascade_takes_the_place_of_its_waves() {
+    for (seed, res) in [(1, 32), (2, 64), (3, 128), (4, 256)] {
+        let (with, without) = (cascade_sea(seed, res), storm_sea(seed));
+        let shortest = 1_000.0 / res as f32;
+        let kept: Vec<_> = (without.waves().unwrap().into_iter())
+            .filter(|w| !(shortest..=62.5).contains(&w.wavelength_m))
+            .collect();
+        assert_eq!(with.waves().unwrap(), kept, "the rest keep their bits");
+        assert!(kept.len() < without.waves().unwrap().len());
+        // As much sea by its variance, over a square 4 km a side.
+        let [with, without] = [with, without].map(ocean_world);
+        let points = random_points(seed, 20_000, 2_000.0);
+        let mut out = vec![None; points.len()];
+        let mut variance = |world: &WaterWorld| {
+            let mut sum = 0.0;
+            for tick in [0, 40_000, 90_000, 200_000] {
+                world.sample_batch(&points, tick, &mut out);
+                let top = world.ocean_surface(tick, 0.0).unwrap().now;
+                let reach = top.cascade.map_or(0.0, |c| c.reach_m)
+                    + top
+                        .waves
+                        .iter()
+                        .map(|w| f64::from(w.amplitude_m))
+                        .sum::<f64>();
+                for s in &out {
+                    let height = s.unwrap().surface_height_m - top.sea_level_m;
+                    assert!(height.abs() <= reach);
+                    sum += height * height;
+                }
+            }
+            sum
+        };
+        let share = variance(&with) / variance(&without);
+        println!("{res}: {share:.3} of the variance of the sea summed directly");
+        assert!((share - 1.0).abs() <= 0.05, "{share}");
+    }
+}
+
+#[test]
+fn a_cascade_needs_a_wind_sea_and_a_size() {
+    let mut world = WaterWorld::new(HZ).unwrap();
+    for res in [0, 16, 48, 63, 512] {
+        let got = world.set_ocean(cascade_sea(1, res), 0, 0);
+        assert!(matches!(got, Err(WaterError::BadOcean(_))), "{res}");
+    }
+    let by_hand = OceanSettings {
+        cascade: Some(OceanCascade { res: 64 }),
+        ..OceanSettings::calm(0.0)
+    };
+    assert!(world.set_ocean(by_hand, 0, 0).is_err());
+    // With no wind there is nothing to carry.
+    let still = OceanSettings {
+        cascade: Some(OceanCascade { res: 64 }),
+        ..OceanSettings::wind_sea(1.0, 3, OceanWind::CALM)
+    };
+    let still = ocean_world(still);
+    assert_eq!(still.ocean_surface(9, 0.0).unwrap().now.cascade, None);
+    let s = still.sample(at(3.0, 0.0, 4.0), 9).unwrap();
+    assert_eq!((s.surface_height_m, s.normal), (1.0, Vec3::Y));
+}
+
+/// What says where water may be covers the crests of the grid too.
+#[test]
+fn the_bounds_reach_the_cascades_crests() {
+    let world = ocean_world(cascade_sea(6, 64));
+    let points = random_points(6, 20_000, 2_000.0);
+    let mut out = vec![None; points.len()];
+    world.sample_batch(&points, 777, &mut out);
+    let top = out.iter().flatten().map(|s| s.surface_height_m);
+    let top = top.fold(f64::MIN, f64::max);
+    let bounds = DAabb {
+        min: at(-1.0, top, -1.0),
+        max: at(1.0, top + 1.0, 1.0),
+    };
+    assert!(world.has_water(&bounds));
 }

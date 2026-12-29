@@ -10,6 +10,7 @@
 
 use euc_math::det::soft::{cos64, exp64, ln64, sin64};
 
+use crate::cascade::{Cascade, CascadeSea, OceanCascade, Table};
 use crate::kernel::{Kernel, KernelWave, BLOCK};
 #[cfg(test)]
 use crate::trig::sin_cos;
@@ -94,6 +95,27 @@ impl OceanWind {
     }
 }
 
+/// The wind a sea's waves are drawn from, for a renderer that adds the waves too short to be queried
+/// ([`crate::OceanWaveState::wind_sea`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WindSea {
+    pub spectrum: WaveSpectrum,
+    /// Its direction made unit, and never too slow to raise waves.
+    pub wind: OceanWind,
+    pub amplitude_scale: f32,
+}
+
+impl WindSea {
+    /// The height variance the wind gives waves of angular frequency `omega`, in m² s, the amplitude
+    /// scale included.
+    pub fn density(&self, omega: f64) -> f64 {
+        let wind_mps = f64::from(self.wind.speed_mps);
+        let scale = f64::from(self.amplitude_scale);
+        let peak = peak_omega(self.spectrum, wind_mps);
+        spectrum_density(self.spectrum, wind_mps, omega, peak) * scale * scale
+    }
+}
+
 /// Where an ocean's waves come from.
 #[derive(Clone, Debug, PartialEq)]
 pub enum OceanWaves {
@@ -121,6 +143,12 @@ pub struct OceanSettings {
     /// Seeds the drawn waves' frequencies, directions and phases.
     pub seed: u64,
     pub waves: OceanWaves,
+    /// A grid for the sea's short waves, in place of the Gerstner waves of their lengths: hundreds
+    /// of waves for the cost of a few. `None`, as first, sums every wave directly. It needs
+    /// [`OceanWaves::Spectrum`], carries the height variance of the waves it stands in for, and
+    /// spreads them about the wind by `cos^2`, whatever `spread` says. The flow a query gives is
+    /// the swell's alone. Call [`crate::WaterWorld::prepare`] once a tick with one.
+    pub cascade: Option<OceanCascade>,
     /// The depth reported where no bed is known (see [`crate::WaterBed`]).
     /// `f32::INFINITY` is open ocean.
     pub depth_m: f32,
@@ -133,6 +161,7 @@ impl OceanSettings {
             sea_level_m,
             seed: 0,
             waves: OceanWaves::Waves(Vec::new()),
+            cascade: None,
             depth_m: f32::INFINITY,
         }
     }
@@ -150,20 +179,49 @@ impl OceanSettings {
                 choppiness: 0.6,
                 amplitude_scale: 1.0,
             },
+            cascade: None,
             depth_m: f32::INFINITY,
         }
     }
 
-    /// The waves the ocean is made of, as both evaluators use them: drawn and normalised, with
-    /// unit directions. The renderer uploads this list.
+    /// The Gerstner waves the ocean is made of, as both evaluators use them: drawn and normalised,
+    /// with unit directions, less those a [cascade](OceanSettings::cascade) carries. The renderer
+    /// uploads this list.
     pub fn waves(&self) -> Result<Vec<GerstnerWave>, WaterError> {
+        self.compile().map(|(waves, _)| waves)
+    }
+
+    /// The wind these settings' waves are drawn from, unless it raises none or they are the game's own.
+    fn raised_by(&self) -> Option<WindSea> {
+        let OceanWaves::Spectrum {
+            spectrum,
+            wind,
+            count,
+            amplitude_scale,
+            ..
+        } = &self.waves
+        else {
+            return None;
+        };
+        let raised =
+            *count > 0 && f64::from(wind.speed_mps) >= LEAST_WIND_MPS && *amplitude_scale > 0.0;
+        let direction = wind.direction.try_normalize().filter(|_| raised)?;
+        Some(WindSea {
+            spectrum: *spectrum,
+            wind: OceanWind { direction, ..*wind },
+            amplitude_scale: *amplitude_scale,
+        })
+    }
+
+    /// The Gerstner waves and the cascade.
+    fn compile(&self) -> Result<(Vec<GerstnerWave>, Option<Cascade>), WaterError> {
         if !self.sea_level_m.is_finite() {
             return Err(WaterError::BadOcean("sea level is not finite"));
         }
         if self.depth_m.is_nan() || self.depth_m < 0.0 {
             return Err(WaterError::BadOcean("depth is negative"));
         }
-        let waves = match &self.waves {
+        let mut waves = match &self.waves {
             OceanWaves::Spectrum {
                 spectrum,
                 wind,
@@ -216,12 +274,58 @@ impl OceanSettings {
                 "the waves' chop folds the surface (sum of k * chop over 0.9)",
             ));
         }
-        Ok(waves)
+        let Some(cascade) = self.cascade else {
+            return Ok((waves, None));
+        };
+        let OceanWaves::Spectrum {
+            spectrum,
+            wind,
+            amplitude_scale,
+            ..
+        } = &self.waves
+        else {
+            return Err(WaterError::BadOcean(
+                "a cascade needs waves drawn from a spectrum",
+            ));
+        };
+        let mut replaced = 0.0;
+        waves.retain(|w| {
+            let carried = cascade.carries(f64::from(w.wavelength_m));
+            if carried {
+                let a = f64::from(w.amplitude_m);
+                replaced += 0.5 * a * a;
+            }
+            !carried
+        });
+        // `draw_waves` found the wind sound.
+        let dir = wind.direction.try_normalize().unwrap_or(Vec2::X);
+        let sea = CascadeSea {
+            spectrum: *spectrum,
+            wind_mps: f64::from(wind.speed_mps).max(LEAST_WIND_MPS),
+            wind_dir: [f64::from(dir.x), f64::from(dir.y)],
+            amplitude_scale: if f64::from(wind.speed_mps) < LEAST_WIND_MPS {
+                0.0
+            } else {
+                f64::from(*amplitude_scale)
+            },
+            seed: self.seed,
+            replaced,
+        };
+        Ok((waves, Cascade::new(cascade, &sea)?))
     }
 }
 
+/// Under a breath of wind the sea is flat; below this the spectrum's peak runs off to
+/// wavelengths of kilometres.
+const LEAST_WIND_MPS: f64 = 0.5;
+
 /// Pierson-Moskowitz or JONSWAP spectral density at `omega`, in m² s.
-fn spectrum_density(spectrum: WaveSpectrum, wind_mps: f64, omega: f64, peak: f64) -> f64 {
+pub(crate) fn spectrum_density(
+    spectrum: WaveSpectrum,
+    wind_mps: f64,
+    omega: f64,
+    peak: f64,
+) -> f64 {
     let g = GRAVITY;
     let pm = |alpha: f64| {
         let r = peak / omega;
@@ -250,7 +354,7 @@ fn pow(x: f64, y: f64) -> f64 {
 }
 
 /// The spectrum's peak angular frequency, rad/s.
-fn peak_omega(spectrum: WaveSpectrum, wind_mps: f64) -> f64 {
+pub(crate) fn peak_omega(spectrum: WaveSpectrum, wind_mps: f64) -> f64 {
     let g = GRAVITY;
     match spectrum {
         WaveSpectrum::PiersonMoskowitz => 0.855 * g / wind_mps,
@@ -303,9 +407,7 @@ fn draw_waves(
         .direction
         .try_normalize()
         .ok_or(WaterError::BadOcean("wind has no direction"))?;
-    // Under a breath of wind the sea is flat; below 0.5 m/s the spectrum's peak runs off to
-    // wavelengths of kilometres.
-    if count == 0 || wind.speed_mps < 0.5 || amplitude_scale == 0.0 {
+    if count == 0 || f64::from(wind.speed_mps) < LEAST_WIND_MPS || amplitude_scale == 0.0 {
         return Ok(Vec::new());
     }
     let u = f64::from(wind.speed_mps);
@@ -387,11 +489,15 @@ impl SurfacePoint {
 pub(crate) struct WaveSet {
     /// The list the set was built from, for a renderer ([`crate::OceanSurface`]).
     pub waves: Vec<GerstnerWave>,
+    /// The wind they were drawn from, if they were and it raises any.
+    pub wind_sea: Option<WindSea>,
     terms: Vec<Term>,
     kernel: Kernel,
     pub sea_level_m: f64,
     pub depth_m: f32,
-    /// The sum of the amplitudes: no crest stands higher above the sea level, and no trough
+    /// The short waves laid over them.
+    pub cascade: Option<Cascade>,
+    /// The sum of the amplitudes and the cascade's reach: no crest stands higher above the sea level, and no trough
     /// lies deeper below it.
     pub max_amplitude_m: f64,
 }
@@ -401,13 +507,53 @@ pub(crate) struct Phases {
     base: [f64; MAX_WAVES],
 }
 
+/// A wave set at one instant.
+pub(crate) struct SetAt<'a> {
+    pub set: &'a WaveSet,
+    phases: Phases,
+    table: Option<(&'a Cascade, Table<'a>)>,
+}
+
+impl SetAt<'_> {
+    /// The surface above world `(x, z)`.
+    #[inline(always)]
+    pub fn eval(&self, x: f64, z: f64) -> SurfacePoint {
+        let (kernel, base) = (&self.set.kernel, &self.phases.base);
+        match &self.table {
+            None => kernel.eval::<true>(base, x, z),
+            Some((cascade, heights)) => {
+                let mut point = kernel.eval::<false>(base, x, z);
+                cascade.add(heights, x, z, &mut point);
+                point
+            }
+        }
+    }
+
+    /// [`SetAt::eval`] at a block of points: the same bits, point for point.
+    pub fn eval_block(&self, x: &[f64; BLOCK], z: &[f64; BLOCK], out: &mut [SurfacePoint; BLOCK]) {
+        let (kernel, base) = (&self.set.kernel, &self.phases.base);
+        match &self.table {
+            None => kernel.eval_block::<true>(base, x, z, out),
+            Some((cascade, heights)) => {
+                kernel.eval_block::<false>(base, x, z, out);
+                for (i, point) in out.iter_mut().enumerate() {
+                    cascade.add(heights, x[i], z[i], point);
+                }
+            }
+        }
+    }
+}
+
 impl WaveSet {
     pub fn new(settings: &OceanSettings) -> Result<WaveSet, WaterError> {
-        Ok(WaveSet::from_waves(
-            settings.waves()?,
-            settings.sea_level_m,
-            settings.depth_m,
-        ))
+        let (waves, cascade) = settings.compile()?;
+        let mut set = WaveSet::from_waves(waves, settings.sea_level_m, settings.depth_m);
+        if let Some(cascade) = &cascade {
+            set.max_amplitude_m += cascade.reach_m();
+        }
+        set.cascade = cascade;
+        set.wind_sea = settings.raised_by();
+        Ok(set)
     }
 
     /// From a checked list whose directions are unit ([`OceanSettings::waves`]).
@@ -438,14 +584,17 @@ impl WaveSet {
         }));
         WaveSet {
             waves,
+            wind_sea: None,
             terms,
             kernel,
+            cascade: None,
             sea_level_m,
             depth_m,
             max_amplitude_m,
         }
     }
 
+    #[inline(always)]
     pub fn phases(&self, t_s: f64) -> Phases {
         let mut base = [0.0; MAX_WAVES];
         for (b, term) in base.iter_mut().zip(&self.terms) {
@@ -455,12 +604,24 @@ impl WaveSet {
         Phases { base }
     }
 
-    /// The surface above world `(x, z)`.
+    /// The Gerstner waves' surface above world `(x, z)`.
+    #[cfg(test)]
     pub fn eval(&self, phases: &Phases, x: f64, z: f64) -> SurfacePoint {
-        self.kernel.eval(&phases.base, x, z)
+        self.kernel.eval::<true>(&phases.base, x, z)
+    }
+
+    /// The set at `tick`, which is at `t_s`: what every point of a call shares.
+    #[inline(always)]
+    pub fn at(&self, tick: u64, t_s: f64) -> SetAt<'_> {
+        SetAt {
+            set: self,
+            phases: self.phases(t_s),
+            table: self.cascade.as_ref().map(|c| (c, c.table(tick, t_s))),
+        }
     }
 
     /// [`WaveSet::eval`] at a block of points: the same bits, point for point.
+    #[cfg(test)]
     pub fn eval_block(
         &self,
         phases: &Phases,
@@ -468,7 +629,7 @@ impl WaveSet {
         z: &[f64; BLOCK],
         out: &mut [SurfacePoint; BLOCK],
     ) {
-        self.kernel.eval_block(&phases.base, x, z, out);
+        self.kernel.eval_block::<true>(&phases.base, x, z, out);
     }
 
     /// The surface above world `(x, z)` summed directly in `f64`, as ENV-02 built it: the

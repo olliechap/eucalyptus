@@ -8,8 +8,8 @@
 //! sample costs most. Each fixture is also checked in plain `cargo test`.
 
 use euc_env_water::{
-    OceanSettings, OceanWaves, OceanWind, RiverPoint, RiverRock, StillWater, WaterBody,
-    WaterBodyId, WaterQuery, WaterShape, WaterWorld, WaveSpectrum,
+    OceanCascade, OceanSettings, OceanWaves, OceanWind, RiverPoint, RiverRock, StillWater,
+    WaterBody, WaterBodyId, WaterQuery, WaterShape, WaterWorld, WaveSpectrum,
 };
 use euc_math::{DVec3, Rng, StreamId, Vec2, WorldPos};
 use euc_verify_harness::bench;
@@ -229,4 +229,54 @@ fn one_sample_costs_little() {
     let with = time(&world);
     println!("a sample in the river: {without:.0} ns, {with:.0} ns with eight rocks in reach");
     assert!(with < 2.0 * without);
+}
+
+/// Four swell waves and a cascade cost no more than twelve waves, for a sample and for a hull, in
+/// one run; and what making a tick's grid costs (ENV-33).
+#[test]
+#[ignore = "a benchmark: run it with --release -- --ignored"]
+fn a_cascade_costs_no_more_than_its_waves() {
+    let _alone = euc_verify_harness::bench::exclusive();
+    let twelve = world();
+    let mut four = world_of(4);
+    let mut sea = four.ocean().clone();
+    sea.cascade = Some(OceanCascade { res: 64 });
+    // A wind so strong that all four are longer than the grid carries.
+    if let OceanWaves::Spectrum { wind, .. } = &mut sea.waves {
+        wind.speed_mps = 30.0;
+    }
+    assert_eq!(sea.waves().unwrap().len(), 4);
+    four.set_ocean(sea, 0, 0).unwrap();
+    four.prepare(1);
+    let (points, hull) = (points(SAMPLES), hull());
+    let least = |runs: Vec<f64>| runs.into_iter().fold(f64::INFINITY, f64::min);
+    let time = |world: &WaterWorld| {
+        let one = bench::measure("euc_env_water::cascade_x10000", || {
+            let heights = points.iter().filter_map(|p| world.sample(*p, 1));
+            heights.map(|s| s.surface_height_m).sum::<f64>()
+        });
+        let mut out = vec![None; BATCH];
+        let batch = bench::measure("euc_env_water::cascade_batch_x1000", || {
+            for _ in 0..1_000 {
+                world.sample_batch(&hull, 1, &mut out);
+            }
+            out[0]
+        });
+        [
+            least(one) * 1.0e6 / SAMPLES as f64,
+            least(batch) * 1.0e3 / 1_000.0,
+        ]
+    };
+    let ([a, b], [c, d]) = (time(&twelve), time(&four));
+    println!("twelve waves: {a:.0} ns, {b:.2} us a hull; four and a grid: {c:.0} ns, {d:.2} us");
+    let mut tick = 1;
+    let table = bench::measure("euc_env_water::cascade_table_x100", || {
+        for _ in 0..100 {
+            tick += 1;
+            four.prepare(tick);
+        }
+        tick
+    });
+    println!("a tick's grid: {:.3} ms", least(table) / 100.0);
+    assert!(c <= a && d <= b);
 }

@@ -8,9 +8,10 @@ use euc_math::{DAabb, Vec3, WorldPos};
 use crate::body::{
     Compiled, Rise, RiseKey, RiverSection, WaterBody, WaterBodyId, WaterBodyKind, WaterShape,
 };
+use crate::cascade::CascadeTable;
 use crate::kernel::BLOCK;
 use crate::rocks::{PlacedRock, RiverRock};
-use crate::waves::{GerstnerWave, OceanSettings, Phases, SurfacePoint, WaveSet};
+use crate::waves::{GerstnerWave, OceanSettings, SetAt, SurfacePoint, WaveSet, WindSea};
 use crate::{WaterError, WaterQuery, WaterSample};
 
 /// Metres per cell of the index from the ground plane to the bodies over it.
@@ -56,9 +57,9 @@ struct Ocean {
 
 /// The ocean at one tick: which wave sets to evaluate and how to mix them.
 struct OceanAt<'a> {
-    current: (&'a WaveSet, Phases),
+    current: SetAt<'a>,
     /// The set being turned from and its share, while a change blends in.
-    previous: Option<(&'a WaveSet, Phases, f64)>,
+    previous: Option<(SetAt<'a>, f64)>,
 }
 
 /// The sea at one tick, for a renderer: what `sample` evaluates, before it is evaluated.
@@ -78,6 +79,10 @@ pub struct OceanWaveState {
     /// The list the set was built from, directions made unit.
     pub waves: Vec<GerstnerWave>,
     pub time_s: f64,
+    /// The heights laid over the waves, for a sea with a cascade.
+    pub cascade: Option<CascadeTable>,
+    /// The wind the waves were drawn from; `None` for a calm sea and for a game's own waves.
+    pub wind_sea: Option<WindSea>,
 }
 
 /// A lake or pool as a renderer draws it: flat water at `level_m` inside `outline`.
@@ -143,26 +148,25 @@ impl OceanAt<'_> {
         )
     }
 
+    #[inline(always)]
     fn sample(&self, x: f64, z: f64) -> OceanValue {
-        let (set, phases) = (self.current.0, &self.current.1);
-        let now = Self::value(set, set.eval(phases, x, z));
-        let Some((set, phases, share)) = &self.previous else {
+        let now = Self::value(self.current.set, self.current.eval(x, z));
+        let Some((then, share)) = &self.previous else {
             return now;
         };
-        Self::mix(now, Self::value(set, set.eval(phases, x, z)), *share)
+        Self::mix(now, Self::value(then.set, then.eval(x, z)), *share)
     }
 
     /// [`OceanAt::sample`] at a block of points: the same bits, point for point.
     fn sample_block(&self, x: &[f64; BLOCK], z: &[f64; BLOCK]) -> [OceanValue; BLOCK] {
         let mut points = [SurfacePoint::FLAT; BLOCK];
-        let (set, phases) = (self.current.0, &self.current.1);
-        set.eval_block(phases, x, z, &mut points);
-        let now = points.map(|p| Self::value(set, p));
-        let Some((set, phases, share)) = &self.previous else {
+        self.current.eval_block(x, z, &mut points);
+        let now = points.map(|p| Self::value(self.current.set, p));
+        let Some((then, share)) = &self.previous else {
             return now;
         };
-        set.eval_block(phases, x, z, &mut points);
-        std::array::from_fn(|i| Self::mix(now[i], Self::value(set, points[i]), *share))
+        then.eval_block(x, z, &mut points);
+        std::array::from_fn(|i| Self::mix(now[i], Self::value(then.set, points[i]), *share))
     }
 }
 
@@ -488,33 +492,60 @@ impl WaterWorld {
         self.cells = CellIndex::new(&cells);
     }
 
-    fn ocean_at(&self, tick: u64) -> OceanAt<'_> {
-        let t = self.time_s(tick);
+    /// Which of the two seas answer for `tick`: the one now, and of the one before its share.
+    #[inline(always)]
+    fn seas_at(&self, tick: u64) -> (bool, Option<f64>) {
         let ocean = &self.ocean;
-        let current = (&ocean.waves, ocean.waves.phases(t));
-        let Some(previous) = &ocean.previous else {
-            return OceanAt {
-                current,
-                previous: None,
-            };
-        };
+        if ocean.previous.is_none() {
+            return (true, None);
+        }
         if tick < ocean.from_tick {
-            return OceanAt {
-                current: (previous, previous.phases(t)),
-                previous: None,
-            };
+            return (false, Some(1.0));
         }
         let into = tick - ocean.from_tick;
         if into >= u64::from(ocean.blend_ticks) {
-            return OceanAt {
-                current,
-                previous: None,
-            };
+            return (true, None);
         }
-        let share = 1.0 - into as f64 / f64::from(ocean.blend_ticks);
-        OceanAt {
-            current,
-            previous: Some((previous, previous.phases(t), share)),
+        (true, Some(1.0 - into as f64 / f64::from(ocean.blend_ticks)))
+    }
+
+    #[inline(always)]
+    fn ocean_at(&self, tick: u64) -> OceanAt<'_> {
+        let t = self.time_s(tick);
+        let ocean = &self.ocean;
+        let (now, before) = self.seas_at(tick);
+        match (&ocean.previous, before) {
+            (Some(previous), Some(_)) if !now => OceanAt {
+                current: previous.at(tick, t),
+                previous: None,
+            },
+            (Some(previous), Some(share)) => OceanAt {
+                current: ocean.waves.at(tick, t),
+                previous: Some((previous.at(tick, t), share)),
+            },
+            _ => OceanAt {
+                current: ocean.waves.at(tick, t),
+                previous: None,
+            },
+        }
+    }
+
+    /// Makes the short waves of `tick` ahead, for a sea with a
+    /// [cascade](crate::OceanSettings::cascade): call it once a tick, before the jobs that sample.
+    /// The last 32 ticks prepared are kept. It changes no answer. A tick that was not prepared,
+    /// as in a long rollback, is made again in every call that asks for it, which for one sample
+    /// costs a thousand times the sample. Without a cascade it does nothing.
+    pub fn prepare(&mut self, tick: u64) {
+        let t = self.time_s(tick);
+        let (now, before) = self.seas_at(tick);
+        let ocean = &mut self.ocean;
+        if now && let Some(cascade) = &mut ocean.waves.cascade {
+            cascade.prepare(tick, t);
+        }
+        if before.is_some()
+            && let Some(cascade) = ocean.previous.as_mut().and_then(|p| p.cascade.as_mut())
+        {
+            cascade.prepare(tick, t);
         }
     }
 
@@ -567,6 +598,9 @@ impl WaterWorld {
             sea_level_m: set.sea_level_m,
             waves: set.waves.clone(),
             time_s,
+            cascade: (set.cascade.as_ref())
+                .map(|c| c.for_renderer((alpha == 0.0).then_some(tick), time_s)),
+            wind_sea: set.wind_sea,
         };
         let ocean = &self.ocean;
         let now = |set| OceanSurface {
@@ -648,8 +682,15 @@ impl WaterWorld {
         best.map(|(_, sample)| sample)
     }
 
-    /// Answers the pending points from one block evaluation of the ocean.
-    fn flush(&self, ocean: &OceanAt<'_>, pending: &mut Pending, out: &mut [Option<WaterSample>]) {
+    /// Answers the pending points from one block evaluation of the ocean at `tick`, which is found
+    /// the first time a point of the batch needs it.
+    fn flush<'a>(
+        &'a self,
+        ocean: &mut Option<OceanAt<'a>>,
+        tick: u64,
+        pending: &mut Pending,
+        out: &mut [Option<WaterSample>],
+    ) {
         if pending.len == 0 {
             return;
         }
@@ -658,6 +699,7 @@ impl WaterWorld {
             pending.x[i] = pending.x[0];
             pending.z[i] = pending.z[0];
         }
+        let ocean = ocean.get_or_insert_with(|| self.ocean_at(tick));
         let values = ocean.sample_block(&pending.x, &pending.z);
         for (i, value) in values.into_iter().enumerate().take(pending.len) {
             out[pending.slot[i]] = self.with_ocean(pending.best[i].take(), value);
@@ -743,7 +785,7 @@ impl WaterQuery for WaterWorld {
     }
 
     fn sample_batch(&self, positions: &[WorldPos], tick: u64, out: &mut [Option<WaterSample>]) {
-        let ocean = self.ocean_at(tick);
+        let mut ocean = None;
         let mut pending = Pending {
             slot: [0; BLOCK],
             best: [None; BLOCK],
@@ -766,10 +808,10 @@ impl WaterQuery for WaterWorld {
             pending.z[i] = z;
             pending.len += 1;
             if pending.len == BLOCK {
-                self.flush(&ocean, &mut pending, out);
+                self.flush(&mut ocean, tick, &mut pending, out);
             }
         }
-        self.flush(&ocean, &mut pending, out);
+        self.flush(&mut ocean, tick, &mut pending, out);
     }
 
     fn has_water(&self, bounds: &DAabb) -> bool {

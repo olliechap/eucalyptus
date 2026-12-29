@@ -1135,7 +1135,16 @@ fn falls_into(drop: f64, z: f64) -> WaterBody {
 
 #[test]
 fn the_foot_of_a_fall_is_white() {
-    let lake = || WaterBody::lake(square(20.0, 0.0, 40.0), 0.0, 5.0);
+    is_white_under_a_fall(|| WaterBody::lake(square(20.0, 0.0, 40.0), 0.0, 5.0));
+}
+
+/// The sea takes the falls that lakes do (ENV-32).
+#[test]
+fn the_sea_is_white_under_a_fall_too() {
+    is_white_under_a_fall(|| WaterBody::new(WaterShape::Ocean));
+}
+
+fn is_white_under_a_fall(lake: impl Fn() -> WaterBody) {
     let view = down_from(3.0, 12.0, 0.0);
     // A renderer each: lighting takes many frames to settle to the bit.
     let shoot = |water: &WaterWorld| {
@@ -1169,13 +1178,13 @@ fn the_foot_of_a_fall_is_white() {
                 assert_eq!(with.hdr[i] == none.hdr[i], drop < 0.1, "a drop of {drop} m");
             } else if x > 0.6 && x.hypot(z) > 1.1 * radius {
                 far += 1;
-                assert_eq!(with.hdr[i], none.hdr[i], "the lake {} m off", x.hypot(z));
+                assert_eq!(with.hdr[i], none.hdr[i], "the water {} m off", x.hypot(z));
             }
         }
         assert!(middle.len() > 3 && far > 500, "{} and {far}", middle.len());
         whites.push(mean(middle.into_iter()));
     }
-    println!("under drops of 0.05, 0.3 and 2 m: {whites:?} nits; the lake alone {calm}");
+    println!("under drops of 0.05, 0.3 and 2 m: {whites:?} nits; the water alone {calm}");
     assert!(whites[1] > 1.2 * calm && whites[2] > 2.0 * calm && whites[2] > whites[1]);
 }
 

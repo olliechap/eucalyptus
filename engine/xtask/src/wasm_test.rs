@@ -28,7 +28,8 @@ pub const CRATES: &[&str] = &[
 pub const LEAN_CRATES: &[(&str, &str)] = &[("euc_client", "net")];
 
 /// Tests that must run and pass on wasm32: KERN-32's, MEM-18's, MEM-07's, RHI-34's, AUD-20's (and
-/// AUD-22's), TRAN-34's, ONLN-26's, KERN-45's, PLAT-36's, PLAT-38's, PLAT-39's and ENV-41's. Others may
+/// AUD-22's), TRAN-34's, ONLN-26's, KERN-45's, PLAT-36's, PLAT-38's, PLAT-39's, ENV-33's and ENV-41's.
+/// Others may
 /// run beside them. Node has no WebCodecs, so AUD-20's checks the refusal there; its decode test
 /// runs here too and checks the decode only in a browser that has WebCodecs.
 pub const REQUIRED: &[&str] = &[
@@ -77,6 +78,7 @@ pub const REQUIRED: &[&str] = &[
     "vibrate::web_tests::the_page_is_asked_to_vibrate_with_the_pattern",
     "vibrate::web_tests::a_browser_without_vibration_is_skipped",
     "rocks::tests::the_same_bits_everywhere",
+    "cascade::tests::the_seas_bits_are_the_same_everywhere",
 ];
 
 /// What the step needs that this machine lacks, or `None`: node, the wasm32 target and the

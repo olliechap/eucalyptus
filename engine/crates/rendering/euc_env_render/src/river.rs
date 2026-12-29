@@ -776,7 +776,8 @@ impl Meetings {
     }
 
     /// Where river `r` of `about` falls into the lake, pool or river under its end: of those there,
-    /// the one a query would name. `None` where it runs in level, or into the sea. `about` is what
+    /// the one a query would name. Where there is none it is the sea,
+    /// if that is lower. `None` where it runs in level. `about` is what
     /// was settled.
     pub fn fall(&self, r: usize, about: &About<'_, '_>) -> Option<Foot> {
         let river = &about.rivers[r];
@@ -793,11 +794,16 @@ impl Meetings {
                     (other.priority, landing.y + other.rise_m, other.id)
                 }
             });
-        let (_, height_m, into) = under.max_by(|a, b| {
+        let under = under.max_by(|a, b| {
             (a.0.cmp(&b.0))
                 .then(a.1.total_cmp(&b.1))
                 .then(a.2.cmp(&b.2))
-        })?;
+        });
+        let (height_m, into) = match (under, &about.sea) {
+            (Some((_, height_m, into)), _) => (height_m, Some(into)),
+            (None, Some(sea)) => (sea.level_m, None),
+            (None, None) => return None,
+        };
         let drop_m = end_m - height_m;
         let strength = 1.0 - mouth_strength(drop_m);
         let end = &river.shape.end;
@@ -1452,11 +1458,39 @@ mod tests {
             let foot = foot(drop_m, 1).unwrap();
             assert!((foot.strength - strength).abs() <= 1e-3, "{foot:?}");
             assert!((foot.radius_m - radius_m).abs() <= 1e-6, "{foot:?}");
-            assert_eq!((foot.at, foot.into), ([50.0, 0.0], WaterBodyId(9)));
+            assert_eq!((foot.at, foot.into), ([50.0, 0.0], Some(WaterBodyId(9))));
         }
         // A query names the river over a pond of a lower priority, so the water falls to it.
         let low = foot(2.0, -1).unwrap();
-        assert_eq!((low.into, low.radius_m), (WaterBodyId(2), 12.0));
+        assert_eq!((low.into, low.radius_m), (Some(WaterBodyId(2)), 12.0));
+
+        // The sea, where nothing else is under the end.
+        let sea = Sea {
+            level_m: -2.0,
+            highest_m: -1.0,
+            look: WaterLook::river(),
+        };
+        let rivers = [Placed {
+            id: WaterBodyId(1),
+            priority: 0,
+            rise_m: 0.0,
+            look: WaterLook::river(),
+            shape: &shape,
+        }];
+        let about = About {
+            lakes: Lakes {
+                stood: &[],
+                levels: &[],
+                look: &|_| WaterLook::lake(),
+                shape: &|_| &pond,
+            },
+            rivers: &rivers,
+            sea: Some(sea),
+        };
+        let mut meetings = Meetings::default();
+        meetings.settle(&about, &mut Overlaps::new());
+        let foot = meetings.fall(0, &about).unwrap();
+        assert_eq!((foot.into, foot.radius_m, foot.strength), (None, 5.0, 1.0));
     }
 
     /// What the first of `rivers` runs into, with `lakes` that are as high as they are told to be.

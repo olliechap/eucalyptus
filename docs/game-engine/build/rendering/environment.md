@@ -72,7 +72,7 @@
   `env.water` draws them with the lakes (`river.rs`, `river_gpu.rs`).
 - **Missing:** fly-through (ENV-24),
   light pollution, the height fog and aerial perspective on
-  translucents, the ocean's cascades (ENV-32, ENV-33), the water query's hard limits on the
+  translucents, the water query's hard limits on the
   reference runner (ENV-20, a Person check), the water agent surface, `env_wind()` in shaders, the rest of the `r.env.*` surface.
   Settings: 22 keys, 15 live.
 
@@ -3980,7 +3980,7 @@ under load; the 12-wave batch 7.86 µs and the sample 200 ns in the same run).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | ENV-07, ENV-33, ENV-40 | todo |
+| P5 | L | ENV-07, ENV-33, ENV-40 | review |
 
 **Scope.** In-house Stockham compute FFT, 256², tiles of 250 m, 37 m and 5 m, for waves shorter than the
 Gerstner and ENV-33 sea carries, so none is drawn twice. Clamped to 0.15 m in total. Drawn only: a test
@@ -3990,12 +3990,23 @@ draws the `ocean_cascades` debug view. Gates: the GPU transform against a direct
 relative error at most 1e-5 RMS; Parseval; height never past the clamp. Re-blesses only ENV-07's
 three goldens, each a Person check. Timing: VER-20.
 **Spec.** What to build 6; Budgets "Ocean FFT". Decisions: `reviews/p5/env07-ruling.md` D9, D11. Binding additions: `reviews/p5/env35-42-ruling.md`, item 7.
+**Built (review).** Whole: it was not split, so no new id.
+- `ocean_detail.rs`: three layers of 256 by 256 from the wind the queried waves were drawn from (`OceanWaveState::wind_sea`, new; a game's own list of waves has none and gets no detail). Each wave's turns are a whole number in 1,024 s, so phases are exact in 32-bit arithmetic however long a world has run. `env.ocean_detail` runs once a frame whatever the views: a dispatch of rows and one of columns, each a radix-4 transform of 4 steps in workgroup memory in place of the ruling's eight passes over a storage buffer (one storage buffer, half of it unused rows left out), then 7 mips. It does not run while the time stands still.
+- What a pixel cannot show of the slope goes to its roughness from a table by mip that the spectrum gives. The sampler takes 8 samples along a stretched pixel. Where a sea turns into another, amplitudes are mixed wave by wave.
+- `ocean_foam.rs`: foam where the layers fold, white by the Jacobian from 0.6 to 0.2 as ruled. **The folds are scaled first.** Measured, the layers alone whiten 0.0015%, 0.016% and 0.06% of a sea in 5, 10 and 20 m/s of wind; ships see 0.09%, 1% and 10% (Monahan and O'Muircheartaigh 1980). So the gain is set, a sea at a time, for that share, up to 25%. What of the folds is finer than a texel or pixel adds its expected share, so a far sea is as white as a near one. A map of 512 squared, 0.4 m a texel, about each view's eye keeps the foam while it dries (4 s); past it foam is only where the folds are now.
+- Rivers that fall into the sea whiten it as they do a lake.
+- An eye over the sea never sees the water's underside at a crest's edge, which was a dark pixel here and there.
+- `r.env.ocean_cascades` takes 0 too, which draws ENV-33's and ENV-07's sea; the `ocean_cascades` debug view shows each layer's slope in a colour.
+
+**Tests as built.** `no_wave_is_drawn_twice`; `the_transform_is_the_sum_of_its_waves` (against a direct sum in `f64`, relative rms at most 9.1e-7 for height, 2.9e-7 for the rest; energy within 1.1e-6; the mips against the table); `white_is_the_mean_of_the_ramp`, `a_stronger_wind_is_whiter` (0.084%, 1.0% and 16% in 5, 10 and 20 m/s, the last with foam that is still drying; the same within 10% with ENV-33's grid), `foam_stays_and_dries`; drawn, `the_finest_waves_are_drawn_only` (0.042 m rms, 0.103 m at most; no query changes a bit; 0 layers draws the bits of a sea without any), `a_gale_whitens_the_sea_and_its_layers_can_be_seen` and `the_sea_is_white_under_a_fall_too`. ENV-07's and ENV-33's tests of the drawn height that bound it to millimetres, and the one 90 km out, draw no layers, as ruled.
+**Goldens.** `ocean_noon.png`, `ocean_sunset.png` and `ocean_shore.png`, re-blessed.
+**Person checks.** The look in motion goes to VER-23, the timings to VER-20.
 
 ### ENV-33 The wind sea's CPU cascade
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | ENV-07 | todo |
+| P5 | M | ENV-07 | review |
 
 **Scope.** `reviews/p5/env07-ruling.md` D10 in full: the opt-in 64² cascade on the queried surface,
 identical bits on every target, the per-tick ring, and the renderer reading the same table. Makes
@@ -4005,6 +4016,16 @@ wasm32; a cold tick equals a prepared one bit for bit; the drawn-sea test of ENV
 on; D10's cost rule. Person check: the change to what `WaterQuery` answers when it is on, and
 ocean determinism (module "Human review required"), before a game turns it on.
 **Spec.** "Water"; Budgets "Server water update"; Evolution path v2. Binding additions: `reviews/p5/env35-42-ruling.md`, item 7; 16 is refused too.
+**Built (review).**
+- `euc_env_water/src/cascade.rs`: `OceanSettings::cascade: Option<OceanCascade { res }>`, `None` by default and then the bits are the old ones. 32, 64, 128 or 256 cells over a 250 m tile carry the waves from 4 cells to 62.5 m; the Gerstner waves in that band are left out and the grid has exactly their energy. `WaterWorld::prepare(tick)` fills a ring of 32 ticks; a sample at a tick it does not hold makes the table for that call.
+- `OceanWaveState::cascade` is an `Option<CascadeTable { heights, res, reach_m, slope_sq }>`, not the ruling's bare `Option<Arc<[f32]>>`: the renderer needs the size, how high it may go for the drawn extent, and its slope for the far sea's roughness.
+- The flow a query gives is the Gerstner waves' alone: the grid is heights, and nothing moves sideways.
+- The renderer uploads the table as an `R32Float` texture (one a sea, two while a sea changes) and reads it with the query's 16 weights. Its waves fade together, as the shortest of them would, where the drawn grid is too coarse for them; from there on, about 200 m from an eye at a boat's height, they are roughness.
+- `r.env.water.cpu_fft_res` is live: the game reads it once and passes it (`settings::water_fft_res`). 16 is refused.
+
+**Tests as built.** Library: `the_seas_bits_are_the_same_everywhere` (a pinned hash of tables and samples, on the host and in `xtask wasm-test`'s required list) and the transform's own. `tests/water.rs`: none gives the old bits, a cold tick equals a prepared one, the energy (0.997 to 1.002 of what it replaces; the hold takes at most 0.17%), what is refused, blends and batches. Renderer: `the_shader_reads_the_queried_grid` (height within 1.7e-5 m, normal within 9.4e-6, also from a grid of 64 to one of 256) and `the_drawn_grid_is_the_queried_grid` (drawn depth against the query: 99% within 1.5 mm, 5.1 mm at most). The sea's goldens did not move.
+**Measured** (shared container, `a_cascade_costs_no_more_than_its_waves`): twelve waves 200 ns a sample and 7.6 µs a hull of 64 points; four waves and the grid 188 ns and 5.9 µs; a tick's table 0.031 ms.
+**Person checks.** As in the scope: what a query answers with it on, and its determinism, before a game turns it on; the look goes to VER-23.
 
 ### ENV-34 Rain occlusion map
 

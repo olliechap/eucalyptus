@@ -11,9 +11,15 @@
 //! vertex only ever moves up and down, so the grid has to cover the ground under every part of
 //! the view between the lowest trough and the highest crest, and [`grid`] finds exactly that.
 
-use euc_env_water::{OceanSurface, OceanWaveState, GRAVITY, MAX_WAVES};
+use euc_env_water::{
+    CascadeTable, OceanSurface, OceanWaveState, CASCADE_TILE_M, GRAVITY, MAX_WAVES,
+};
 use euc_math::{DVec3, Vec3, WorldPos};
 use euc_renderer::{Projection, View};
+
+use crate::ocean_detail::{DetailDraw, LAYERS, RES};
+use crate::ocean_foam::FoamAt;
+use crate::water::{Foot, FOAM_CYCLE, MAX_FALLS};
 
 /// Grid cells away from the eye and across the view.
 pub(crate) const GRID_ROWS: u32 = 192;
@@ -26,7 +32,7 @@ const PROJECTOR_LIFT_M: f64 = 10.0;
 /// Sets of waves the shader holds: the sea now and the one it is turning from.
 const SETS: usize = 2;
 /// `vec4`s of the `OceanView` uniform before its waves.
-const HEAD_VECS: usize = 9;
+const HEAD_VECS: usize = 22 + 2 * MAX_FALLS;
 pub(crate) const OCEAN_UNIFORM_BYTES: u64 = (HEAD_VECS + 2 * SETS * MAX_WAVES) as u64 * 16;
 
 const TAU: f64 = std::f64::consts::TAU;
@@ -88,6 +94,14 @@ pub(crate) fn drawable(surface: &OceanSurface) -> bool {
                     && w.chop_m >= 0.0
                     && w.phase_rad.is_finite()
             })
+            && s.cascade.as_ref().is_none_or(|c| {
+                matches!(c.res, 32 | 64 | 128 | 256)
+                    && c.heights.len() == (c.res * c.res) as usize
+                    && c.heights.iter().all(|h| h.is_finite())
+                    && c.reach_m.is_finite()
+                    && c.reach_m >= 0.0
+                    && c.slope_sq.is_finite()
+            })
     };
     state(&surface.now)
         && surface
@@ -105,6 +119,7 @@ pub(crate) fn extent(surface: &OceanSurface) -> [f64; 2] {
             .take(MAX_WAVES)
             .map(|w| f64::from(w.amplitude_m))
             .sum();
+        let reach = reach + s.cascade.as_ref().map_or(0.0, |c| c.reach_m);
         [s.sea_level_m - reach, s.sea_level_m + reach]
     };
     let now = of(&surface.now);
@@ -152,6 +167,26 @@ pub(crate) fn waves_at(state: &OceanWaveState, anchor: [f64; 2]) -> Vec<ShaderWa
             }
         })
         .collect()
+}
+
+/// The grids of short waves `surface` has (ENV-33), the sea's now first, as one texture has them:
+/// one under the other from its first row.
+pub(crate) fn tables(surface: &OceanSurface) -> impl Iterator<Item = &CascadeTable> {
+    let from = surface
+        .from
+        .as_ref()
+        .and_then(|(from, _)| from.cascade.as_ref());
+    surface.now.cascade.iter().chain(from)
+}
+
+/// A grid as the shader takes it: cells a side or 0 without one, its first row in the texture, and
+/// where in it the anchor is.
+fn table_at(table: Option<&CascadeTable>, row: u32, anchor: [f64; 2]) -> [f32; 4] {
+    table.map_or([0.0; 4], |table| {
+        let res = f64::from(table.res);
+        let at = anchor.map(|v| (v * (res / CASCADE_TILE_M)).rem_euclid(res) as f32);
+        [res as f32, row as f32, at[0], at[1]]
+    })
 }
 
 /// The grid's four corners on the sea's plane as homogeneous `(x, z, w)`, from the anchor: near
@@ -288,8 +323,32 @@ pub(crate) fn grid(view: &View, low: f64, high: f64, anchor: [f64; 2]) -> Option
     ])
 }
 
+/// The layers of the finest waves as the shaders take them.
+pub(crate) fn detail_lanes(detail: &DetailDraw, anchor: [f64; 2]) -> Vec<[f32; 4]> {
+    let mut lanes = Vec::with_capacity(9);
+    for (layer, on) in LAYERS.iter().zip(detail.on) {
+        // Texel `n` is the sea at `n` texels from the tile's corner.
+        let at = anchor.map(|v| (v / layer.tile_m + 0.5 / RES as f64).rem_euclid(1.0) as f32);
+        let per_m = if on { 1.0 / layer.tile_m as f32 } else { 0.0 };
+        lanes.push([at[0], at[1], per_m, if detail.show { 1.0 } else { 0.0 }]);
+    }
+    for lost in &detail.lost {
+        let (first, last) = lost.split_at(4);
+        lanes.extend([first, last].map(|l| std::array::from_fn(|i| l[i])));
+    }
+    lanes
+}
+
+/// A view's foam on the sea: where its map is, unless nothing folds, and the falls into it.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct SeaFoam<'a> {
+    pub map: Option<FoamAt>,
+    pub feet: &'a [Foot],
+}
+
 /// The `OceanView` uniform of `surface` for a view: `origin` is the scene's, and `sky` which sky
-/// it mirrors (`MirroredSky::code`).
+/// it mirrors (`MirroredSky::code`). `detail` is the finest waves' layers, drawn only, and `foam` the
+/// view's.
 pub(crate) fn ocean_uniform(
     surface: &OceanSurface,
     look: &OceanLook,
@@ -297,6 +356,8 @@ pub(crate) fn ocean_uniform(
     anchor: [f64; 2],
     origin: WorldPos,
     sky: u32,
+    detail: &DetailDraw,
+    foam: SeaFoam<'_>,
 ) -> Vec<u8> {
     let [low, high] = extent(surface);
     let plane = 0.5 * (low + high);
@@ -305,6 +366,7 @@ pub(crate) fn ocean_uniform(
         Some((from, share)) => (waves_at(from, anchor), from.sea_level_m, *share as f32),
         None => (Vec::new(), surface.now.sea_level_m, 0.0),
     };
+    let slope_sq = |s: &OceanWaveState| s.cascade.as_ref().map_or(0.0, |c| c.slope_sq);
     let look = look.cleaned();
     let [ar, ag, ab] = look.absorption_per_m;
     let [sr, sg, sb] = look.scattering_per_m;
@@ -313,19 +375,43 @@ pub(crate) fn ocean_uniform(
             (anchor[0] - origin.0.x) as f32,
             (plane - origin.0.y) as f32,
             (anchor[1] - origin.0.z) as f32,
-            0.0,
+            slope_sq(&surface.now),
         ],
         [
             (surface.now.sea_level_m - plane) as f32,
             (from_level - plane) as f32,
             share,
-            0.0,
+            (surface.from.as_ref()).map_or(0.0, |(from, _)| slope_sq(from)),
         ],
-        [now.len() as u32, from.len() as u32, sky, 0].map(f32::from_bits),
+        [
+            now.len() as u32,
+            from.len() as u32,
+            sky,
+            foam.feet.len() as u32,
+        ]
+        .map(f32::from_bits),
         [ar, ag, ab, look.roughness],
         [sr, sg, sb, look.underside],
     ];
     lanes.extend(corners.map(|[x, z, w]| [x as f32, z as f32, w as f32, 0.0]));
+    let now_table = surface.now.cascade.as_ref();
+    let from_table = (surface.from.as_ref()).and_then(|(from, _)| from.cascade.as_ref());
+    lanes.push(table_at(now_table, 0, anchor));
+    let row = now_table.map_or(0, |t| t.res);
+    lanes.push(table_at(from_table, row, anchor));
+    lanes.extend(detail_lanes(detail, anchor));
+    let cycle = |v: f64| v.rem_euclid(FOAM_CYCLE) as f32;
+    let gain = foam.map.map_or(0.0, |_| detail.fold_gain);
+    lanes.push([
+        cycle(anchor[0]),
+        cycle(anchor[1]),
+        cycle(surface.now.time_s),
+        gain,
+    ]);
+    lanes.push(foam.map.unwrap_or_default());
+    let feet = lanes.len();
+    lanes.extend(foam.feet.iter().flat_map(|foot| foot.lanes(anchor, 0)));
+    lanes.resize(feet + 2 * MAX_FALLS, [0.0; 4]);
     debug_assert_eq!(lanes.len(), HEAD_VECS);
     for set in [now, from] {
         let padded = set
@@ -511,6 +597,8 @@ mod tests {
             sea_level_m: 0.0,
             waves: vec![wave],
             time_s: 0.0,
+            cascade: None,
+            wind_sea: None,
         };
         let waves = waves_at(&state, [0.0; 2]);
         let slope = 0.5 * (0.2 * std::f32::consts::TAU / 8.0f32).powi(2);

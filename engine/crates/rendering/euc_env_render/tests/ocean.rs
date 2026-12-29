@@ -15,13 +15,14 @@ use euc_env_render::{
     composite, AnalyticSky, FogSettings, HeightFog, OceanLook, SkyBrightness, Sun,
 };
 use euc_env_water::{
-    GerstnerWave, OceanSettings, OceanSurface, OceanWaves, OceanWind, WaterBody, WaterBodyId,
-    WaterQuery, WaterShape, WaterWorld, MAX_WAVES,
+    GerstnerWave, OceanCascade, OceanSettings, OceanSurface, OceanWaves, OceanWind, WaterBody,
+    WaterBodyId, WaterQuery, WaterShape, WaterWorld, MAX_WAVES,
 };
 use euc_geometry::CullingFeature;
 use euc_lighting::LightDesc;
 use euc_materials::{MaterialFeature, MaterialRuntime, MaterialSettings};
 use euc_math::{Quat, Vec2, Vec3, Vec4, WorldPos};
+use euc_reflect::settings::SettingValue;
 use euc_renderer::forward_light::twin::env_brdf;
 use euc_renderer::{
     FrameInput, MaterialParams, Projection, RenderFeature, View, ViewId, VIEW_KEEP_FRAMES,
@@ -63,6 +64,16 @@ fn calm(level_m: f64) -> Option<OceanSurface> {
 }
 
 const TICK: u64 = 4_321;
+
+fn set(rig: &mut Rig, key: &str, value: SettingValue) {
+    let used = rig.r.apply_settings(&|k| (k == key).then(|| value.clone()));
+    assert_eq!(used, [key.to_string()]);
+}
+
+/// Draws the sea with this many layers of its finest waves (ENV-32).
+fn layers(rig: &mut Rig, count: i64) {
+    set(rig, "r.env.ocean_cascades", SettingValue::Int(count));
+}
 
 /// How far the drawn heights are from `world`'s, ascending, over the pixels within 60 m.
 fn height_errors(view: &View, frame: &Frame, world: &WaterWorld) -> Vec<f64> {
@@ -106,6 +117,50 @@ fn the_drawn_sea_is_the_queried_sea() {
     }
 }
 
+/// The same with the short waves in a grid (ENV-33) and nothing finer on them, by the same bounds, and on the way to the next
+/// tick, where the grid is made at that very time.
+#[test]
+fn the_drawn_grid_is_the_queried_grid() {
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let settings = OceanSettings {
+        cascade: Some(OceanCascade { res: 64 }),
+        ..wind_sea(2.0, 10.0)
+    };
+    layers(&mut rig, 0);
+    // Ten times the ticks, to ask between the slower ones.
+    let world = water(settings.clone());
+    let mut fine = WaterWorld::new(600).unwrap();
+    fine.set_ocean(settings, 0, 0).unwrap();
+    fine.insert(WaterBodyId(1), WaterBody::new(WaterShape::Ocean))
+        .unwrap();
+    let view = camera(at(31.7, 22.0, -12.2), at(61.7, 2.0, -42.2));
+    for (alpha, tick) in [(0.0, 10 * TICK), (0.5, 10 * TICK + 5)] {
+        let surface = world.ocean_surface(TICK, alpha).unwrap();
+        assert!(surface.now.cascade.is_some());
+        rig.env.set_ocean(Some(surface));
+        let frame = rig.settle(&view);
+        let eye = view.position.0;
+        let mut errors: Vec<f64> = (0..frame.depth.len())
+            .filter_map(|i| seen_at(&view, &frame, i))
+            .filter(|p| length(*p) <= 60.0)
+            .map(|p| {
+                let place = at(eye.x + p[0], eye.y + p[1], eye.z + p[2]);
+                let want = fine.sample(place, tick).unwrap().surface_height_m;
+                (place.0.y - want).abs()
+            })
+            .collect();
+        errors.sort_by(f64::total_cmp);
+        let (p99, max) = (errors[errors.len() * 99 / 100], errors[errors.len() - 1]);
+        println!(
+            "alpha {alpha}: {} pixels, p99 {p99:.4}, at most {max:.4} m",
+            errors.len()
+        );
+        assert!(errors.len() > 1_000 && p99 <= 0.15 && max <= 0.25);
+    }
+}
+
 #[test]
 fn the_sea_at_90_km_is_the_sea_at_the_origin() {
     let Some(mut rig) = Rig::new() else {
@@ -116,6 +171,8 @@ fn the_sea_at_90_km_is_the_sea_at_the_origin() {
         LightDesc::directional(Vec3::new(-0.3, -0.6, 0.7).normalize_or_zero(), 80_000.0),
     );
     rig.even_sky([3_000.0, 4_000.0, 6_000.0]);
+    // The finest waves are not in the list that is moved below.
+    layers(&mut rig, 0);
     let near = surface(wind_sea(2.0, 10.0), TICK);
     let offset = [90_000.0, -64_000.0];
     // The same water there: each phase less what the way out adds.
@@ -942,4 +999,78 @@ fn ocean_shore_golden() {
     println!("shore: blue over red by depth, from half a metre and doubling: {blues:?}");
     assert!(blues.windows(2).all(|w| w[1] > w[0]), "{blues:?}");
     against_golden(rig.r.device(), "ocean_shore", &image);
+}
+
+/// The finest waves (ENV-32) move the drawn sea by at most 15 cm and no query by a bit. Without them
+/// it is drawn as a sea that never had any.
+#[test]
+fn the_finest_waves_are_drawn_only() {
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let world = water(wind_sea(2.0, 10.0));
+    let ask = || -> Vec<_> {
+        (0..200)
+            .map(|i| at(f64::from(i) * 0.7 - 60.0, 2.0, f64::from(i * i % 97)))
+            .map(|p| world.sample(p, TICK).unwrap())
+            .map(|s| (s.surface_height_m.to_bits(), s.normal.y.to_bits()))
+            .collect()
+    };
+    let before = ask();
+    let surface = world.ocean_surface(TICK, 0.0).unwrap();
+    // Straight down, where the drawn grid is finest.
+    let view = camera(at(31.7, 12.0, -12.2), at(31.8, 0.0, -12.2));
+    let mut shot = |count: i64, surface: &OceanSurface| {
+        layers(&mut rig, count);
+        rig.env.set_ocean(Some(surface.clone()));
+        rig.settle(&view)
+    };
+    let [none, all] = [0, 3].map(|n| shot(n, &surface));
+    let mut plain = surface.clone();
+    plain.now.wind_sea = None;
+    assert!(shot(3, &plain).hdr == none.hdr);
+    assert_eq!(ask(), before);
+    let moved: Vec<f64> = (0..all.depth.len())
+        .filter_map(|i| Some((seen_at(&view, &all, i)?, seen_at(&view, &none, i)?)))
+        .map(|(a, b)| (a[1] - b[1]).abs())
+        .collect();
+    let most = moved.iter().copied().fold(0.0, f64::max);
+    let rms = (moved.iter().map(|m| m * m).sum::<f64>() / moved.len() as f64).sqrt();
+    println!("the finest waves move the sea by {rms:.4} m rms, at most {most:.4}");
+    assert!(moved.len() == all.depth.len() && rms > 0.01 && most <= 0.15);
+}
+
+/// A gale whitens the sea, and the `ocean_cascades` view shows each of the layers.
+#[test]
+fn a_gale_whitens_the_sea_and_its_layers_can_be_seen() {
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    rig.even_sky([1_000.0; 3]);
+    let view = camera(at(0.0, 30.0, 0.0), at(0.1, 0.0, 0.0));
+    let mut whites = Vec::new();
+    for speed in [5.0, 20.0] {
+        let surface = surface(wind_sea(0.0, speed), TICK);
+        let lumas = [0, 3].map(|count| {
+            layers(&mut rig, count);
+            rig.env.set_ocean(Some(surface.clone()));
+            let frame = rig.settle(&view);
+            mean(frame.hdr.iter().map(|c| luma(*c)))
+        });
+        whites.push(lumas[1] / lumas[0]);
+    }
+    println!("a sea is {whites:?} times as bright with its foam in 5 and 20 m/s");
+    assert!(whites[0] < 1.5 && whites[1] > 1.5 * whites[0], "{whites:?}");
+    set(
+        &mut rig,
+        "r.env.debug_view",
+        SettingValue::Text("ocean_cascades".into()),
+    );
+    let frame = rig.settle(&view);
+    for channel in 0..3 {
+        let of = || frame.hdr.iter().map(|c| c[channel]);
+        let [low, high] = [of().fold(1.0, f32::min), of().fold(0.0, f32::max)];
+        println!("layer {channel}: {low} to {high}");
+        assert!((0.0..0.45).contains(&low) && high > 0.55 && high <= 1.0);
+    }
 }

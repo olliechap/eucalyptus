@@ -432,7 +432,7 @@ impl Rivers {
 
     /// Where the frame's rivers fall into other water: the nearest the eye first, and no more than a
     /// view draws. `drawn` says whether a view shows the water a fall is in.
-    pub fn feet(&self, eye: WorldPos, drawn: impl Fn(WaterBodyId) -> bool) -> Vec<Foot> {
+    pub fn feet(&self, eye: WorldPos, drawn: impl Fn(Option<WaterBodyId>) -> bool) -> Vec<Foot> {
         let feet = self.frame.iter().filter_map(|d| d.foot);
         let mut feet: Vec<Foot> = feet.filter(|foot| drawn(foot.into)).collect();
         let far = |foot: &Foot| (foot.at[0] - eye.0.x).hypot(foot.at[1] - eye.0.z);
@@ -600,7 +600,13 @@ mod tests {
         let uniform = vec![0u8; RIVER_UNIFORM_BYTES as usize];
         let ask = |points: &[[f32; 4]]| {
             let bytes = points.iter().flatten().flat_map(|v| v.to_le_bytes());
-            probe(&device, &source, &uniform, &bytes.collect::<Vec<u8>>())
+            probe(
+                &device,
+                &source,
+                &uniform,
+                None,
+                &bytes.collect::<Vec<u8>>(),
+            )
         };
         let mut rng = Rng::stream(40, StreamId::from_name("env40.foam"));
         let water: Vec<[f32; 4]> = (0..4_096)
@@ -670,7 +676,10 @@ mod tests {
             .flat_map(|v| v.to_le_bytes())
             .collect();
         let mut white = 0;
-        for (p, got) in points.iter().zip(probe(&device, &source, &uniform, &bytes)) {
+        for (p, got) in points
+            .iter()
+            .zip(probe(&device, &source, &uniform, None, &bytes))
+        {
             let off = [p[0] - rock[0], p[1] - rock[1]];
             let want = twin::rock_foam(rock, off, p[2]);
             assert!((got[0] - want).abs() <= 1e-3, "{p:?}: {got:?} for {want}");
@@ -807,6 +816,7 @@ mod tests {
                 &device,
                 &source,
                 &uniform,
+                None,
                 &bytes(&mut points.iter().flatten()),
             );
             let mut worst = [0.0f32; 2];

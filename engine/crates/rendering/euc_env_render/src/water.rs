@@ -228,6 +228,8 @@ pub(crate) fn ripple_waves(
         sea_level_m: 0.0,
         waves,
         time_s,
+        cascade: None,
+        wind_sea: None,
     }
 }
 
@@ -891,8 +893,19 @@ pub(crate) struct Foot {
     pub radius_m: f64,
     /// 0 for a river that runs in level, to 1 for a full fall.
     pub strength: f64,
-    /// What it falls into.
-    pub into: WaterBodyId,
+    /// What it falls into; `None` for the sea.
+    pub into: Option<WaterBodyId>,
+}
+
+impl Foot {
+    /// As the shaders take it, for a fall into the uniform's body `body`.
+    pub fn lanes(&self, anchor: [f64; 2], body: usize) -> [[f32; 4]; 2] {
+        let at = [0, 1].map(|a| (self.at[a] - anchor[a]) as f32);
+        [
+            [at[0], at[1], self.radius_m as f32, self.strength as f32],
+            [body as f32, 0.0, 0.0, 0.0],
+        ]
+    }
 }
 
 /// What a uniform has before its bodies: the sky's code and the scene origin's height, the foam's
@@ -908,7 +921,7 @@ pub(crate) fn view_head(
 ) -> Vec<[f32; 4]> {
     let falls: Vec<_> = feet
         .iter()
-        .filter_map(|foot| Some((foot, place(foot.into)?)))
+        .filter_map(|foot| Some((foot, place(foot.into?)?)))
         .take(MAX_FALLS)
         .collect();
     let cycle = |v: f64| v.rem_euclid(FOAM_CYCLE) as f32;
@@ -922,13 +935,7 @@ pub(crate) fn view_head(
         [cycle(anchor[0]), cycle(anchor[1]), cycle(time_s), 0.0],
     ];
     for (foot, body) in falls {
-        lanes.push([
-            (foot.at[0] - anchor[0]) as f32,
-            (foot.at[1] - anchor[1]) as f32,
-            foot.radius_m as f32,
-            foot.strength as f32,
-        ]);
-        lanes.push([body as f32, 0.0, 0.0, 0.0]);
+        lanes.extend(foot.lanes(anchor, body));
     }
     lanes.resize(VIEW_HEAD_VECS, [0.0; 4]);
     lanes

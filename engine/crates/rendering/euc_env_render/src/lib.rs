@@ -20,6 +20,8 @@ mod fog_gpu;
 mod fog_share;
 pub mod noise_set;
 mod ocean;
+mod ocean_detail;
+mod ocean_foam;
 mod ocean_gpu;
 mod rain_map;
 mod river;
