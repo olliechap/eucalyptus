@@ -82,4 +82,6 @@ through itself. Stop the lift when it is blocked, or take the crate away.
 - On `engine`, a deck of planks pulled quite straight between two banks may tremble by one to three centimetres under a
   heavy stiff box. Give it a centimetre of slack in 12 m. A car on it lies still either way. On `rapier` the same deck
   sinks by a metre.
+- On `rapier`, a loose thing that sleeps is pushed a tick late by a fast kinematic body: a car on its path at 14 m/s
+  goes over a crate that it would throw on `engine` (PHYS-87).
 - Refusing a client whose step differs from the server's.
