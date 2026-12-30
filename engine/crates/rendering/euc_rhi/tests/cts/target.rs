@@ -9,8 +9,10 @@
 //! - `needs!(areas; ...)` holds tests that need an area a native backend may not have built yet:
 //!   `memory` (buffers and textures), `staging` (uploads), `readback`, `pipelines` (pipelines,
 //!   bind groups, views and samplers), `compute` (compute passes and dispatches), `commands` (the
-//!   rest of recording: render passes and their pipelines, markers and timestamps); and `copies`, the commands that only move bytes (buffer and texture copies,
-//!   clears, updates and in-stream reads), which a backend has before it has passes. A backend's
+//!   rest of recording: render passes and their pipelines, and markers), `timestamps` (timestamp
+//!   pools, breadcrumbs and device-lost reports), and `copies`, the commands that only move bytes
+//!   (buffer and texture copies, clears, updates and in-stream reads), which a backend has before
+//!   it has passes. A backend's
 //!   target drops the items of areas it lacks.
 
 pub use euc_rhi::*;

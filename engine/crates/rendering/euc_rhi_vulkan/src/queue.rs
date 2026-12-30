@@ -797,8 +797,9 @@ impl Queue {
     /// Submits command lists in order. Each wait must be on a value an earlier submit signals.
     /// Each signal must raise its fence, a fence may be signalled once in a submit, and a fence
     /// another queue is still to signal needs a wait on that value in this submit, so the
-    /// signals land in value order. A list that uses a buffer or texture destroyed since it was
-    /// recorded refuses the whole submit (`InvalidHandle`). A value may be at most the driver's
+    /// signals land in value order. A buffer or texture destroyed since a list recorded it is
+    /// freed after this submit, as on `wgpu`; a placed one, whose memory may be another's by now,
+    /// refuses the whole submit (`InvalidHandle`). A value may be at most the driver's
     /// `maxTimelineSemaphoreValueDifference` (at least 2^31 - 1) from its fence's current value
     /// and from the waits and signals still outstanding on it. Returns the timeline serial of
     /// this submit. A refused submit changes no fence and takes no serial.
@@ -907,16 +908,19 @@ impl Queue {
         }
         // Under the submit lock: a destroy tags its resource with a serial read through this lock,
         // so one that comes after this check waits for this submit.
-        if let Some(gone) = lists
-            .iter()
-            .find_map(|list| self.device.destroyed_use(list))
-        {
-            return refuse(
-                ValidationKind::InvalidHandle,
-                format!(
-                    "submit of a command list that uses {gone}, destroyed since it was recorded"
-                ),
-            );
+        let mut destroyed = false;
+        for list in &lists {
+            let uses = self.device.destroyed_uses(list);
+            if let Some(gone) = uses.placed {
+                return refuse(
+                    ValidationKind::InvalidHandle,
+                    format!(
+                        "submit of a command list that uses {gone:?}, a placed resource destroyed \
+                         since it was recorded"
+                    ),
+                );
+            }
+            destroyed |= uses.any;
         }
         // A list recorded before an in-place read of a buffer it writes is refused, alone: the read
         // relies on every submit after its claim leaving the buffer be. Kept until the submit lock
@@ -1089,10 +1093,11 @@ impl Queue {
             // SAFETY: the queue is externally synchronised by its lock
             // (VUID-vkQueueSubmit2-queue-parameter's host sync rule). Every command buffer is in
             // the executable state (ended by `finish`), was allocated from a pool of this queue's
-            // family (checked above), is submitted once (the list gives it up below) and uses no
-            // buffer or texture destroyed before this submit (checked above; one destroyed later
-            // waits for its serial). The staging ring's pending list, then the readback ring's,
-            // come first in the batch: both were just recorded from pools of this queue's family,
+            // family (checked above) and is submitted once (the list gives it up below). A buffer
+            // or texture it uses that was destroyed before this submit is still there, as the list
+            // pins it, and then waits for this submit's serial (`used_after_destroy`), as one
+            // destroyed later does; no placed one was destroyed before it (checked above). The
+            // staging ring's pending list, then the readback ring's, come first in the batch: both were just recorded from pools of this queue's family,
             // and every chunk the uploads read was closed with no fill still writing it. A list of
             // layout moves, recorded just now likewise, runs before each list that needs its
             // images in other states, so each image is in the layout every barrier and copy names
@@ -1167,6 +1172,9 @@ impl Queue {
                 // would have taken, which a lost device never completes, and go with the device.
                 // Lost before the submit lock is let go, so no other submit takes that serial.
                 let lost = shared.lose("vkQueueSubmit2");
+                if destroyed {
+                    shared.resources.used_after_destroy(serial);
+                }
                 for list in lists
                     .iter_mut()
                     .chain(uploads.as_mut())
@@ -1209,6 +1217,9 @@ impl Queue {
             return refuse(ValidationKind::Backend, format!("{what}: {err}"));
         }
         *submitted = serial;
+        if destroyed {
+            shared.resources.used_after_destroy(serial);
+        }
         moves.commit();
         moves.retire(serial);
         if closing.is_some() || reads.is_some() {
@@ -1667,15 +1678,18 @@ mod tests {
         assert_eq!(device.take_validation_errors().len(), 2, "the two refusals");
     }
 
+    /// A list still runs when what it uses was destroyed after it was recorded, as on `wgpu`:
+    /// `euc_rhi`'s sprites destroy a frame's atlas and vertices before the frame is submitted.
+    /// The resources wait for that submit, not only for the work before the destroy.
     #[test]
-    fn a_list_whose_resource_was_destroyed_is_refused() {
+    fn a_list_runs_with_what_was_destroyed_since_it_was_recorded() {
         let Some(device) = device(1 << 31) else {
             return;
         };
         let usage = BufferUsage::COPY_SRC | BufferUsage::COPY_DST;
-        let make = || {
+        let make = |bytes: [u8; 256]| {
             device
-                .create_buffer(&BufferDesc::new("gone", 256, usage))
+                .create_buffer_init(&BufferDesc::new("gone", 256, usage), &bytes)
                 .unwrap()
         };
         let texture = device
@@ -1684,24 +1698,19 @@ mod tests {
                 4,
                 4,
                 euc_rhi::Format::Rgba8Unorm,
-                euc_rhi::TextureUsage::COPY_DST,
+                euc_rhi::TextureUsage::COPY_SRC | euc_rhi::TextureUsage::COPY_DST,
             ))
             .unwrap();
-        let (kept, gone) = (make(), make());
-        let mut into_buffer = device.encoder(QueueKind::Graphics);
-        into_buffer.copy_buffer(kept, 0, gone, 0, 256);
-        let mut into_texture = device.encoder(QueueKind::Graphics);
+        let (gone, kept) = (make([7; 256]), make([0; 256]));
         let layout = euc_rhi::BufferTextureLayout {
             offset: 0,
             bytes_per_row: 256,
             rows_per_image: 1,
         };
-        into_texture.copy_buffer_to_texture(
-            kept,
-            &layout,
-            texture,
-            &euc_rhi::TextureRegion::full(4, 1),
-        );
+        let region = euc_rhi::TextureRegion::full(4, 1);
+        let mut encoder = device.encoder(QueueKind::Graphics);
+        encoder.copy_buffer_to_texture(gone, &layout, texture, &region);
+        encoder.copy_texture_to_buffer(texture, &region, kept, &layout);
         device.destroy_buffer(gone);
         device.destroy_texture(texture);
         device.wait_idle().unwrap();
@@ -1710,21 +1719,51 @@ mod tests {
             2,
             "what a list records is not freed under it"
         );
+        let list = encoder.finish();
+        let serial = device
+            .queue(QueueKind::Graphics)
+            .submit(vec![list], &[], &[])
+            .unwrap();
+        // Nothing pins them now, and all the work submitted before the destroys is finished; the
+        // submit that used them is not known to be.
+        device.collect_resources(serial - 1);
+        assert_eq!(device.memory_report().pending_destroy, 2);
+        assert_eq!(device.read_buffer(kept, 0, 16).unwrap(), [7; 16]);
+        device.wait_idle().unwrap();
+        device.poll();
+        assert_eq!(device.memory_report().pending_destroy, 0);
+        assert_eq!(device.take_validation_errors().len(), 0);
+    }
+
+    /// A placed resource's memory may be another's once it is destroyed, so a list that still uses
+    /// it is refused; and a heap outlives a list whose placed resource went first.
+    #[test]
+    fn a_list_whose_placed_resource_was_destroyed_is_refused() {
+        let Some(device) = device(1 << 31) else {
+            return;
+        };
+        let desc = BufferDesc::new("placed", 256, BufferUsage::COPY_SRC | BufferUsage::COPY_DST);
+        let heap = device.create_transient_heap(1 << 16).unwrap();
+        let placed = device.place_buffer(heap, 0, &desc).unwrap();
+        let mut encoder = device.encoder(QueueKind::Graphics);
+        encoder.clear_buffer(placed, 0, None);
+        device.destroy_buffer(placed);
+        device.destroy_transient_heap(heap);
+        device.wait_idle().unwrap();
+        assert_eq!(device.memory_report().pending_destroy, 2);
         let before = device.submitted_serial();
-        for list in [into_buffer.finish(), into_texture.finish()] {
-            let refused = device
-                .queue(QueueKind::Graphics)
-                .submit(vec![list], &[], &[]);
-            assert!(
-                matches!(&refused, Err(RhiError::Validation(e)) if e.kind == ValidationKind::InvalidHandle),
-                "{refused:?}"
-            );
-        }
+        let refused = device
+            .queue(QueueKind::Graphics)
+            .submit(vec![encoder.finish()], &[], &[]);
+        assert!(
+            matches!(&refused, Err(RhiError::Validation(e)) if e.kind == ValidationKind::InvalidHandle),
+            "{refused:?}"
+        );
         assert_eq!(device.submitted_serial(), before);
         device.poll();
         assert_eq!(device.memory_report().pending_destroy, 0);
-        // Only the two refusals: the layer saw nothing.
-        assert_eq!(device.take_validation_errors().len(), 2);
+        // Only the refusal: the layer saw nothing.
+        assert_eq!(device.take_validation_errors().len(), 1);
     }
 
     #[test]
@@ -1822,5 +1861,26 @@ mod tests {
         // The batch's pool waits for a serial that never completes; it is not reset.
         device.collect_garbage();
         assert_eq!(device.command_pools(), (1, free.saturating_sub(1)));
+    }
+
+    /// The batch may have begun when the device was lost, so what it uses is never freed, though
+    /// it was destroyed when all the work before it had finished.
+    #[test]
+    fn a_submit_that_loses_the_device_keeps_what_was_destroyed_under_it() {
+        let Some(device) = device(8) else { return };
+        let buffer = device
+            .create_buffer(&BufferDesc::new("lost", 256, BufferUsage::COPY_DST))
+            .unwrap();
+        let mut encoder = device.encoder(QueueKind::Graphics);
+        encoder.clear_buffer(buffer, 0, None);
+        let list = encoder.finish();
+        device.destroy_buffer(buffer);
+        device.wait_idle().unwrap();
+        let timeline = &device.shared.timeline;
+        timeline.lose_next_submit.store(true, Ordering::Relaxed);
+        let queue = device.queue(QueueKind::Graphics);
+        assert!(queue.submit(vec![list], &[], &[]).is_err());
+        device.collect_garbage();
+        assert_eq!(device.memory_report().pending_destroy, 1);
     }
 }

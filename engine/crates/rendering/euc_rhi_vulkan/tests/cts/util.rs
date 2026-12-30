@@ -4,14 +4,10 @@
 
 use std::time::Duration;
 
-use euc_rhi::{
-    gpu_required, Buffer, BufferDesc, BufferUsage, DeviceDesc, Format, InstanceDesc, QueueKind,
-    RhiError, StagingBacking, StagingDesc, Texture, TextureDesc, TextureUsage, ValidationKind,
-    REQUIRE_GPU_VAR,
-};
-use euc_rhi_vulkan::{CommandEncoder, Device, Instance};
+use euc_rhi::{gpu_required, REQUIRE_GPU_VAR};
 
 pub use crate::shaders::*;
+use crate::target::*;
 
 /// How long a test waits for the GPU before it calls it a failure.
 pub const WAIT: Duration = Duration::from_secs(60);
@@ -188,6 +184,93 @@ pub fn target(device: &Device, width: u32, height: u32, format: Format) -> Textu
             TextureUsage::COLOR_TARGET | TextureUsage::COPY_SRC | TextureUsage::COPY_DST,
         ))
         .unwrap()
+}
+
+/// Clears `texture` (as a colour target) to `color`.
+pub fn clear(device: &Device, texture: impl Into<ViewRef>, color: [f64; 4]) {
+    let target = texture.into();
+    submit(device, |encoder| {
+        encoder.begin_render_pass(&RenderPassDesc {
+            label: "cts.clear".into(),
+            color: vec![ColorAttachment::clear(target, color)],
+            ..RenderPassDesc::default()
+        });
+        encoder.end_render_pass();
+    });
+}
+
+/// Draws a full-screen triangle of `color` into `target` with `pipeline`, loading what was there.
+pub fn draw_fullscreen(device: &Device, pipeline: PipelineHandle, target: Texture) {
+    submit(device, |encoder| {
+        encoder.begin_render_pass(&RenderPassDesc {
+            label: "cts.fullscreen".into(),
+            color: vec![ColorAttachment::load(target)],
+            ..RenderPassDesc::default()
+        });
+        encoder.set_pipeline(pipeline);
+        encoder.draw(3, 1, 0, 0);
+        encoder.end_render_pass();
+    });
+}
+
+/// Points on an 8×8 target: vertex `v` of instance `i` lights pixel `(v, i)` white.
+pub const POINTS: &str = r#"
+@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> @builtin(position) vec4<f32> {
+    let x = (f32(v) + 0.5) / 4.0 - 1.0;
+    let y = 1.0 - (f32(i) + 0.5) / 4.0;
+    return vec4<f32>(x, y, 0.5, 1.0);
+}
+@fragment fn fs() -> @location(0) vec4<f32> { return vec4<f32>(1.0, 1.0, 1.0, 1.0); }
+"#;
+
+/// A point-list pipeline for [`POINTS`] into `Rgba8Unorm`.
+pub fn points_pipeline(device: &Device, library: &ShaderLibrary) -> PipelineHandle {
+    let mut desc = GraphicsPipelineDesc::new("cts.points", library.stage(POINTS, "vs"));
+    desc.fragment = Some(library.stage(POINTS, "fs"));
+    desc.raster.topology = PrimitiveTopology::PointList;
+    desc.color_targets = vec![ColorTarget::new(Format::Rgba8Unorm)];
+    ready(device, library, PipelineDesc::Graphics(desc))
+}
+
+/// Records `draw` into a cleared 8×8 target with the points pipeline and returns the lit pixels.
+pub fn lit_points(
+    device: &Device,
+    library: &ShaderLibrary,
+    draw: impl FnOnce(&mut CommandEncoder),
+) -> Vec<(u32, u32)> {
+    let pipeline = points_pipeline(device, library);
+    let target = target(device, 8, 8, Format::Rgba8Unorm);
+    submit(device, |encoder| {
+        encoder.begin_render_pass(&RenderPassDesc {
+            label: "cts.points".into(),
+            color: vec![ColorAttachment::clear(target, [0.0, 0.0, 0.0, 1.0])],
+            ..RenderPassDesc::default()
+        });
+        encoder.set_pipeline(pipeline);
+        draw(encoder);
+        encoder.end_render_pass();
+    });
+    let rgba = device.read_texture_rgba8(target).unwrap();
+    let mut lit = Vec::new();
+    for y in 0..8 {
+        for x in 0..8 {
+            if pixel(&rgba, 8, x, y)[0] == 255 {
+                lit.push((x, y));
+            }
+        }
+    }
+    lit
+}
+
+/// Every pixel in `xs × ys`, row by row.
+pub fn grid(xs: std::ops::Range<u32>, ys: std::ops::Range<u32>) -> Vec<(u32, u32)> {
+    let mut out = Vec::new();
+    for y in ys {
+        for x in xs.clone() {
+            out.push((x, y));
+        }
+    }
+    out
 }
 
 /// xorshift64*, for deterministic data.

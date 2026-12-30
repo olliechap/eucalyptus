@@ -26,6 +26,8 @@ pub(crate) struct InstanceShared {
     /// The messenger's user data; freed after the messenger.
     sink: *const LayerSink,
     pub validation_layer: bool,
+    /// Made with `VK_EXT_debug_utils`: devices name their objects and mark their commands.
+    pub debug_utils: bool,
 }
 
 // SAFETY: `sink` points at a `LayerSink` (itself `Send + Sync`) that lives until `Drop` below;
@@ -130,7 +132,9 @@ impl Instance {
             && layers
                 .iter()
                 .any(|l| l.layer_name_as_c_str() == Ok(VALIDATION_LAYER));
-        let debug_utils = validation_layer && has_extension(ash::ext::debug_utils::NAME);
+        let debug_utils = has_extension(ash::ext::debug_utils::NAME);
+        // Only the layer has errors to say.
+        let messages = debug_utils && validation_layer;
         // The layer's own extension, which its synchronisation checks are asked for with (RHI-11a).
         let sync_validation = validation_layer
             // SAFETY: a global command, on a layer the loader just listed.
@@ -180,7 +184,7 @@ impl Instance {
             .enabled_layer_names(&enabled_layers)
             .enabled_extension_names(&enabled_extensions)
             .flags(flags);
-        if debug_utils {
+        if messages {
             // Also catches errors in instance creation and destruction themselves.
             create_info = create_info.push_next(&mut messenger_info);
         }
@@ -208,7 +212,7 @@ impl Instance {
                 };
             }
         };
-        let debug = debug_utils.then(|| {
+        let debug = messages.then(|| {
             let loader = ash::ext::debug_utils::Instance::new(&entry, &raw);
             // SAFETY: the extension is enabled on this instance and the info's callback and user
             // data stay valid until the messenger is destroyed.
@@ -222,6 +226,7 @@ impl Instance {
             debug: debug.flatten(),
             sink,
             validation_layer,
+            debug_utils,
         });
         // SAFETY: the instance is live.
         let physical = unsafe { shared.raw.enumerate_physical_devices() }.unwrap_or_default();

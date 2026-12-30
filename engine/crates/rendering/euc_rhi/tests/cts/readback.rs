@@ -388,7 +388,7 @@ needs! {
 }
 
 needs! {
-    memory, staging, readback, commands;
+    memory, staging, readback, commands, timestamps;
     #[test]
     fn readbacks_with_timestamps_reuse_chunks() {
         let Some(device) = device() else { return };
@@ -971,7 +971,7 @@ needs! {
 }
 
 needs! {
-    memory, staging, readback, commands;
+    memory, staging, readback, commands, timestamps;
     #[test]
     fn in_stream_reads_validate_passes_and_timestamps() {
         let Some(device) = device() else { return };

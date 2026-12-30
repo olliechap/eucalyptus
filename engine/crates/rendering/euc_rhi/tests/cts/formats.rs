@@ -1,7 +1,7 @@
 //! Texel formats and half floats on the CPU: format properties, block sizes, image sizes,
 //! texture description helpers, and `TextureData`'s conversions of hand-built texels.
 
-use euc_rhi::*;
+use crate::target::*;
 
 const ALL: [Format; 30] = [
     Format::R8Unorm,

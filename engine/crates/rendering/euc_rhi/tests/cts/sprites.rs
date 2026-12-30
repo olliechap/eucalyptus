@@ -1,7 +1,7 @@
 //! Sprites: the renderer for one target format, recording into an open pass, and offscreen
 //! rendering into a black image of the asked size.
 
-use euc_rhi::*;
+use crate::target::*;
 
 use crate::util::*;
 

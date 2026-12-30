@@ -2717,6 +2717,7 @@ version = "0.1.0"
 dependencies = [
  "ash",
  "euc_diagnostics",
+ "euc_memory",
  "euc_rhi",
  "naga",
  "serde_json",

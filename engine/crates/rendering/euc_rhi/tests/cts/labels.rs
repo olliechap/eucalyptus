@@ -5,7 +5,7 @@
 
 use std::borrow::Cow;
 
-use euc_rhi::*;
+use crate::target::*;
 
 use crate::util::*;
 
@@ -25,51 +25,54 @@ impl Label {
     }
 }
 
-fn lost_report_names_each_pass(label: Label) {
-    let Some(device) = device() else { return };
-    let texture = target(&device, 4, 4, Format::Rgba8Unorm);
-    let names: Vec<String> = (0..2)
-        .map(|i| format!("cts.labels.{label:?}.view{i}/pass"))
-        .collect();
-    let mut encoder = device.encoder(QueueKind::Graphics);
-    let compute = ComputePassDesc::new(label.of(&names[0]));
-    let render = RenderPassDesc {
-        label: label.of(&names[1]),
-        color: vec![ColorAttachment::clear(texture, [0.0; 4])],
-        ..RenderPassDesc::default()
-    };
-    let (compute, render) = match label {
-        Label::Borrowed => (compute, render),
-        Label::Owned => (compute.into_owned(), render.into_owned()),
-    };
-    assert_eq!(
-        matches!(compute.label, Cow::Owned(_)),
-        matches!(label, Label::Owned)
-    );
-    encoder.begin_compute_pass(&compute);
-    encoder.end_compute_pass();
-    encoder.begin_render_pass(&render);
-    encoder.end_render_pass();
-    // Lost straight after the submit, before anything polled it finished, so both passes are
-    // in flight.
-    device
-        .queue(QueueKind::Graphics)
-        .submit(vec![encoder.finish()], &[], &[])
-        .expect("submit");
-    device.simulate_loss("cts.labels");
-    let info = device.lost_info().expect("lost");
-    let in_flight: Vec<&str> = info
-        .in_flight_passes
-        .iter()
-        .map(|pass| pass.name.as_str())
-        .collect();
-    assert_eq!(in_flight, [names[0].as_str(), names[1].as_str()]);
-    assert_eq!(info.last_started_pass.as_deref(), Some(names[0].as_str()));
-    let report = device.lost_report().expect("a report");
-    assert_eq!(
-        report.frames,
-        [format!("pass {}", names[0]), format!("pass {}", names[1])]
-    );
+needs! {
+    commands, timestamps;
+    fn lost_report_names_each_pass(label: Label) {
+        let Some(device) = device() else { return };
+        let texture = target(&device, 4, 4, Format::Rgba8Unorm);
+        let names: Vec<String> = (0..2)
+            .map(|i| format!("cts.labels.{label:?}.view{i}/pass"))
+            .collect();
+        let mut encoder = device.encoder(QueueKind::Graphics);
+        let compute = ComputePassDesc::new(label.of(&names[0]));
+        let render = RenderPassDesc {
+            label: label.of(&names[1]),
+            color: vec![ColorAttachment::clear(texture, [0.0; 4])],
+            ..RenderPassDesc::default()
+        };
+        let (compute, render) = match label {
+            Label::Borrowed => (compute, render),
+            Label::Owned => (compute.into_owned(), render.into_owned()),
+        };
+        assert_eq!(
+            matches!(compute.label, Cow::Owned(_)),
+            matches!(label, Label::Owned)
+        );
+        encoder.begin_compute_pass(&compute);
+        encoder.end_compute_pass();
+        encoder.begin_render_pass(&render);
+        encoder.end_render_pass();
+        // Lost straight after the submit, before anything polled it finished, so both passes are
+        // in flight.
+        device
+            .queue(QueueKind::Graphics)
+            .submit(vec![encoder.finish()], &[], &[])
+            .expect("submit");
+        device.simulate_loss("cts.labels");
+        let info = device.lost_info().expect("lost");
+        let in_flight: Vec<&str> = info
+            .in_flight_passes
+            .iter()
+            .map(|pass| pass.name.as_str())
+            .collect();
+        assert_eq!(in_flight, [names[0].as_str(), names[1].as_str()]);
+        assert_eq!(info.last_started_pass.as_deref(), Some(names[0].as_str()));
+        let report = device.lost_report().expect("a report");
+        assert_eq!(
+            report.frames,
+            [format!("pass {}", names[0]), format!("pass {}", names[1])]
+        );
+    }
 }
 
 fn validation_error_names_the_pass(label: Label) {
@@ -94,14 +97,20 @@ fn validation_error_names_the_pass(label: Label) {
     );
 }
 
-#[test]
-fn a_borrowed_label_reaches_the_breadcrumbs_and_the_crash_report() {
-    lost_report_names_each_pass(Label::Borrowed);
+needs! {
+    commands, timestamps;
+    #[test]
+    fn a_borrowed_label_reaches_the_breadcrumbs_and_the_crash_report() {
+        lost_report_names_each_pass(Label::Borrowed);
+    }
 }
 
-#[test]
-fn an_owned_label_reaches_the_breadcrumbs_and_the_crash_report() {
-    lost_report_names_each_pass(Label::Owned);
+needs! {
+    commands, timestamps;
+    #[test]
+    fn an_owned_label_reaches_the_breadcrumbs_and_the_crash_report() {
+        lost_report_names_each_pass(Label::Owned);
+    }
 }
 
 #[test]

@@ -2,7 +2,7 @@
 //! where the caps allow it, blend modes and write masks, depth tests and writes, read-only
 //! depth, MSAA resolve, several colour targets, and vertex buffer layouts and step modes.
 
-use euc_rhi::*;
+use crate::target::*;
 
 use crate::util::*;
 

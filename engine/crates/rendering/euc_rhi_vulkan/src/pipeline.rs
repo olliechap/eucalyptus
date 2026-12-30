@@ -1,6 +1,6 @@
 //! The pipeline cache on Vulkan (RHI-12a): `euc_rhi`'s table and background compile thread
-//! (`pipeline_core`) over Vulkan compute pipelines. Render pipelines are RHI-12b's; the disk
-//! cache is RHI-12d's.
+//! (`pipeline_core`) over Vulkan compute and render pipelines (RHI-12b; `raster.rs` has what only
+//! those need). The disk cache is RHI-12d's.
 //!
 //! A pipeline and its shader module are destroyed when the table frees them: once every hold is
 //! released, no unsubmitted list has bound it, and the last submit that did has completed.
@@ -12,16 +12,18 @@ use std::time::{Duration, Instant};
 use ash::vk;
 use euc_rhi::pipeline_core::{CompileWorker, PipelineCore, Unbound};
 use euc_rhi::{
-    BindGroupLayout, BytecodeSource, BytecodeTarget, ContentHash, DeviceCaps, PipelineCacheStats,
-    PipelineDesc, PipelineHandle, PipelineKey, PipelineStatus, ShaderStageRef, ShaderStages,
-    ValidationKind, MAX_PUSH_CONSTANT_BYTES,
+    BindGroupLayout, BytecodeSource, BytecodeTarget, ContentHash, DeviceCaps, GraphicsPipelineDesc,
+    PipelineCacheStats, PipelineDesc, PipelineHandle, PipelineKey, PipelineStatus,
+    PrimitiveTopology, ShaderStageRef, ShaderStages, ValidationKind, MAX_PUSH_CONSTANT_BYTES,
 };
 
 use crate::binding::{Counts, Layout, MAX_GROUPS};
 use crate::caps::Supported;
 use crate::device::{Device, Shared};
+use crate::labels::Names;
 use crate::log::ValidationLog;
-use crate::shader::{Module, Translator};
+use crate::raster::{self, Raster};
+use crate::shader::{Module, Needs, Stage, Translator};
 
 /// A pipeline ready to bind. Dropped, it is destroyed: the table drops it only once nothing uses
 /// it, and a list that binds it holds a note in the table, not this.
@@ -33,8 +35,12 @@ pub(crate) struct Compiled {
     pub groups: Vec<BindGroupLayout>,
     /// Push-constant bytes.
     pub push: u32,
-    /// The smallest range each buffer it uses needs, by group and binding.
-    pub min_sizes: Vec<(u32, u32, u64)>,
+    /// The stages its push constants go to.
+    pub push_stages: vk::ShaderStageFlags,
+    /// What it asks of the groups bound for it.
+    pub needs: Needs,
+    /// What a render pipeline asks of the pass; `None` for a compute one.
+    pub raster: Option<Raster>,
 }
 
 impl Drop for Compiled {
@@ -49,21 +55,47 @@ impl Drop for Compiled {
 struct Job {
     handle: PipelineHandle,
     label: String,
-    shader: ShaderStageRef,
-    source: Arc<[u8]>,
+    program: Program,
     groups: Vec<BindGroupLayout>,
     layouts: Vec<Arc<Layout>>,
     push: u32,
 }
 
-/// A pipeline layout's groups and push-constant bytes.
-type LayoutKey = (Vec<BindGroupLayout>, u32);
+/// An entry point and the WGSL it is in.
+struct Source {
+    shader: ShaderStageRef,
+    text: Arc<[u8]>,
+}
+
+enum Program {
+    Compute(Source),
+    Render {
+        desc: Box<GraphicsPipelineDesc>,
+        vertex: Source,
+        fragment: Option<Source>,
+    },
+}
+
+impl Program {
+    /// The stages push constants go to.
+    fn push_stages(&self) -> vk::ShaderStageFlags {
+        match self {
+            Program::Compute(_) => vk::ShaderStageFlags::COMPUTE,
+            Program::Render { .. } => vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
+        }
+    }
+}
+
+/// A pipeline layout's groups, push-constant bytes and the stages those go to.
+type LayoutKey = (Vec<BindGroupLayout>, u32, vk::ShaderStageFlags);
 
 struct Inner {
     device: Arc<ash::Device>,
     errors: Arc<ValidationLog>,
     translator: Translator,
     limits: vk::PhysicalDeviceLimits,
+    supported: Supported,
+    names: Names,
     bindless: u32,
     core: PipelineCore<Arc<Module>, Arc<Compiled>>,
     layouts: Mutex<Vec<(LayoutKey, vk::PipelineLayout)>>,
@@ -81,6 +113,7 @@ impl Pipelines {
         limits: &vk::PhysicalDeviceLimits,
         caps: &DeviceCaps,
         supported: &Supported,
+        names: Names,
         errors: Arc<ValidationLog>,
     ) -> Self {
         Self {
@@ -89,6 +122,8 @@ impl Pipelines {
                 errors,
                 translator: Translator::new(caps, supported, limits),
                 limits: *limits,
+                supported: *supported,
+                names,
                 bindless: caps.max_bindless_resources,
                 core: PipelineCore::default(),
                 layouts: Mutex::default(),
@@ -300,15 +335,26 @@ impl PipelineCache {
                 "{push} push-constant bytes (at most 128, a multiple of 4)"
             ));
         }
-        let PipelineDesc::Compute(compute) = desc else {
-            return Err("render pipelines arrive with RHI-12b".into());
+        let source = |shader: &ShaderStageRef| {
+            let hash = shader.bytecode;
+            let text = bytecode
+                .bytecode(hash, BytecodeTarget::Wgsl)
+                .ok_or_else(|| format!("no WGSL for shader {:016x}", hash.0))?;
+            Ok::<_, String>(Source {
+                shader: shader.clone(),
+                text,
+            })
         };
-        let hash = compute.shader.bytecode;
-        let source = bytecode
-            .bytecode(hash, BytecodeTarget::Wgsl)
-            .ok_or_else(|| format!("no WGSL for shader {:016x}", hash.0))?;
-        let layouts = compute
-            .layouts
+        let program = match desc {
+            PipelineDesc::Compute(desc) => Program::Compute(source(&desc.shader)?),
+            PipelineDesc::Graphics(desc) => Program::Render {
+                vertex: source(&desc.vertex)?,
+                fragment: desc.fragment.as_ref().map(source).transpose()?,
+                desc: Box::new(desc.clone()),
+            },
+        };
+        let groups = desc.layouts().to_vec();
+        let layouts = groups
             .iter()
             .map(|layout| {
                 self.shared
@@ -319,10 +365,9 @@ impl PipelineCache {
             .collect::<Result<_, _>>()?;
         Ok(Job {
             handle,
-            label: compute.label.clone(),
-            shader: compute.shader.clone(),
-            source,
-            groups: compute.layouts.clone(),
+            label: desc.label().to_owned(),
+            program,
+            groups,
             layouts,
             push,
         })
@@ -359,63 +404,115 @@ impl Inner {
         Ok(module)
     }
 
-    fn build(&self, job: &Job) -> Result<Compiled, String> {
-        let module = self.module(job.shader.bytecode, &job.source)?;
+    /// `source`'s entry point as SPIR-V for `job`'s layouts, and as a module.
+    fn stage(
+        &self,
+        job: &Job,
+        source: &Source,
+        stage: naga::ShaderStage,
+        points: bool,
+    ) -> Result<(ShaderModule<'_>, Stage), String> {
+        let module = self.module(source.shader.bytecode, &source.text)?;
         let layouts: Vec<&Layout> = job.layouts.iter().map(Arc::as_ref).collect();
-        let stage = self.translator.translate(
-            &module,
-            naga::ShaderStage::Compute,
-            &job.shader.entry,
-            &layouts,
-            job.push,
-        )?;
-        let layout = self.layout(job)?;
+        let entry = &source.shader.entry;
+        let made = self
+            .translator
+            .translate(&module, stage, entry, &layouts, job.push, points)?;
         // An entry point's name is a WGSL identifier, so holds no NUL.
-        let entry = std::ffi::CString::new(job.shader.entry.as_str())
+        let entry = std::ffi::CString::new(entry.as_str())
             .map_err(|_| "a NUL in the entry point's name".to_string())?;
-        let code = vk::ShaderModuleCreateInfo::default().code(&stage.words);
+        let code = vk::ShaderModuleCreateInfo::default().code(&made.words);
         // SAFETY: the words are SPIR-V 1.6 that naga wrote from a module it validated, naming only
         // capabilities the device turned on (`Translator`; VUID-VkShaderModuleCreateInfo-pCode-08736
         // to -08742).
-        let shader = unsafe { self.device.create_shader_module(&code, None) }
+        let raw = unsafe { self.device.create_shader_module(&code, None) }
             .map_err(|err| format!("vkCreateShaderModule: {err}"))?;
-        let info = vk::ComputePipelineCreateInfo::default()
-            .stage(
-                vk::PipelineShaderStageCreateInfo::default()
-                    .stage(vk::ShaderStageFlags::COMPUTE)
-                    .module(shader)
-                    .name(&entry),
-            )
-            .layout(layout);
-        // SAFETY: the module has the entry point for compute (`translate` found it;
-        // VUID-VkPipelineShaderStageCreateInfo-pName-00707); the layout has every resource and
-        // push-constant byte it uses, of the right type and for this stage (`Translator::check`;
-        // VUID-VkComputePipelineCreateInfo-layout-07987, -07988, -07990, -07991); its workgroup is
-        // within the limits.
-        let made = unsafe {
-            self.device
-                .create_compute_pipelines(vk::PipelineCache::null(), &[info], None)
+        let device = &self.device;
+        Ok((ShaderModule { device, raw, entry }, made))
+    }
+
+    fn build(&self, job: &Job) -> Result<Compiled, String> {
+        use naga::ShaderStage as S;
+        let (raw, layout, needs, raster) = match &job.program {
+            Program::Compute(source) => {
+                let (module, stage) = self.stage(job, source, S::Compute, false)?;
+                let layout = self.layout(job)?;
+                let info = vk::ComputePipelineCreateInfo::default()
+                    .stage(module.info(vk::ShaderStageFlags::COMPUTE))
+                    .layout(layout);
+                // SAFETY: the module has the entry point for compute (`translate` found it;
+                // VUID-VkPipelineShaderStageCreateInfo-pName-00707); the layout has every resource
+                // and push-constant byte it uses, of the right type and for this stage
+                // (`Translator::check`; VUID-VkComputePipelineCreateInfo-layout-07987, -07988,
+                // -07990, -07991); its workgroup is within the limits.
+                let made = unsafe {
+                    self.device
+                        .create_compute_pipelines(vk::PipelineCache::null(), &[info], None)
+                };
+                match made {
+                    Ok(pipelines) => (pipelines[0], layout, stage.needs, None),
+                    // A failed call leaves null in the place of its only pipeline.
+                    Err((_, err)) => return Err(format!("vkCreateComputePipelines: {err}")),
+                }
+            }
+            Program::Render {
+                desc,
+                vertex,
+                fragment,
+            } => {
+                let points = desc.raster.topology == PrimitiveTopology::PointList;
+                let (vertex, vertex_stage) = self.stage(job, vertex, S::Vertex, points)?;
+                let fragment = fragment
+                    .as_ref()
+                    .map(|source| self.stage(job, source, S::Fragment, false))
+                    .transpose()?;
+                let raster = raster::check(
+                    desc,
+                    &self.limits,
+                    &self.supported,
+                    &vertex_stage.interface,
+                    fragment.as_ref().map(|(_, stage)| &stage.interface),
+                )?;
+                let layout = self.layout(job)?;
+                let mut stages = vec![vertex.info(vk::ShaderStageFlags::VERTEX)];
+                let mut needs = vertex_stage.needs;
+                if let Some((module, stage)) = &fragment {
+                    stages.push(module.info(vk::ShaderStageFlags::FRAGMENT));
+                    needs.min_sizes.extend(&stage.needs.min_sizes);
+                    needs.filtered_depth.extend(&stage.needs.filtered_depth);
+                }
+                // SAFETY: the modules hold the entry points of the description's shaders, checked
+                // against the layout, which lives as long as the device; `raster` was just made.
+                let raw = unsafe {
+                    raster::create(
+                        &self.device,
+                        desc,
+                        &raster,
+                        layout,
+                        &stages,
+                        self.supported.depth24_stencil8,
+                    )
+                }?;
+                (raw, layout, needs, Some(raster))
+            }
         };
-        // SAFETY: a module may go once the pipelines made with it are.
-        unsafe { self.device.destroy_shader_module(shader, None) };
-        let raw = match made {
-            Ok(pipelines) => pipelines[0],
-            // A failed call leaves null in the place of its only pipeline.
-            Err((_, err)) => return Err(format!("vkCreateComputePipelines: {err}")),
-        };
+        self.names.set(raw, &job.label);
         Ok(Compiled {
             device: Arc::clone(&self.device),
             raw,
             layout,
             groups: job.groups.clone(),
             push: job.push,
-            min_sizes: stage.min_sizes,
+            push_stages: job.program.push_stages(),
+            needs,
+            raster,
         })
     }
 
     /// The pipeline layout of `job`'s groups and push constants.
     fn layout(&self, job: &Job) -> Result<vk::PipelineLayout, String> {
-        let key = (job.groups.clone(), job.push);
+        let stages = job.program.push_stages();
+        let key = (job.groups.clone(), job.push, stages);
         let mut layouts = lock(&self.layouts);
         if let Some((_, layout)) = layouts.iter().find(|(k, _)| *k == key) {
             return Ok(*layout);
@@ -425,7 +522,7 @@ impl Inner {
         }
         let sets: Vec<vk::DescriptorSetLayout> = job.layouts.iter().map(|l| l.raw).collect();
         let range = [vk::PushConstantRange::default()
-            .stage_flags(vk::ShaderStageFlags::COMPUTE)
+            .stage_flags(stages)
             .size(job.push)];
         let mut info = vk::PipelineLayoutCreateInfo::default().set_layouts(&sets);
         if job.push > 0 {
@@ -439,6 +536,30 @@ impl Inner {
             .map_err(|err| format!("vkCreatePipelineLayout: {err}"))?;
         layouts.push((key, layout));
         Ok(layout)
+    }
+}
+
+/// A shader module, alive while pipelines are made with it.
+struct ShaderModule<'a> {
+    device: &'a ash::Device,
+    raw: vk::ShaderModule,
+    entry: std::ffi::CString,
+}
+
+impl ShaderModule<'_> {
+    fn info(&self, stage: vk::ShaderStageFlags) -> vk::PipelineShaderStageCreateInfo<'_> {
+        vk::PipelineShaderStageCreateInfo::default()
+            .stage(stage)
+            .module(self.raw)
+            .name(&self.entry)
+    }
+}
+
+impl Drop for ShaderModule<'_> {
+    fn drop(&mut self) {
+        // SAFETY: a module may go once the pipelines made with it are
+        // (VUID-vkDestroyShaderModule-shaderModule-01092).
+        unsafe { self.device.destroy_shader_module(self.raw, None) };
     }
 }
 
