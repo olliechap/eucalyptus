@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use super::{pairs, Counts, Logged, Ran, TestId};
+use super::{pairs, Args, Counts, Logged, Ran, TestId};
 
 /// One crate's tests in a `--full` run.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -22,6 +22,8 @@ pub struct Part {
     pub native: bool,
     /// How long the crate's tests took together, two and more at a time.
     pub secs: f64,
+    /// The tests that failed when the crate ran at this commit before, by `<target> <name>`.
+    pub failed_before: BTreeSet<String>,
     pub tests: Vec<PartTest>,
 }
 
@@ -33,6 +35,8 @@ pub struct PartTest {
     pub secs: f64,
     pub counted: bool,
     pub profiled: bool,
+    /// The harness's line on the adapter, if it made a device.
+    pub adapter: Option<String>,
     /// The end of its output, if it failed.
     pub failed: Option<String>,
     /// Label, signature and storage buffers a stage of each pipeline.
@@ -47,6 +51,7 @@ impl PartTest {
             secs: ran.time.as_secs_f64(),
             counted: ran.counted,
             profiled: ran.profiled,
+            adapter: ran.adapter.clone(),
             failed: ran.failed.clone(),
             pipelines: pairs(&ran.logged)
                 .into_iter()
@@ -67,6 +72,7 @@ impl PartTest {
             logged: self.pipelines.into_iter().map(logged).collect(),
             counted: self.counted,
             profiled: self.profiled,
+            adapter: self.adapter,
             failed: self.failed,
         }
     }
@@ -76,6 +82,14 @@ impl Part {
     /// How many of its tests failed.
     pub fn failures(&self) -> usize {
         self.tests.iter().filter(|t| t.failed.is_some()).count()
+    }
+
+    /// The tests that failed in this run or in one before it, by `<target> <name>`.
+    pub fn failed_so_far(&self) -> BTreeSet<String> {
+        let now = self.tests.iter().filter(|t| t.failed.is_some());
+        let mut all = self.failed_before.clone();
+        all.extend(now.map(|t| format!("{} {}", t.target, t.name)));
+        all
     }
 
     fn path(dir: &Path, package: &str) -> PathBuf {
@@ -116,16 +130,20 @@ impl Part {
 }
 
 /// The results of `tests`, in their order, from the parts, and how long the parts took. Refuses
-/// parts that are not all of one run in one go: of another commit or mode, with a failed test,
-/// or not of just the tests listed now.
+/// parts that are not all of one run in one go: of another commit or mode, on another adapter, with a
+/// failed test, or not of just the tests listed now. A test that failed and then passed is a failure
+/// too, unless `--filed` names it.
 pub(super) fn join(
     parts: Vec<Part>,
     tests: &[TestId],
     targets: &BTreeSet<TestId>,
     commit: &str,
-    native: bool,
+    args: &Args,
 ) -> Result<(Vec<Ran>, Duration), String> {
+    let native = args.native;
     let mut problems = Vec::new();
+    // Each adapter, and the first crate on it.
+    let mut adapters: BTreeMap<String, String> = BTreeMap::new();
     let mut have: BTreeMap<TestId, PartTest> = BTreeMap::new();
     let mut secs = 0.0;
     for part in parts {
@@ -146,6 +164,24 @@ pub(super) fn join(
                 "no test of {package}'s part made a counting device, and some are targets"
             ));
         }
+        for failed in &part.failed_before {
+            let name = failed
+                .split_once(' ')
+                .map_or(failed.as_str(), |(_, name)| name);
+            if !args.filed.iter().any(|filed| filed == name) {
+                problems.push(format!(
+                    "{package} {failed} failed before it passed at this commit: file it, and name \
+                     it with --filed"
+                ));
+            }
+        }
+        for line in part.tests.iter().filter_map(|t| t.adapter.as_ref()) {
+            // The driver's name is in quotes; what follows is the device's own limits.
+            let name = line.split('"').nth(1).unwrap_or(line);
+            if !adapters.contains_key(name) {
+                adapters.insert(name.to_string(), package.clone());
+            }
+        }
         secs += part.secs;
         for test in part.tests {
             let id = TestId {
@@ -160,6 +196,9 @@ pub(super) fn join(
                 problems.push(format!("{} is in the parts twice", id.invocation()));
             }
         }
+    }
+    if adapters.len() > 1 {
+        problems.push(format!("the parts ran on different adapters: {adapters:?}"));
     }
     let mut results = Vec::with_capacity(tests.len());
     for test in tests {
@@ -216,6 +255,7 @@ mod tests {
                 .collect(),
             counted: true,
             profiled: true,
+            adapter: Some("GPU tests run on adapter \"one\"".into()),
             failed: None,
         }
     }
@@ -295,7 +335,7 @@ mod tests {
         assert_eq!(Part::read(&dir, "c").unwrap(), None);
         std::fs::remove_dir_all(&dir).unwrap();
         let targets = BTreeSet::from([id("a", "two")]);
-        let (results, took) = join(parts, &tests, &targets, "c0", false).unwrap();
+        let (results, took) = join(parts, &tests, &targets, "c0", &Args::default()).unwrap();
         assert_eq!(took, Duration::from_secs(4));
         let joined: Vec<(TestId, Ran)> = tests.into_iter().zip(results).collect();
         assert_eq!(ends_in(&joined), ends_in(&run));
@@ -308,7 +348,7 @@ mod tests {
         let tests = tests_of(&run);
         let targets = BTreeSet::from([id("a", "two")]);
         let refused = |parts: Vec<Part>, tests: &[TestId], why: &str| {
-            let err = join(parts, tests, &targets, "c0", false).unwrap_err();
+            let err = join(parts, tests, &targets, "c0", &Args::default()).unwrap_err();
             assert!(err.contains(why), "{err}");
         };
         let changed = |change: &dyn Fn(&mut Part)| {
@@ -340,6 +380,25 @@ mod tests {
             &tests,
             "in the parts twice",
         );
+        refused(
+            changed(&|p| p.tests[0].adapter = Some("GPU tests run on adapter \"two\"".into())),
+            &tests,
+            "different adapters",
+        );
+        // Failed, then passed on a second try.
+        let again = || {
+            changed(&|p| {
+                let mut first = p.clone();
+                first.tests[1].failed = Some("no".into());
+                p.failed_before = first.failed_so_far();
+            })
+        };
+        refused(again(), &tests, "test:gpu two failed before it passed");
+        let filed = Args {
+            filed: vec!["two".into()],
+            ..Args::default()
+        };
+        assert!(join(again(), &tests, &targets, "c0", &filed).is_ok());
         // Without an adapter, or without the profile, a crate's tests pass and count nothing.
         refused(
             changed(&|p| p.tests.iter_mut().for_each(|t| t.counted = false)),

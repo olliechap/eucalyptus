@@ -5146,13 +5146,17 @@ commits, a part with a failed test, and a set that leaves out a listed test. A r
 **Built.**
 - `--full --part <dir>` runs the crates one after another and writes `<dir>/<crate>.json` as each one ends: the
   commit, how long it took, and what each test made. Run again, it does the crates that have no part yet, or one
-  with a failed test. `--crates a,b` names some. It runs only on a tree with no changes.
+  with a failed test. `--crates a,b` names some. It runs only on a tree with no changes, read before the build
+  and again after it and after each crate.
 - `--full --join <dir>` runs no test. It lists the tests, takes their results from the parts
   (`xtask/src/web_storage/parts.rs`) and goes on in the code a run in one go uses, so the report, `--out` and
   `--update` are the same. Besides the refusals above it refuses a test that is in a part and no longer listed, a
-  part of the other mode (`--native`), and a part with no counting device from a crate that has targets.
-- Both build only the crates' own test programs, by name (VER-78), not the workspace's 1,100. For that
-  `euc_platform`'s `a11y` test target is now `platform_a11y`.
+  part of the other mode (`--native`), parts from different adapters, and a part with no counting device from a
+  crate that has targets. A test that failed and then passed at the same commit stays in its part, and the join
+  refuses it until its failure is filed and `--filed <test>` names it.
+- Both build only the crates' own test programs, by name (VER-78), not the workspace's 1,100: those whose
+  features a build of the whole workspace turns on, whichever member asks for them (`cargo metadata`'s resolve).
+  They are the 288 that a run in one go builds, and the run fails if cargo leaves one out.
 
 **Done when.** A full run in parts has passed on main, no part over 90 minutes on 4 cores.
 
