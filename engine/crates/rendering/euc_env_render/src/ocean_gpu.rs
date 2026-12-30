@@ -25,7 +25,7 @@ use crate::ocean::{
     GRID_COLUMNS, GRID_ROWS, OCEAN_UNIFORM_BYTES,
 };
 use crate::ocean_detail::{Detail, DetailDraw, DetailSea, ANISOTROPY, DETAIL_REACH_M};
-use crate::ocean_foam::{fold_wgsl, map_consts, Foam, FoamView, FOAM_DRAW_WGSL};
+use crate::ocean_foam::{fold_wgsl, map_consts, sea_foam_wgsl, Foam, FoamView, FOAM_DRAW_WGSL};
 use crate::sea_mask::SEA_KEPT_OUT_WGSL;
 use crate::settings::WaterQuality;
 use crate::water::Foot;
@@ -77,6 +77,9 @@ struct OceanView {
     foam: vec4<f32>,
     // The middle of the first texel of the view's map of foam from the anchor, and its place there.
     foam_map: vec4<f32>,
+    // The way the wind blows over the sea now, then over the one it turns from, and where the anchor
+    // is on the foam's pattern along and across it.
+    streaks: array<vec4<f32>, 2>,
     // The corner of the mask of what the sea stays out of from the anchor, and its texels a metre.
     mask: vec4<f32>,
     // The falls into the sea, `counts.w` of them, as lakes have them.
@@ -341,10 +344,10 @@ fn draw_wgsl(quality: WaterQuality, masked: bool) -> String {
         "{WATER_SIN_COS_WGSL}{OCEAN_SURFACE_WGSL}\
          const GRID_COLUMNS: u32 = {GRID_COLUMNS}u;\nconst GRID_ROWS: u32 = {GRID_ROWS}u;\n\
          const DETAIL_ANISOTROPY: f32 = {ANISOTROPY}.0;\nconst DETAIL_REACH: f32 = {DETAIL_REACH_M};\n\
-         {OCEAN_LOST_WGSL}{OCEAN_DETAIL_WGSL}{}{}{falls}{WATER_FOAM_RUNNING_WGSL}{FOAM_DRAW_WGSL}{draw}",
+         {OCEAN_LOST_WGSL}{OCEAN_DETAIL_WGSL}{}{}{falls}{WATER_FOAM_RUNNING_WGSL}{}{FOAM_DRAW_WGSL}{draw}",
         map_consts(),
         fold_wgsl(),
-
+        sea_foam_wgsl(),
     );
     surface_wgsl(&surface, quality, false)
 }

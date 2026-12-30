@@ -186,7 +186,8 @@ fn main() {
             eprintln!("       {}", web_budget::USAGE);
             eprintln!("       cargo run -p xtask -- wasm-test");
             eprintln!(
-                "       cargo run -p xtask -- web-storage [--full] [--native] [--out <file>]"
+                "       cargo run -p xtask -- web-storage [--full [--part <dir> [--crates <a,b>] \
+                 | --join <dir> [--filed <test,test>]]] [--native] [--out <file>]"
             );
             std::process::exit(2);
         }

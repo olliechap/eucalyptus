@@ -16,7 +16,9 @@
 //!   process a test, and logs the pipelines each one creates. From that it picks the cheapest
 //!   tests that together create every (label, signature) pair, and checks that
 //!   `ci/web-storage-targets.ron` still covers them: if it does not, it fails and prints the
-//!   new cover. About 45 minutes; required at each rendering done-sweep and before VER-32.
+//!   new cover. Over 2 hours on 4 cores; required at each rendering done-sweep and before VER-32.
+//!   `--full --part <dir> [--crates a,b]` runs it a crate at a time and can be stopped and run
+//!   again, and `--full --join <dir>` ends the run from the parts, with `--update` too (VER-79).
 //! - `xtask web-storage`, the pre-merge step, runs the tests in `ci/web-storage-targets.ron`
 //!   and, one process a test, the tests a change reaches (VER-51,
 //!   `reviews/ver51-design-ruling.md`): every test of the 19 crates whose body the diff against
@@ -59,6 +61,7 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 
 mod changed;
+mod parts;
 mod scan;
 
 /// The crates whose tests make a renderer: the RHI-35 audit's 16, and the three G1 found
@@ -898,20 +901,65 @@ pub fn render_features(root: &Path) -> BTreeSet<String> {
         .collect()
 }
 
-/// G1: the crates with a normal dependency on `euc_renderer` whose tests make a device and that
-/// are neither in [`CRATES`] nor exempt in the targets file.
+/// The workspace's packages as `cargo metadata` has them, each with the features a build of the whole
+/// workspace turns on in it, whoever asks for them, under [`FEATURES_ON`].
 fn metadata(cargo: &OsStr, root: &Path) -> Result<serde_json::Value, String> {
-    let output = Command::new(cargo)
-        .args(["metadata", "--no-deps", "--format-version", "1"])
-        .current_dir(root)
-        .stderr(Stdio::inherit())
-        .output()
+    let ask = |args: &[&str]| {
+        let output = Command::new(cargo)
+            .args(args)
+            .current_dir(root)
+            .stderr(Stdio::inherit())
+            .output()
+            .map_err(|err| format!("web-storage: cargo {}: {err}", args[0]))?;
+        if !output.status.success() {
+            return Err(format!("web-storage: cargo {} failed", args[0]));
+        }
+        Ok(output.stdout)
+    };
+    let version = ask(&["-vV"])?;
+    let version = String::from_utf8_lossy(&version);
+    let host = (version.lines())
+        .find_map(|line| line.strip_prefix("host: "))
+        .ok_or("web-storage: cargo -vV names no host")?;
+    let out = ask(&[
+        "metadata",
+        "--format-version",
+        "1",
+        "--filter-platform",
+        host,
+    ])?;
+    let all: serde_json::Value = serde_json::from_slice(&out)
         .map_err(|err| format!("web-storage: cargo metadata: {err}"))?;
-    if !output.status.success() {
-        return Err("web-storage: cargo metadata failed".into());
+    Ok(with_features(all))
+}
+
+/// Where [`with_features`] puts a package's features.
+const FEATURES_ON: &str = "features_on";
+
+/// `cargo metadata`'s output cut to the workspace's packages, with each one's resolved features.
+fn with_features(mut all: serde_json::Value) -> serde_json::Value {
+    let members = all["workspace_members"].take();
+    let members = members.as_array().map_or(&[][..], Vec::as_slice);
+    let mut on: BTreeMap<String, serde_json::Value> = BTreeMap::new();
+    for node in all["resolve"]["nodes"].as_array_mut().into_iter().flatten() {
+        if let Some(id) = node["id"].as_str().map(str::to_string) {
+            on.insert(id, node["features"].take());
+        }
     }
-    serde_json::from_slice(&output.stdout)
-        .map_err(|err| format!("web-storage: cargo metadata: {err}"))
+    let packages = match all["packages"].take() {
+        serde_json::Value::Array(packages) => packages,
+        _ => Vec::new(),
+    };
+    let packages: Vec<serde_json::Value> = packages
+        .into_iter()
+        .filter(|package| members.contains(&package["id"]))
+        .map(|mut package| {
+            let features = package["id"].as_str().and_then(|id| on.remove(id));
+            package[FEATURES_ON] = features.unwrap_or_default();
+            package
+        })
+        .collect();
+    serde_json::json!({ "packages": packages })
 }
 
 /// VER-51 condition 6: a string literal starting `test.` in the non-test code (outside test code
@@ -1022,6 +1070,15 @@ pub struct Args {
     pub update: bool,
     /// The run's log, named in the targets file's header; `--full --update` needs it.
     pub log: Option<String>,
+    /// `--full` a crate at a time, writing each one's part to this directory ([`parts`]).
+    pub part: Option<PathBuf>,
+    /// The crates `--part` runs; all when empty.
+    pub crates: Vec<String>,
+    /// `--full` from the parts in this directory.
+    pub join: Option<PathBuf>,
+    /// Tests that failed and then passed at the parts' commit and whose failure is filed: `--join`
+    /// takes them, and says so.
+    pub filed: Vec<String>,
 }
 
 impl Args {
@@ -1038,8 +1095,51 @@ impl Args {
                 "--base" => parsed.base = Some(args.next().ok_or("--base needs a ref")?),
                 "--update" => parsed.update = true,
                 "--log" => parsed.log = Some(args.next().ok_or("--log needs a file")?),
+                "--part" => {
+                    parsed.part = Some(PathBuf::from(
+                        args.next().ok_or("--part needs a directory")?,
+                    ))
+                }
+                "--join" => {
+                    parsed.join = Some(PathBuf::from(
+                        args.next().ok_or("--join needs a directory")?,
+                    ))
+                }
+                "--filed" => {
+                    let list = args
+                        .next()
+                        .ok_or("--filed needs tests, with commas between")?;
+                    parsed.filed = list.split(',').map(str::to_string).collect();
+                }
+                "--crates" => {
+                    let list = args
+                        .next()
+                        .ok_or("--crates needs names, with commas between")?;
+                    parsed.crates = list.split(',').map(str::to_string).collect();
+                }
                 other => return Err(format!("web-storage: unknown argument {other}")),
             }
+        }
+        let parts = parsed.part.is_some() || parsed.join.is_some();
+        if parts && !parsed.full {
+            return Err("web-storage: --part and --join are of a --full run".into());
+        }
+        if parsed.part.is_some() && (parsed.join.is_some() || parsed.update || parsed.out.is_some())
+        {
+            return Err(
+                "web-storage: --part only runs tests; give --update and --out to --join".into(),
+            );
+        }
+        if !parsed.crates.is_empty() && parsed.part.is_none() {
+            return Err("web-storage: --crates goes with --part".into());
+        }
+        if !parsed.filed.is_empty() && parsed.join.is_none() {
+            return Err("web-storage: --filed goes with --join".into());
+        }
+        if let Some(name) = parsed.crates.iter().find(|n| !CRATES.contains(&n.as_str())) {
+            return Err(format!(
+                "web-storage: {name} is not one of the step's crates"
+            ));
         }
         if parsed.full && parsed.update && parsed.log.is_none() {
             return Err("web-storage: --full --update needs --log <the run's log>".into());
@@ -1060,20 +1160,10 @@ struct Binary {
     manifest_dir: PathBuf,
 }
 
-/// The features a package has on by default, from its `cargo metadata` entry.
-fn default_features(package: &serde_json::Value) -> BTreeSet<&str> {
-    let mut on = BTreeSet::new();
-    let mut next = vec!["default"];
-    while let Some(feature) = next.pop() {
-        // `dep:x` and `x/y` are no features of the package itself.
-        let Some(turns_on) = package["features"][feature].as_array() else {
-            continue;
-        };
-        if on.insert(feature) {
-            next.extend(turns_on.iter().filter_map(|f| f.as_str()));
-        }
-    }
-    on
+/// The features a build of the whole workspace turns on in `package`, of [`metadata`].
+fn features_on(package: &serde_json::Value) -> BTreeSet<&str> {
+    let on = package[FEATURES_ON].as_array().into_iter().flatten();
+    on.filter_map(|feature| feature.as_str()).collect()
 }
 
 /// The `cargo test --workspace` arguments that build the `wanted` (package, target) pairs and as
@@ -1090,7 +1180,7 @@ fn selection(
     // Each test name: the packages with a target of that name, and whether each can be built.
     let mut named: BTreeMap<&str, Vec<(&str, bool)>> = BTreeMap::new();
     for package in metadata["packages"].as_array().into_iter().flatten() {
-        let on = default_features(package);
+        let on = features_on(package);
         for target in package["targets"].as_array().into_iter().flatten() {
             let is_test = target["kind"]
                 .as_array()
@@ -1134,6 +1224,29 @@ fn selection(
         args.push("--lib".into());
     }
     Ok(args)
+}
+
+/// The (package, target) pairs of [`CRATES`]' unit and integration tests that
+/// `cargo test --workspace` builds.
+fn test_programs(metadata: &serde_json::Value) -> BTreeSet<(String, String)> {
+    let mut programs = BTreeSet::new();
+    for package in metadata["packages"].as_array().into_iter().flatten() {
+        let Some(name) = package["name"].as_str().filter(|n| CRATES.contains(n)) else {
+            continue;
+        };
+        let on = features_on(package);
+        programs.insert((name.to_string(), "lib".to_string()));
+        for target in package["targets"].as_array().into_iter().flatten() {
+            let is_test = (target["kind"].as_array())
+                .is_some_and(|kinds| kinds.iter().any(|kind| kind == "test"));
+            let builds = (target["required-features"].as_array().into_iter().flatten())
+                .all(|f| f.as_str().is_some_and(|f| on.contains(f)));
+            if let Some(target) = target["name"].as_str().filter(|_| is_test && builds) {
+                programs.insert((name.to_string(), format!("test:{target}")));
+            }
+        }
+    }
+    programs
 }
 
 /// Builds the workspace's test binaries as ci's test step does (nothing compiles after it), only
@@ -1234,11 +1347,14 @@ fn list(binary: &Binary) -> Result<Vec<String>, String> {
 }
 
 /// What one process of a test binary did.
+#[derive(Debug)]
 struct Ran {
     time: Duration,
     logged: Vec<Logged>,
     counted: bool,
     profiled: bool,
+    /// The harness's line on the adapter, if the process made a device.
+    adapter: Option<String>,
     failed: Option<String>,
 }
 
@@ -1263,8 +1379,126 @@ fn run_tests(binary: &Binary, names: &[String], native: bool) -> Result<Ran, Str
         logged: stderr.lines().filter_map(parse_line).collect(),
         counted: adapter.is_some_and(|line| line.contains(COUNTING_NOTE)),
         profiled: adapter.is_some_and(|line| line.contains(PROFILE_NOTE)),
+        adapter: adapter.map(str::to_string),
         failed,
     })
+}
+
+/// [`run_tests`], with a line for the log.
+fn run_and_say(binary: &Binary, names: &[String], native: bool) -> Result<Ran, String> {
+    let ran = run_tests(binary, names, native)?;
+    println!(
+        "web-storage: {} {} {} in {:.1}s, {} pipelines{}",
+        binary.package,
+        binary.target,
+        if names.len() == 1 {
+            names[0].clone()
+        } else {
+            format!("({} tests)", names.len())
+        },
+        ran.time.as_secs_f64(),
+        ran.logged.len(),
+        if ran.failed.is_some() { ", FAILED" } else { "" }
+    );
+    Ok(ran)
+}
+
+/// Every test of `binaries`, in their order.
+fn every_test(binaries: &[Binary]) -> Result<Vec<(Binary, TestId)>, String> {
+    let mut tests = Vec::new();
+    for binary in binaries {
+        for name in list(binary)? {
+            let id = TestId {
+                package: binary.package.clone(),
+                target: binary.target.clone(),
+                name,
+            };
+            tests.push((binary.clone(), id));
+        }
+    }
+    Ok(tests)
+}
+
+/// `--full --part`: the tests of each crate asked for that has no good part in `dir` yet (VER-79).
+fn run_parts(
+    root: &Path,
+    dir: &Path,
+    binaries: &[Binary],
+    commit: &str,
+    args: &Args,
+) -> Result<String, String> {
+    let native = args.native;
+    let asked = |package: &str| args.crates.is_empty() || args.crates.iter().any(|c| c == package);
+    let (mut ran, mut kept, mut failed) = (0, 0, Vec::new());
+    for package in CRATES.iter().filter(|package| asked(package)) {
+        // What failed at this commit stays in the part, whatever a later try does.
+        let mut failed_before = BTreeSet::new();
+        if let Some(old) = parts::Part::read(dir, package)? {
+            let same = old.commit == commit && old.native == native;
+            if same && old.failures() == 0 {
+                println!("web-storage: {package} has its part");
+                kept += 1;
+                continue;
+            }
+            if same {
+                failed_before = old.failed_so_far();
+            }
+            println!(
+                "web-storage: {package}'s part is made again: it is of {}{}, with {} failed tests",
+                old.commit,
+                if old.native { ", native" } else { "" },
+                old.failures()
+            );
+        }
+        let of_crate: Vec<Binary> = binaries
+            .iter()
+            .filter(|b| b.package == *package)
+            .cloned()
+            .collect();
+        let tests = every_test(&of_crate)?;
+        println!("web-storage: {package}, {} tests", tests.len());
+        let started = Instant::now();
+        let results = parallel(tests.clone(), move |(binary, test)| {
+            run_and_say(&binary, &[test.name], native)
+        });
+        let mut part = parts::Part {
+            package: package.to_string(),
+            commit: commit.to_string(),
+            native,
+            secs: started.elapsed().as_secs_f64(),
+            failed_before,
+            tests: Vec::new(),
+        };
+        for ((_, test), result) in tests.iter().zip(results) {
+            let result = result?;
+            if let Some(tail) = &result.failed {
+                failed.push(format!("{}:\n{tail}", test.invocation()));
+            }
+            part.tests.push(parts::PartTest::new(test, &result));
+        }
+        still_at(root, commit, &format!("{package}'s tests"))?;
+        let path = part.write(dir)?;
+        println!(
+            "web-storage: {package} in {:.0}s, written to {}",
+            part.secs,
+            path.display()
+        );
+        ran += 1;
+    }
+    if failed.is_empty() {
+        Ok(format!(
+            "web-storage ok (--part): {ran} crates run and {kept} kept in {}; `--full --join` \
+             checks them once all {} are there",
+            dir.display(),
+            CRATES.len()
+        ))
+    } else {
+        Err(format!(
+            "web-storage: {} tests failed:\n{}",
+            failed.len(),
+            failed.join("\n\n")
+        ))
+    }
 }
 
 /// Runs `jobs` on [`jobs()`] threads, in order of the returned results.
@@ -1809,6 +2043,57 @@ fn head_state(root: &Path) -> (String, bool) {
     (head, dirty)
 }
 
+/// The commit a run in parts is of (VER-79). Its programs and results are of no commit if the tree
+/// holds changes.
+fn clean_head(root: &Path) -> Result<String, String> {
+    match head_state(root) {
+        (commit, _) if commit.is_empty() => {
+            Err("web-storage: git names no commit, and a part is of one".into())
+        }
+        (_, true) => Err("web-storage: a run in parts needs a tree with no changes".into()),
+        (commit, false) => Ok(commit),
+    }
+}
+
+/// That the tree is still `commit`'s after `what`.
+fn still_at(root: &Path, commit: &str, what: &str) -> Result<(), String> {
+    match clean_head(root) {
+        Ok(now) if now == commit => Ok(()),
+        _ => Err(format!(
+            "web-storage: the tree changed during {what}, so this is no part of {commit}'s run"
+        )),
+    }
+}
+
+/// Refuses a directory for parts that would change the tree they need unchanged.
+fn parts_dir_is_apart(root: &Path, dir: &Path) -> Result<(), String> {
+    let git = |args: &[&str]| {
+        let output = Command::new("git").args(args).current_dir(root).output();
+        output.map_err(|err| format!("web-storage: git: {err}"))
+    };
+    let whole = root.join(dir);
+    // The nearest directory that is there already.
+    let real = (whole.ancestors())
+        .find_map(|at| at.canonicalize().ok())
+        .ok_or("web-storage: --part has no such path")?;
+    let top = git(&["rev-parse", "--show-toplevel"])?;
+    let top = PathBuf::from(String::from_utf8_lossy(&top.stdout).trim());
+    let top = top.canonicalize().unwrap_or(top);
+    if !real.starts_with(&top) {
+        return Ok(());
+    }
+    let file = whole.join("part.json");
+    let ignored = git(&["check-ignore", "-q", &file.to_string_lossy()])?;
+    if ignored.status.success() {
+        return Ok(());
+    }
+    Err(format!(
+        "web-storage: {} is in the repository and git does not ignore it, so the first part would \
+         change the tree the others need: give a directory outside",
+        dir.display()
+    ))
+}
+
 /// What a job is for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Job {
@@ -1846,21 +2131,49 @@ pub fn run(root: &Path, cargo: &OsStr, args: &Args) -> Result<String, String> {
         .clone()
         .unwrap_or_else(|| DEFAULT_BASE.to_string());
     let touched = touched(root, &base)?;
+    let in_parts = args.part.is_some() || args.join.is_some();
+    // Read before the build: a part is of the commit its programs were built from.
+    let commit = if in_parts {
+        clean_head(root)?
+    } else {
+        String::new()
+    };
+    if let Some(dir) = &args.part {
+        parts_dir_is_apart(root, dir)?;
+    }
     let started = Instant::now();
-    let select = if args.full {
+    let mut unbuilt = BTreeSet::new();
+    let select = if args.full && !in_parts {
         Vec::new()
     } else {
-        let mut wanted = touched.programs();
-        wanted.extend(targets.programs());
+        let wanted = if args.full {
+            unbuilt = test_programs(&metadata);
+            unbuilt.clone()
+        } else {
+            let mut wanted = touched.programs();
+            wanted.extend(targets.programs());
+            wanted
+        };
         selection(&metadata, &wanted).unwrap_or_else(|name| {
             println!(
-                "web-storage: a test target named {name} needs a feature that is off by default, \
+                "web-storage: a test target named {name} needs a feature that is off, \
                  so cargo refuses the name and every test program is built (VER-78)"
             );
             Vec::new()
         })
     };
     let binaries = build(cargo, root, &select)?;
+    if in_parts {
+        still_at(root, &commit, "the build")?;
+        for binary in &binaries {
+            unbuilt.remove(&(binary.package.clone(), binary.target.clone()));
+        }
+        if !unbuilt.is_empty() {
+            return Err(format!(
+                "web-storage: cargo built no program for {unbuilt:?}"
+            ));
+        }
+    }
     let built = started.elapsed();
     println!(
         "web-storage: {} test binaries of {} crates built or found in {}s",
@@ -1896,6 +2209,9 @@ pub fn run(root: &Path, cargo: &OsStr, args: &Args) -> Result<String, String> {
             helpers.iter().cloned().collect::<Vec<_>>().join(", ")
         );
     }
+    if let Some(dir) = &args.part {
+        return run_parts(root, dir, &binaries, &commit, args);
+    }
     let started = Instant::now();
     let native = args.native;
 
@@ -1903,15 +2219,8 @@ pub fn run(root: &Path, cargo: &OsStr, args: &Args) -> Result<String, String> {
     // targets one a process (in --update) and the changed tests one a process.
     let mut jobs: Vec<(Binary, Vec<String>, Job)> = Vec::new();
     if args.full {
-        for binary in &binaries {
-            for name in list(binary)? {
-                let id = TestId {
-                    package: binary.package.clone(),
-                    target: binary.target.clone(),
-                    name: name.clone(),
-                };
-                jobs.push((binary.clone(), vec![name], Job::Alone(id)));
-            }
+        for (binary, id) in every_test(&binaries)? {
+            jobs.push((binary, vec![id.name.clone()], Job::Alone(id)));
         }
     } else {
         let mut by_binary: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
@@ -1956,30 +2265,37 @@ pub fn run(root: &Path, cargo: &OsStr, args: &Args) -> Result<String, String> {
         }
     }
     let test_count: usize = jobs.iter().map(|(_, names, _)| names.len()).sum();
-    println!(
-        "web-storage: running {test_count} tests in {} processes ({mode}, {} at a time)",
-        jobs.len(),
-        self::jobs()
-    );
-    let results = parallel(jobs.clone(), move |(binary, names, _)| {
-        let ran = run_tests(&binary, &names, native);
-        if let Ok(ran) = &ran {
-            println!(
-                "web-storage: {} {} {} in {:.1}s, {} pipelines{}",
-                binary.package,
-                binary.target,
-                if names.len() == 1 {
-                    names[0].clone()
-                } else {
-                    format!("({} tests)", names.len())
-                },
-                ran.time.as_secs_f64(),
-                ran.logged.len(),
-                if ran.failed.is_some() { ", FAILED" } else { "" }
-            );
+    let mut joined = None;
+    let results: Vec<Result<Ran, String>> = if let Some(dir) = &args.join {
+        let mut found = Vec::new();
+        for package in CRATES {
+            found.extend(parts::Part::read(dir, package)?);
         }
-        ran
-    });
+        println!(
+            "web-storage: {test_count} tests from {} parts in {} ({mode})",
+            found.len(),
+            dir.display()
+        );
+        let tests: Vec<TestId> = jobs
+            .iter()
+            .filter_map(|(_, _, job)| match job {
+                Job::Alone(test) => Some(test.clone()),
+                Job::Grouped => None,
+            })
+            .collect();
+        let (results, took) = parts::join(found, &tests, &target_set, &commit, args)?;
+        joined = Some(took);
+        results.into_iter().map(Ok).collect()
+    } else {
+        println!(
+            "web-storage: running {test_count} tests in {} processes ({mode}, {} at a time)",
+            jobs.len(),
+            self::jobs()
+        );
+        parallel(jobs.clone(), move |(binary, names, _)| {
+            run_and_say(&binary, &names, native)
+        })
+    };
 
     // Per-test runs (--full, the changed tests, and the targets in --update) and the pairs the
     // targets made as the pre-merge step runs them.
@@ -2017,7 +2333,12 @@ pub fn run(root: &Path, cargo: &OsStr, args: &Args) -> Result<String, String> {
         }
         logged.extend(ran.logged);
     }
-    let elapsed = started.elapsed();
+    let filed = if args.filed.is_empty() {
+        String::new()
+    } else {
+        format!("; failed once and filed: {}", args.filed.join(", "))
+    };
+    let elapsed = joined.unwrap_or_else(|| started.elapsed());
     if !failures.is_empty() {
         return Err(format!(
             "web-storage: {} test processes failed ({mode}):\n{}",
@@ -2316,8 +2637,12 @@ pub fn run(root: &Path, cargo: &OsStr, args: &Args) -> Result<String, String> {
     if problems.is_empty() {
         Ok(format!(
             "web-storage ok ({mode}{}{}): {} pipelines in {test_count} tests, {} over 8 storage \
-             buffers in a stage{}, in {}s{base_note}",
-            if args.full { ", full" } else { "" },
+             buffers in a stage{}, in {}s{base_note}{filed}",
+            match (args.full, &args.join) {
+                (true, None) => ", full",
+                (true, Some(_)) => ", full, joined",
+                (false, _) => "",
+            },
             if args.update { ", update" } else { "" },
             found.len(),
             over.len(),
@@ -2361,14 +2686,14 @@ mod tests {
     #[test]
     fn the_step_builds_only_the_programs_it_runs() {
         let metadata = serde_json::json!({ "packages": [
-            { "name": "a", "features": { "default": ["world"], "world": ["dep:x"], "extra": [] },
+            { "name": "a", "features_on": ["default", "world"],
               "targets": [
                 { "name": "a", "kind": ["lib"] },
                 { "name": "gpu", "kind": ["test"] },
                 { "name": "page", "kind": ["test"], "required-features": ["world"] },
                 { "name": "both", "kind": ["test"] },
                 { "name": "demo", "kind": ["example"] } ] },
-            { "name": "b", "features": { "extra": [] }, "targets": [
+            { "name": "b", "features_on": [], "targets": [
                 { "name": "gpu", "kind": ["test"] },
                 { "name": "both", "kind": ["test"], "required-features": ["extra"] } ] } ] });
         let select = |list: &[(&str, &str)]| selection(&metadata, &wanted(list));
@@ -2398,13 +2723,20 @@ mod tests {
         let args = selection(&metadata, &targets.programs()).unwrap_or_else(|name| {
             panic!(
                 "{TARGETS} runs a test target named {name}, and a crate has one of that name \
-                 behind a feature that is off by default; rename that one"
+                 behind a feature that is off; rename that one"
             )
         });
         for (_, target) in targets.programs() {
             if let Some(name) = target.strip_prefix("test:") {
                 assert!(args.iter().any(|arg| arg == name), "{name} is not built");
             }
+        }
+        // And a run in parts (VER-79), all it runs.
+        if let Err(name) = selection(&metadata, &test_programs(&metadata)) {
+            panic!(
+                "a crate the step covers has a test target named {name}, and another has one of \
+                 that name behind a feature that is off; rename that one"
+            );
         }
     }
 
@@ -2929,6 +3261,106 @@ mod tests {
         )
         .unwrap();
         assert_eq!(args.log.as_deref(), Some("a.log"));
+    }
+
+    #[test]
+    fn arguments_of_a_run_in_parts() {
+        let parse = |line: &str| Args::parse(line.split(' ').map(String::from).collect());
+        let args = parse("--full --part d --crates euc_ui,euc_vfx --native").unwrap();
+        assert_eq!(args.part, Some(PathBuf::from("d")));
+        assert_eq!(args.crates, ["euc_ui", "euc_vfx"]);
+        assert!(args.native);
+        let args =
+            parse("--full --join d --update --log a.log --out x.txt --filed a::b,c").unwrap();
+        assert!(args.join == Some(PathBuf::from("d")) && args.update);
+        assert_eq!(args.filed, ["a::b", "c"]);
+        for refused in [
+            "--part d",
+            "--join d",
+            "--full --part d --join d",
+            "--full --part d --update --log a.log",
+            "--full --part d --out x.txt",
+            "--full --crates euc_ui",
+            "--full --part d --filed a",
+            "--full --join d --crates euc_ui",
+            "--full --part d --crates euc_math",
+            "--full --part",
+        ] {
+            assert!(parse(refused).is_err(), "{refused}");
+        }
+    }
+
+    /// A run in parts builds the test programs of the crates that a build of the whole workspace has:
+    /// one behind a feature too, if another member turns that on.
+    #[test]
+    fn the_programs_of_a_run_in_parts() {
+        let metadata = with_features(serde_json::json!({
+            "workspace_members": ["ui 0.1", "math 0.1"],
+            "resolve": { "nodes": [
+                { "id": "ui 0.1", "features": ["default", "mono-font", "world"] },
+                { "id": "math 0.1", "features": [] },
+                { "id": "dep 1.0", "features": ["std"] } ] },
+            "packages": [
+                { "id": "ui 0.1", "name": "euc_ui",
+                  "features": { "default": ["world"], "world": [], "mono-font": [], "extra": [] },
+                  "targets": [
+                    { "name": "euc_ui", "kind": ["lib"] },
+                    { "name": "gpu", "kind": ["test"] },
+                    { "name": "page", "kind": ["test"], "required-features": ["world"] },
+                    { "name": "font", "kind": ["test"], "required-features": ["mono-font"] },
+                    { "name": "steam", "kind": ["test"], "required-features": ["extra"] },
+                    { "name": "demo", "kind": ["example"] } ] },
+                { "id": "dep 1.0", "name": "euc_vfx", "features": {}, "targets": [
+                    { "name": "euc_vfx", "kind": ["lib"] } ] },
+                { "id": "math 0.1", "name": "euc_math", "features": {}, "targets": [
+                    { "name": "euc_math", "kind": ["lib"] },
+                    { "name": "det", "kind": ["test"] } ] } ] }));
+        let wanted: Vec<(String, String)> = test_programs(&metadata).into_iter().collect();
+        let found: Vec<(&str, &str)> = (wanted.iter())
+            .map(|(package, target)| (package.as_str(), target.as_str()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("euc_ui", "lib"),
+                ("euc_ui", "test:font"),
+                ("euc_ui", "test:gpu"),
+                ("euc_ui", "test:page")
+            ]
+        );
+    }
+
+    /// A part is of a commit with nothing on top, and is not written where it would be on top.
+    #[test]
+    fn a_part_needs_a_clean_commit() {
+        let scratch = euc_verify_harness::scratch_dir("web_storage_git");
+        let dir = scratch.to_path_buf();
+        assert!(clean_head(&dir).unwrap_err().contains("names no commit"));
+        let git = |args: &[&str]| {
+            let who = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+            let ran = Command::new("git")
+                .args(who)
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .current_dir(&dir)
+                .output()
+                .unwrap();
+            assert!(ran.status.success(), "{ran:?}");
+        };
+        git(&["init", "-q"]);
+        std::fs::write(dir.join(".gitignore"), "target/\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "one"]);
+        let commit = clean_head(&dir).unwrap();
+        still_at(&dir, &commit, "it").unwrap();
+        parts_dir_is_apart(&dir, Path::new("target/parts")).unwrap();
+        parts_dir_is_apart(&dir, &std::env::temp_dir()).unwrap();
+        assert!(parts_dir_is_apart(&dir, Path::new("parts")).is_err());
+        std::fs::write(dir.join("new"), "").unwrap();
+        assert!(clean_head(&dir).is_err() && still_at(&dir, &commit, "it").is_err());
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "two"]);
+        assert!(clean_head(&dir).is_ok() && still_at(&dir, &commit, "it").is_err());
     }
 
     /// A crate in memory: `(path under the crate, text)`.

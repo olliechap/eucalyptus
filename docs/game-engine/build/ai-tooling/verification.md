@@ -5127,7 +5127,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | VER-42 | todo |
+| P5 | S | VER-42 | review |
 
 **Goal.** `xtask web-storage --full` runs 3,390 tests, one process each. In a cloud session on 4 cores it was stopped
 at 2 hours after 2,129 of them (2026-12-29, PR 1218), and no session there may run one command for longer. So
@@ -5143,7 +5143,52 @@ commits, a part with a failed test, and a set that leaves out a listed test. A r
 
 **Tests.** Parts joined give the same report and targets file as one run, over a small set. Each refusal above.
 
+**Built.**
+- `--full --part <dir>` runs the crates one after another and writes `<dir>/<crate>.json` as each one ends: the
+  commit, how long it took, and what each test made. Run again, it does the crates that have no part yet, or one
+  with a failed test. `--crates a,b` names some. It runs only on a tree with no changes, read before the build
+  and again after it and after each crate.
+- `--full --join <dir>` runs no test. It lists the tests, takes their results from the parts
+  (`xtask/src/web_storage/parts.rs`) and goes on in the code a run in one go uses, so the report, `--out` and
+  `--update` are the same. Besides the refusals above it refuses a test that is in a part and no longer listed, a
+  part of the other mode (`--native`), parts from different adapters, and a part with no counting device from a
+  crate that has targets. A test that failed and then passed at the same commit stays in its part, and the join
+  refuses it until its failure is filed and `--filed <test>` names it.
+- Both build only the crates' own test programs, by name (VER-78), not the workspace's 1,100: those whose
+  features a build of the whole workspace turns on, whichever member asks for them (`cargo metadata`'s resolve).
+  They are the 288 that a run in one go builds, and the run fails if cargo leaves one out.
+
+**Full run (2026-12-30).** At `ab6b4c676`, on 4 cores and lavapipe, every part and the join: 3,399 tests of the 19
+crates, none failed; 751 pipelines, none over 8 storage buffers in a stage; `ci/web-storage-targets.ron` still
+covers them all and is unchanged. The tests took 7,846 s, the longest part 1,791 s (`euc_lighting`). Logs searched
+for `FAILED` before the join, with nothing found: `ws_run1` and `ws_run2`, stopped while building; `ws_run3`,
+stopped by the session's 2-hour limit in `euc_world_render` after 12 crates; `ws_run4`, the other 7. This is the run
+owed for PR 1218's packages, and this package's own, once the engine tree of that commit is on main
+(`reviews/p5/env35-42-ruling.md`, sixth addendum).
+
 **Done when.** A full run in parts has passed on main, no part over 90 minutes on 4 cores.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md) (Web budgets).
+
+### VER-80 A part keeps a failure from a run that was stopped
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | VER-79 | todo |
+
+**Goal.** A `web-storage --full --part` run that is killed in the middle of a crate writes no part, so a test that
+failed in it can pass on the next try and the join says nothing of the first. The same happens when a test's process
+cannot be started, and when a `--native` run takes the place of a part with failures. Filed by the review of VER-79
+(`reviews/p5/env35-42-ruling.md`, sixth addendum). Until then each try keeps its own log, and the logs of stopped
+tries are searched for `FAILED` before the join.
+
+**Read first.** VER-79; `xtask/src/web_storage.rs` (`run_parts`); `xtask/src/web_storage/parts.rs`.
+
+**Change.** Each failure is recorded in the parts directory as it happens, and `--join` reads it as `failed_before`.
+
+**Tests.** A crate stopped after a failure and run again is refused by the join.
+
+**Done when.** The test above passes.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (Web budgets).
 

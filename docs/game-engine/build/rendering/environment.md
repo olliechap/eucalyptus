@@ -4879,7 +4879,9 @@ from ENV-47's text once that has passed VER-23's look; it needs no new decision.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | ENV-32 | todo |
+| P5 | S | ENV-32 | review |
 
 **Scope.** Filed by the Decision Maker when the pictures of ENV-32 were judged (reviews/p5/env35-42-ruling.md, addendum of 2026-12-29). In strong wind the sea's foam reads as ice floes near the eye: solid patches metres across, even inside, with hard edges, because `water_foam` gives full cover where the fold is fully white. Foam on the sea keeps holes and strands inside a patch at any strength, thins into lace as it dries instead of turning an even grey, and tends to lie in streaks along the wind. The white share stays within the bounds of `a_stronger_wind_is_whiter`. A golden it moves goes back for a ruling. The foam of rivers and falls (ENV-40) keeps its bits.
+**Built.** `sea_foam` (`ocean_foam.rs`) takes `water_foam`'s place on the open sea: strands where three noises pass their middle, with holes of 80, 30 and 11 cm, bent and drawn out 2.2 times along the wind. A share `a` of white water has `a (1 - 0.35 a)` of itself in strands, so thin foam is all strands and wholly white water is a third holes, where bubbles make the water 12% white. Fresh foam goes by the small holes and drying foam by the wide ones. Holes finer than a pixel are left out one size at a time, so foam keeps its shapes about four times as far as before. While the sea turns to one with another wind, the two ways are mixed.
+**Tests.** `a_seas_foam_covers_its_share_and_keeps_its_holes`; `a_stronger_wind_is_whiter` also holds what is drawn to its bounds; the golden `ocean_gale` is new and `ocean_noon` moved. `sea_foam` alone is new shader text, so the foam of rivers and falls keeps its bits.
 **Spec.** [environment.md](../../modules/rendering/environment.md), "Water".

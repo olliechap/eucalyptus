@@ -18,7 +18,7 @@ use euc_math::{DVec3, Vec3, WorldPos};
 use euc_renderer::{Projection, View};
 
 use crate::ocean_detail::{DetailDraw, LAYERS, RES};
-use crate::ocean_foam::FoamAt;
+use crate::ocean_foam::{FoamAt, STREAK};
 use crate::water::{Foot, FOAM_CYCLE, MAX_FALLS};
 
 /// Grid cells away from the eye and across the view.
@@ -32,7 +32,7 @@ const PROJECTOR_LIFT_M: f64 = 10.0;
 /// Sets of waves the shader holds: the sea now and the one it is turning from.
 const SETS: usize = 2;
 /// `vec4`s of the `OceanView` uniform before its waves.
-const HEAD_VECS: usize = 23 + 2 * MAX_FALLS;
+const HEAD_VECS: usize = 25 + 2 * MAX_FALLS;
 pub(crate) const OCEAN_UNIFORM_BYTES: u64 = (HEAD_VECS + 2 * SETS * MAX_WAVES) as u64 * 16;
 
 const TAU: f64 = std::f64::consts::TAU;
@@ -348,6 +348,26 @@ pub(crate) struct SeaView<'a> {
     pub mask: Option<[f32; 4]>,
 }
 
+/// The way the wind blows over the sea now and over the one it turns from, and where `anchor` is on the
+/// foam's pattern: along the wind in units of [`STREAK`] metres, and across it.
+fn streaks(surface: &OceanSurface, anchor: [f64; 2]) -> [[f32; 4]; 2] {
+    let way = |s: &OceanWaveState| {
+        let wind = s.wind_sea?.wind.direction;
+        let (x, z) = (f64::from(wind.x), f64::from(wind.y));
+        let long = x.hypot(z);
+        (long > 0.0).then(|| [x / long, z / long])
+    };
+    // Foam lies as the wind left it on a sea that turns to one without any.
+    let from = (surface.from.as_ref()).and_then(|(from, _)| way(from));
+    let now = way(&surface.now).or(from).unwrap_or([1.0, 0.0]);
+    [now, from.unwrap_or(now)].map(|[x, z]| {
+        let along = (anchor[0] * x + anchor[1] * z) / STREAK;
+        let across = anchor[1] * x - anchor[0] * z;
+        let on = |v: f64| v.rem_euclid(FOAM_CYCLE) as f32;
+        [x as f32, z as f32, on(along), on(across)]
+    })
+}
+
 /// The `OceanView` uniform of `surface` for a view: `origin` is the scene's, and `sky` which sky
 /// it mirrors (`MirroredSky::code`). `detail` is the finest waves' layers, drawn only, and
 /// `of_view` what is the view's own.
@@ -412,6 +432,7 @@ pub(crate) fn ocean_uniform(
         gain,
     ]);
     lanes.push(of_view.foam.unwrap_or_default());
+    lanes.extend(streaks(surface, anchor));
     lanes.push(of_view.mask.unwrap_or_default());
     let feet = lanes.len();
     lanes.extend(of_view.feet.iter().flat_map(|foot| foot.lanes(anchor, 0)));
@@ -554,6 +575,39 @@ mod tests {
             .insert(WaterBodyId(1), WaterBody::new(WaterShape::Ocean))
             .unwrap();
         world
+    }
+
+    /// The foam's pattern stays where it is on the water as the anchor moves, far out too, and lies the
+    /// way each sea's wind blows. On a sea without a wind it stays as the last one left it.
+    #[test]
+    fn foam_lies_along_the_wind() {
+        let mut turning = sea(10.0).ocean_surface(4_321, 0.0).unwrap();
+        let [now, from] = streaks(&turning, [0.0; 2]);
+        assert_eq!([now, from], [[0.8, 0.6, 0.0, 0.0]; 2]);
+        let place = |anchor: [f64; 2], point: [f64; 2]| {
+            let [s, _] = streaks(&turning, anchor).map(|s| s.map(f64::from));
+            let q = [point[0] - anchor[0], point[1] - anchor[1]];
+            let along = (q[0] * s[0] + q[1] * s[1]) / STREAK + s[2];
+            [along, q[1] * s[0] - q[0] * s[1] + s[3]]
+        };
+        for far in [[0.0, 0.0], [90_000.0, -64_000.0]] {
+            let point = [far[0] + 12.5, far[1] - 31.0];
+            let a = place(far, point);
+            let b = place([far[0] + 40.0, far[1] + 8.0], point);
+            for (a, b) in a.into_iter().zip(b) {
+                let off = (a - b).rem_euclid(FOAM_CYCLE);
+                assert!(off.min(FOAM_CYCLE - off) < 1e-4, "{a} {b}");
+            }
+        }
+        let mut old = turning.now.clone();
+        if let Some(wind_sea) = &mut old.wind_sea {
+            wind_sea.wind.direction = Vec2::new(0.0, -1.0);
+        }
+        turning.from = Some((old, 0.5));
+        let ways = |s: &OceanSurface| streaks(s, [0.0; 2]).map(|s| [s[0], s[1]]);
+        assert_eq!(ways(&turning), [[0.8, 0.6], [0.0, -1.0]]);
+        turning.now.wind_sea = None;
+        assert_eq!(ways(&turning), [[0.0, -1.0]; 2]);
     }
 
     #[test]
