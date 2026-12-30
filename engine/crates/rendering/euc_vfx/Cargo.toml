@@ -49,6 +49,11 @@ euc_memory = { workspace = true }
 # The reserved-slot benches (VFX-21).
 euc_verify_harness = { workspace = true }
 
+# It counts allocations, so libtest does not run around it.
+[[test]]
+name = "sync_alloc"
+harness = false
+
 [lints.rust]
 unsafe_code = "forbid"
 
