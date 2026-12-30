@@ -5127,7 +5127,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | VER-42 | todo |
+| P5 | S | VER-42 | review |
 
 **Goal.** `xtask web-storage --full` runs 3,390 tests, one process each. In a cloud session on 4 cores it was stopped
 at 2 hours after 2,129 of them (2026-12-29, PR 1218), and no session there may run one command for longer. So
@@ -5142,6 +5142,17 @@ command joins the parts and does what `--full` and `--full --update` do now. It 
 commits, a part with a failed test, and a set that leaves out a listed test. A run in one go stays as it is.
 
 **Tests.** Parts joined give the same report and targets file as one run, over a small set. Each refusal above.
+
+**Built.**
+- `--full --part <dir>` runs the crates one after another and writes `<dir>/<crate>.json` as each one ends: the
+  commit, how long it took, and what each test made. Run again, it does the crates that have no part yet, or one
+  with a failed test. `--crates a,b` names some. It runs only on a tree with no changes.
+- `--full --join <dir>` runs no test. It lists the tests, takes their results from the parts
+  (`xtask/src/web_storage/parts.rs`) and goes on in the code a run in one go uses, so the report, `--out` and
+  `--update` are the same. Besides the refusals above it refuses a test that is in a part and no longer listed, a
+  part of the other mode (`--native`), and a part with no counting device from a crate that has targets.
+- Both build only the crates' own test programs, by name (VER-78), not the workspace's 1,100. For that
+  `euc_platform`'s `a11y` test target is now `platform_a11y`.
 
 **Done when.** A full run in parts has passed on main, no part over 90 minutes on 4 cores.
 

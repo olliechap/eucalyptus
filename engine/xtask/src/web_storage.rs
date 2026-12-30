@@ -16,7 +16,9 @@
 //!   process a test, and logs the pipelines each one creates. From that it picks the cheapest
 //!   tests that together create every (label, signature) pair, and checks that
 //!   `ci/web-storage-targets.ron` still covers them: if it does not, it fails and prints the
-//!   new cover. About 45 minutes; required at each rendering done-sweep and before VER-32.
+//!   new cover. Over 2 hours on 4 cores; required at each rendering done-sweep and before VER-32.
+//!   `--full --part <dir> [--crates a,b]` runs it a crate at a time and can be stopped and run
+//!   again, and `--full --join <dir>` ends the run from the parts, with `--update` too (VER-79).
 //! - `xtask web-storage`, the pre-merge step, runs the tests in `ci/web-storage-targets.ron`
 //!   and, one process a test, the tests a change reaches (VER-51,
 //!   `reviews/ver51-design-ruling.md`): every test of the 19 crates whose body the diff against
@@ -59,6 +61,7 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 
 mod changed;
+mod parts;
 mod scan;
 
 /// The crates whose tests make a renderer: the RHI-35 audit's 16, and the three G1 found
@@ -1022,6 +1025,12 @@ pub struct Args {
     pub update: bool,
     /// The run's log, named in the targets file's header; `--full --update` needs it.
     pub log: Option<String>,
+    /// `--full` a crate at a time, writing each one's part to this directory ([`parts`]).
+    pub part: Option<PathBuf>,
+    /// The crates `--part` runs; all when empty.
+    pub crates: Vec<String>,
+    /// `--full` from the parts in this directory.
+    pub join: Option<PathBuf>,
 }
 
 impl Args {
@@ -1038,8 +1047,42 @@ impl Args {
                 "--base" => parsed.base = Some(args.next().ok_or("--base needs a ref")?),
                 "--update" => parsed.update = true,
                 "--log" => parsed.log = Some(args.next().ok_or("--log needs a file")?),
+                "--part" => {
+                    parsed.part = Some(PathBuf::from(
+                        args.next().ok_or("--part needs a directory")?,
+                    ))
+                }
+                "--join" => {
+                    parsed.join = Some(PathBuf::from(
+                        args.next().ok_or("--join needs a directory")?,
+                    ))
+                }
+                "--crates" => {
+                    let list = args
+                        .next()
+                        .ok_or("--crates needs names, with commas between")?;
+                    parsed.crates = list.split(',').map(str::to_string).collect();
+                }
                 other => return Err(format!("web-storage: unknown argument {other}")),
             }
+        }
+        let parts = parsed.part.is_some() || parsed.join.is_some();
+        if parts && !parsed.full {
+            return Err("web-storage: --part and --join are of a --full run".into());
+        }
+        if parsed.part.is_some() && (parsed.join.is_some() || parsed.update || parsed.out.is_some())
+        {
+            return Err(
+                "web-storage: --part only runs tests; give --update and --out to --join".into(),
+            );
+        }
+        if !parsed.crates.is_empty() && parsed.part.is_none() {
+            return Err("web-storage: --crates goes with --part".into());
+        }
+        if let Some(name) = parsed.crates.iter().find(|n| !CRATES.contains(&n.as_str())) {
+            return Err(format!(
+                "web-storage: {name} is not one of the step's crates"
+            ));
         }
         if parsed.full && parsed.update && parsed.log.is_none() {
             return Err("web-storage: --full --update needs --log <the run's log>".into());
@@ -1134,6 +1177,29 @@ fn selection(
         args.push("--lib".into());
     }
     Ok(args)
+}
+
+/// The (package, target) pairs of [`CRATES`]' unit and integration tests that
+/// `cargo test --workspace` builds.
+fn test_programs(metadata: &serde_json::Value) -> BTreeSet<(String, String)> {
+    let mut programs = BTreeSet::new();
+    for package in metadata["packages"].as_array().into_iter().flatten() {
+        let Some(name) = package["name"].as_str().filter(|n| CRATES.contains(n)) else {
+            continue;
+        };
+        let on = default_features(package);
+        programs.insert((name.to_string(), "lib".to_string()));
+        for target in package["targets"].as_array().into_iter().flatten() {
+            let is_test = (target["kind"].as_array())
+                .is_some_and(|kinds| kinds.iter().any(|kind| kind == "test"));
+            let builds = (target["required-features"].as_array().into_iter().flatten())
+                .all(|f| f.as_str().is_some_and(|f| on.contains(f)));
+            if let Some(target) = target["name"].as_str().filter(|_| is_test && builds) {
+                programs.insert((name.to_string(), format!("test:{target}")));
+            }
+        }
+    }
+    programs
 }
 
 /// Builds the workspace's test binaries as ci's test step does (nothing compiles after it), only
@@ -1234,6 +1300,7 @@ fn list(binary: &Binary) -> Result<Vec<String>, String> {
 }
 
 /// What one process of a test binary did.
+#[derive(Debug)]
 struct Ran {
     time: Duration,
     logged: Vec<Logged>,
@@ -1265,6 +1332,119 @@ fn run_tests(binary: &Binary, names: &[String], native: bool) -> Result<Ran, Str
         profiled: adapter.is_some_and(|line| line.contains(PROFILE_NOTE)),
         failed,
     })
+}
+
+/// [`run_tests`], with a line for the log.
+fn run_and_say(binary: &Binary, names: &[String], native: bool) -> Result<Ran, String> {
+    let ran = run_tests(binary, names, native)?;
+    println!(
+        "web-storage: {} {} {} in {:.1}s, {} pipelines{}",
+        binary.package,
+        binary.target,
+        if names.len() == 1 {
+            names[0].clone()
+        } else {
+            format!("({} tests)", names.len())
+        },
+        ran.time.as_secs_f64(),
+        ran.logged.len(),
+        if ran.failed.is_some() { ", FAILED" } else { "" }
+    );
+    Ok(ran)
+}
+
+/// Every test of `binaries`, in their order.
+fn every_test(binaries: &[Binary]) -> Result<Vec<(Binary, TestId)>, String> {
+    let mut tests = Vec::new();
+    for binary in binaries {
+        for name in list(binary)? {
+            let id = TestId {
+                package: binary.package.clone(),
+                target: binary.target.clone(),
+                name,
+            };
+            tests.push((binary.clone(), id));
+        }
+    }
+    Ok(tests)
+}
+
+/// `--full --part`: the tests of each crate asked for that has no good part in `dir` yet (VER-79).
+fn run_parts(root: &Path, dir: &Path, binaries: &[Binary], args: &Args) -> Result<String, String> {
+    let native = args.native;
+    let (commit, dirty) = head_state(root);
+    if dirty {
+        return Err("web-storage: --part needs a commit: the tree holds changes".into());
+    }
+    let asked = |package: &str| args.crates.is_empty() || args.crates.iter().any(|c| c == package);
+    let (mut ran, mut kept, mut failed) = (0, 0, Vec::new());
+    for package in CRATES.iter().filter(|package| asked(package)) {
+        if let Some(old) = parts::Part::read(dir, package)? {
+            let same = old.commit == commit && old.native == native;
+            if same && old.failures() == 0 {
+                println!("web-storage: {package} has its part");
+                kept += 1;
+                continue;
+            }
+            println!(
+                "web-storage: {package}'s part is made again: it is of {}{}, with {} failed tests",
+                old.commit,
+                if old.native { ", native" } else { "" },
+                old.failures()
+            );
+        }
+        let of_crate: Vec<Binary> = binaries
+            .iter()
+            .filter(|b| b.package == *package)
+            .cloned()
+            .collect();
+        let tests = every_test(&of_crate)?;
+        println!("web-storage: {package}, {} tests", tests.len());
+        let started = Instant::now();
+        let results = parallel(tests.clone(), move |(binary, test)| {
+            run_and_say(&binary, &[test.name], native)
+        });
+        let mut part = parts::Part {
+            package: package.to_string(),
+            commit: commit.clone(),
+            native,
+            secs: started.elapsed().as_secs_f64(),
+            tests: Vec::new(),
+        };
+        for ((_, test), result) in tests.iter().zip(results) {
+            let result = result?;
+            if let Some(tail) = &result.failed {
+                failed.push(format!("{}:\n{tail}", test.invocation()));
+            }
+            part.tests.push(parts::PartTest::new(test, &result));
+        }
+        if head_state(root) != (commit.clone(), false) {
+            return Err(format!(
+                "web-storage: the tree changed while {package} ran, so it gets no part"
+            ));
+        }
+        let path = part.write(dir)?;
+        println!(
+            "web-storage: {package} in {:.0}s, written to {}",
+            part.secs,
+            path.display()
+        );
+        ran += 1;
+    }
+    if failed.is_empty() {
+        Ok(format!(
+            "web-storage ok (--part): {ran} crates run and {kept} kept in {}; `--full --join` \
+             checks them once all {} are there",
+            dir.display(),
+            CRATES.len()
+        ))
+    } else {
+        Err(format!(
+            "web-storage: {} tests failed:\n{}",
+            failed.len(),
+            failed.join("\n\n")
+        ))
+    }
 }
 
 /// Runs `jobs` on [`jobs()`] threads, in order of the returned results.
@@ -1847,11 +2027,16 @@ pub fn run(root: &Path, cargo: &OsStr, args: &Args) -> Result<String, String> {
         .unwrap_or_else(|| DEFAULT_BASE.to_string());
     let touched = touched(root, &base)?;
     let started = Instant::now();
-    let select = if args.full {
+    let select = if args.full && args.part.is_none() && args.join.is_none() {
         Vec::new()
     } else {
-        let mut wanted = touched.programs();
-        wanted.extend(targets.programs());
+        let wanted = if args.full {
+            test_programs(&metadata)
+        } else {
+            let mut wanted = touched.programs();
+            wanted.extend(targets.programs());
+            wanted
+        };
         selection(&metadata, &wanted).unwrap_or_else(|name| {
             println!(
                 "web-storage: a test target named {name} needs a feature that is off by default, \
@@ -1896,6 +2081,9 @@ pub fn run(root: &Path, cargo: &OsStr, args: &Args) -> Result<String, String> {
             helpers.iter().cloned().collect::<Vec<_>>().join(", ")
         );
     }
+    if let Some(dir) = &args.part {
+        return run_parts(root, dir, &binaries, args);
+    }
     let started = Instant::now();
     let native = args.native;
 
@@ -1903,15 +2091,8 @@ pub fn run(root: &Path, cargo: &OsStr, args: &Args) -> Result<String, String> {
     // targets one a process (in --update) and the changed tests one a process.
     let mut jobs: Vec<(Binary, Vec<String>, Job)> = Vec::new();
     if args.full {
-        for binary in &binaries {
-            for name in list(binary)? {
-                let id = TestId {
-                    package: binary.package.clone(),
-                    target: binary.target.clone(),
-                    name: name.clone(),
-                };
-                jobs.push((binary.clone(), vec![name], Job::Alone(id)));
-            }
+        for (binary, id) in every_test(&binaries)? {
+            jobs.push((binary, vec![id.name.clone()], Job::Alone(id)));
         }
     } else {
         let mut by_binary: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
@@ -1956,30 +2137,43 @@ pub fn run(root: &Path, cargo: &OsStr, args: &Args) -> Result<String, String> {
         }
     }
     let test_count: usize = jobs.iter().map(|(_, names, _)| names.len()).sum();
-    println!(
-        "web-storage: running {test_count} tests in {} processes ({mode}, {} at a time)",
-        jobs.len(),
-        self::jobs()
-    );
-    let results = parallel(jobs.clone(), move |(binary, names, _)| {
-        let ran = run_tests(&binary, &names, native);
-        if let Ok(ran) = &ran {
-            println!(
-                "web-storage: {} {} {} in {:.1}s, {} pipelines{}",
-                binary.package,
-                binary.target,
-                if names.len() == 1 {
-                    names[0].clone()
-                } else {
-                    format!("({} tests)", names.len())
-                },
-                ran.time.as_secs_f64(),
-                ran.logged.len(),
-                if ran.failed.is_some() { ", FAILED" } else { "" }
+    let mut joined = None;
+    let results: Vec<Result<Ran, String>> = if let Some(dir) = &args.join {
+        let (commit, dirty) = head_state(root);
+        if dirty {
+            return Err(
+                "web-storage: --join needs the tree its parts ran on, with no changes".into(),
             );
         }
-        ran
-    });
+        let mut found = Vec::new();
+        for package in CRATES {
+            found.extend(parts::Part::read(dir, package)?);
+        }
+        println!(
+            "web-storage: {test_count} tests from {} parts in {} ({mode})",
+            found.len(),
+            dir.display()
+        );
+        let tests: Vec<TestId> = jobs
+            .iter()
+            .filter_map(|(_, _, job)| match job {
+                Job::Alone(test) => Some(test.clone()),
+                Job::Grouped => None,
+            })
+            .collect();
+        let (results, took) = parts::join(found, &tests, &target_set, &commit, native)?;
+        joined = Some(took);
+        results.into_iter().map(Ok).collect()
+    } else {
+        println!(
+            "web-storage: running {test_count} tests in {} processes ({mode}, {} at a time)",
+            jobs.len(),
+            self::jobs()
+        );
+        parallel(jobs.clone(), move |(binary, names, _)| {
+            run_and_say(&binary, &names, native)
+        })
+    };
 
     // Per-test runs (--full, the changed tests, and the targets in --update) and the pairs the
     // targets made as the pre-merge step runs them.
@@ -2017,7 +2211,7 @@ pub fn run(root: &Path, cargo: &OsStr, args: &Args) -> Result<String, String> {
         }
         logged.extend(ran.logged);
     }
-    let elapsed = started.elapsed();
+    let elapsed = joined.unwrap_or_else(|| started.elapsed());
     if !failures.is_empty() {
         return Err(format!(
             "web-storage: {} test processes failed ({mode}):\n{}",
@@ -2317,7 +2511,11 @@ pub fn run(root: &Path, cargo: &OsStr, args: &Args) -> Result<String, String> {
         Ok(format!(
             "web-storage ok ({mode}{}{}): {} pipelines in {test_count} tests, {} over 8 storage \
              buffers in a stage{}, in {}s{base_note}",
-            if args.full { ", full" } else { "" },
+            match (args.full, &args.join) {
+                (true, None) => ", full",
+                (true, Some(_)) => ", full, joined",
+                (false, _) => "",
+            },
             if args.update { ", update" } else { "" },
             found.len(),
             over.len(),
@@ -2405,6 +2603,13 @@ mod tests {
             if let Some(name) = target.strip_prefix("test:") {
                 assert!(args.iter().any(|arg| arg == name), "{name} is not built");
             }
+        }
+        // And a run in parts (VER-79), all it runs.
+        if let Err(name) = selection(&metadata, &test_programs(&metadata)) {
+            panic!(
+                "a crate the step covers has a test target named {name}, and another has one of \
+                 that name behind a feature that is off by default; rename that one"
+            );
         }
     }
 
@@ -2929,6 +3134,59 @@ mod tests {
         )
         .unwrap();
         assert_eq!(args.log.as_deref(), Some("a.log"));
+    }
+
+    #[test]
+    fn arguments_of_a_run_in_parts() {
+        let parse = |line: &str| Args::parse(line.split(' ').map(String::from).collect());
+        let args = parse("--full --part d --crates euc_ui,euc_vfx --native").unwrap();
+        assert_eq!(args.part, Some(PathBuf::from("d")));
+        assert_eq!(args.crates, ["euc_ui", "euc_vfx"]);
+        assert!(args.native);
+        let args = parse("--full --join d --update --log a.log --out x.txt").unwrap();
+        assert!(args.join == Some(PathBuf::from("d")) && args.update);
+        for refused in [
+            "--part d",
+            "--join d",
+            "--full --part d --join d",
+            "--full --part d --update --log a.log",
+            "--full --part d --out x.txt",
+            "--full --crates euc_ui",
+            "--full --join d --crates euc_ui",
+            "--full --part d --crates euc_math",
+            "--full --part",
+        ] {
+            assert!(parse(refused).is_err(), "{refused}");
+        }
+    }
+
+    /// A run in parts builds every test program of the crates by name, those behind a default
+    /// feature with them and those behind another left out.
+    #[test]
+    fn the_programs_of_a_run_in_parts() {
+        let metadata = serde_json::json!({ "packages": [
+            { "name": "euc_ui", "features": { "default": ["world"], "world": [], "extra": [] },
+              "targets": [
+                { "name": "euc_ui", "kind": ["lib"] },
+                { "name": "gpu", "kind": ["test"] },
+                { "name": "page", "kind": ["test"], "required-features": ["world"] },
+                { "name": "steam", "kind": ["test"], "required-features": ["extra"] },
+                { "name": "demo", "kind": ["example"] } ] },
+            { "name": "euc_math", "features": {}, "targets": [
+                { "name": "euc_math", "kind": ["lib"] },
+                { "name": "det", "kind": ["test"] } ] } ] });
+        let wanted: Vec<(String, String)> = test_programs(&metadata).into_iter().collect();
+        let found: Vec<(&str, &str)> = (wanted.iter())
+            .map(|(package, target)| (package.as_str(), target.as_str()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("euc_ui", "lib"),
+                ("euc_ui", "test:gpu"),
+                ("euc_ui", "test:page")
+            ]
+        );
     }
 
     /// A crate in memory: `(path under the crate, text)`.

@@ -128,9 +128,11 @@ wasm-bindgen-futures = { workspace = true }
 libc = { workspace = true }
 
 # PLAT-05's person check: the raw mouse rate on a real mouse.
-# The AccessKit conversions (UI-12): `cargo test -p euc_platform --features accessibility`.
+# The AccessKit conversions (UI-12): `cargo test -p euc_platform --features accessibility`. Not
+# named `a11y`: `xtask web-storage` asks for `euc_ui`'s test of that name (VER-79).
 [[test]]
-name = "a11y"
+name = "platform_a11y"
+path = "tests/a11y.rs"
 required-features = ["accessibility"]
 
 # UI-28's hand-run check: the bridge on a machine with no session bus.
