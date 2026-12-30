@@ -357,8 +357,9 @@ fn streaks(surface: &OceanSurface, anchor: [f64; 2]) -> [[f32; 4]; 2] {
         let long = x.hypot(z);
         (long > 0.0).then(|| [x / long, z / long])
     };
-    let now = way(&surface.now).unwrap_or([1.0, 0.0]);
+    // Foam lies as the wind left it on a sea that turns to one without any.
     let from = (surface.from.as_ref()).and_then(|(from, _)| way(from));
+    let now = way(&surface.now).or(from).unwrap_or([1.0, 0.0]);
     [now, from.unwrap_or(now)].map(|[x, z]| {
         let along = (anchor[0] * x + anchor[1] * z) / STREAK;
         let across = anchor[1] * x - anchor[0] * z;
@@ -574,6 +575,39 @@ mod tests {
             .insert(WaterBodyId(1), WaterBody::new(WaterShape::Ocean))
             .unwrap();
         world
+    }
+
+    /// The foam's pattern stays where it is on the water as the anchor moves, far out too, and lies the
+    /// way each sea's wind blows. On a sea without a wind it stays as the last one left it.
+    #[test]
+    fn foam_lies_along_the_wind() {
+        let mut turning = sea(10.0).ocean_surface(4_321, 0.0).unwrap();
+        let [now, from] = streaks(&turning, [0.0; 2]);
+        assert_eq!([now, from], [[0.8, 0.6, 0.0, 0.0]; 2]);
+        let place = |anchor: [f64; 2], point: [f64; 2]| {
+            let [s, _] = streaks(&turning, anchor).map(|s| s.map(f64::from));
+            let q = [point[0] - anchor[0], point[1] - anchor[1]];
+            let along = (q[0] * s[0] + q[1] * s[1]) / STREAK + s[2];
+            [along, q[1] * s[0] - q[0] * s[1] + s[3]]
+        };
+        for far in [[0.0, 0.0], [90_000.0, -64_000.0]] {
+            let point = [far[0] + 12.5, far[1] - 31.0];
+            let a = place(far, point);
+            let b = place([far[0] + 40.0, far[1] + 8.0], point);
+            for (a, b) in a.into_iter().zip(b) {
+                let off = (a - b).rem_euclid(FOAM_CYCLE);
+                assert!(off.min(FOAM_CYCLE - off) < 1e-4, "{a} {b}");
+            }
+        }
+        let mut old = turning.now.clone();
+        if let Some(wind_sea) = &mut old.wind_sea {
+            wind_sea.wind.direction = Vec2::new(0.0, -1.0);
+        }
+        turning.from = Some((old, 0.5));
+        let ways = |s: &OceanSurface| streaks(s, [0.0; 2]).map(|s| [s[0], s[1]]);
+        assert_eq!(ways(&turning), [[0.8, 0.6], [0.0, -1.0]]);
+        turning.now.wind_sea = None;
+        assert_eq!(ways(&turning), [[0.0, -1.0]; 2]);
     }
 
     #[test]

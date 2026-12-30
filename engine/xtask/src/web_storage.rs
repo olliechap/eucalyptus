@@ -2723,7 +2723,7 @@ mod tests {
         let args = selection(&metadata, &targets.programs()).unwrap_or_else(|name| {
             panic!(
                 "{TARGETS} runs a test target named {name}, and a crate has one of that name \
-                 behind a feature that is off by default; rename that one"
+                 behind a feature that is off; rename that one"
             )
         });
         for (_, target) in targets.programs() {
@@ -2735,7 +2735,7 @@ mod tests {
         if let Err(name) = selection(&metadata, &test_programs(&metadata)) {
             panic!(
                 "a crate the step covers has a test target named {name}, and another has one of \
-                 that name behind a feature that is off by default; rename that one"
+                 that name behind a feature that is off; rename that one"
             );
         }
     }
