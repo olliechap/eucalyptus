@@ -128,6 +128,7 @@ impl LightBaker for ProjectBaker {
                 hits += room.cache_hits();
                 json!({
                     "interior": room.interior.0,
+                    "probe_volumes": room.probes.len(),
                     "lightmaps": room.lightmaps.len(),
                     "steps": room.steps(),
                     "cache_hits": room.cache_hits(),

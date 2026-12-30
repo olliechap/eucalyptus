@@ -19,7 +19,7 @@ use euc_asset_db::AssetId;
 use euc_asset_pipeline::{encode_cooked_mesh, MeshIr};
 use euc_ddc::{DerivedDataCache, StepRunner};
 use euc_ecs::{World, WorldDesc};
-use euc_lighting::components::{LightCommon, PointLight};
+use euc_lighting::components::{LightCommon, PointLight, SkyLight};
 use euc_lighting::time_keys::key_blend;
 use euc_lighting::{
     BakedCellLighting, GiMethod, LightDesc, LightKey, LightingFeature, LightingHandle,
@@ -33,7 +33,8 @@ use euc_lighting_bake::{
 };
 use euc_math::{DAabb, DVec3, Quat, Vec3, WorldPos};
 use euc_renderer::{
-    FrameInput, GeometryId, MeshData, QualityTier, Renderer, RendererDesc, View, ViewId,
+    FrameInput, GeometryId, InstanceDesc, MaterialParams, MeshData, QualityTier, Renderer,
+    RendererDesc, View, ViewId, FLAG_CAST_SHADOW, MATERIAL_FLAG_TRANSLUCENT,
 };
 use euc_rhi::Device;
 use euc_world::{
@@ -49,6 +50,8 @@ mod slab_source;
 
 const GROUND: AssetId = AssetId(0x6_0001);
 const SLAB: AssetId = AssetId(0x6_0002);
+/// A unit cube round its centre, closed.
+const BOX: AssetId = AssetId(0x6_0003);
 const WORLD: AssetId = AssetId(0xe0c4_1157);
 const FIRST: u32 = 8;
 const CELLS: u32 = 6;
@@ -247,8 +250,19 @@ fn cook(workers: usize) -> Cooked {
 
 /// [`cook`] for `world`, its interiors too; `tamper` may change their payloads first.
 fn cook_world(
+    world: (ManifestBuilder, Content),
+    workers: usize,
+    tamper: impl FnOnce(&mut Vec<InteriorPayload>),
+) -> Cooked {
+    cook_with(world, workers, &settings(), &key_suns(), tamper)
+}
+
+/// [`cook_world`] with these settings, whose keys are named by `suns`.
+fn cook_with(
     (mut manifest, content): (ManifestBuilder, Content),
     workers: usize,
+    settings: &CellBakeSettings,
+    suns: &[Vec3],
     tamper: impl FnOnce(&mut Vec<InteriorPayload>),
 ) -> Cooked {
     let before = WorldManifest::open(manifest.finish().unwrap()).unwrap();
@@ -260,15 +274,15 @@ fn cook_world(
         runner: &runner,
         content: &content,
     };
-    let bakes = baker.bake_world(&before, &settings()).unwrap();
-    let rooms = baker.bake_interiors(&before, &settings()).unwrap();
+    let bakes = baker.bake_world(&before, settings).unwrap();
+    let rooms = baker.bake_interiors(&before, settings).unwrap();
     let mut added = Vec::new();
     for bake in &bakes {
-        added.extend(baked_cell_payloads(WORLD, bake, &key_suns()).unwrap());
+        added.extend(baked_cell_payloads(WORLD, bake, suns).unwrap());
     }
     let mut room_added = Vec::new();
     for room in &rooms {
-        room_added.extend(baked_interior_payloads(WORLD, room, &key_suns()).unwrap());
+        room_added.extend(baked_interior_payloads(WORLD, room, suns).unwrap());
     }
     tamper(&mut room_added);
     let mut payloads = content.payloads;
@@ -814,7 +828,7 @@ impl Rig {
 }
 
 #[test]
-fn a_rooms_atlas_comes_and_goes_with_it() {
+fn a_rooms_atlas_and_probes_come_and_go_with_it() {
     if let Some(rig) = room_rig(1) {
         the_room_comes_and_goes(rig);
     }
@@ -851,17 +865,21 @@ fn the_room_comes_and_goes(mut rig: Rig) {
         let asset = euc_lighting_bake::interior_baked_lighting_key_asset(WORLD, ROOM, k);
         assert_eq!(rig.io.requests_for(asset), usize::from(k == 1), "key {k}");
     }
-    // The room's slab and post beside the host's slab and ground, and no page of the room's.
+    // The room's slab and post beside the host's slab and ground, and one page of the room's.
     let counters = rig.baked.counters();
     assert_eq!((counters.live_interiors, counters.receivers), (1, 4));
     assert_eq!(counters.live_cells as usize, rig.active().len());
-    let pages = rig.lighting.probe_page_stats().pages as usize;
-    assert_eq!(pages, rig.active().len());
+    let stats = rig.lighting.probe_page_stats();
+    assert_eq!((stats.cells, stats.rooms), (counters.live_cells, 1));
+    assert_eq!(stats.pages as usize, rig.active().len() + 1);
+    // A page's one key, of each cell and of the room.
+    assert_eq!(stats.loaded_keys, stats.pages);
 
     // The room goes, and its host is as it was.
     rig.run(AWAY, 16);
     assert_eq!(rig.room(), CellState::Loaded);
     rig.assert_no_room();
+    assert_eq!(rig.lighting.probe_page_stats().rooms, 0);
     assert_eq!(rig.host(), before);
     let blend = rig.lighting.time_key_stats().lightmap_keys;
     assert!(blend.iter().all(|(id, _)| *id != atlas), "{blend:?}");
@@ -1117,8 +1135,8 @@ fn a_streamed_room_draws_what_a_placed_one_draws() {
     assert_eq!(streamed.baked.counters().receivers, 4);
     let from_payloads = streamed.hdr();
 
-    // The room without its baked payloads, and its atlas and receivers placed by hand.
-    let by_hand = |receivers: bool| {
+    // The room without its baked payloads, and its probes, atlas and receivers placed by hand.
+    let by_hand = |receivers: bool, probes: bool| {
         let mut rig = Rig::over(1, || cook_world(world_with_room(), 1, Vec::clear)).unwrap();
         light(&rig);
         rig.run(AT_ROOM, 10);
@@ -1133,6 +1151,19 @@ fn a_streamed_room_draws_what_a_placed_one_draws() {
             .lighting
             .add_keyed_lightmap(&key_suns(), maps, &[LightKey::User(7)])
             .unwrap();
+        if probes {
+            let room = euc_lighting::ProbeRoomDesc {
+                bounds_min: in_room(0.0, 0.0, 0.0),
+                bounds_max: in_room(4.5, 3.0, 5.0),
+                keys: key_suns().to_vec(),
+                points: vec![LightKey::User(7)],
+            };
+            rig.lighting.set_probe_room(77, room).unwrap();
+            let volume = bake.probes[1].volume.clone();
+            rig.lighting
+                .set_probe_room_key(77, 1, Some(volume))
+                .unwrap();
+        }
         if receivers {
             let id = |i| rig.statics.interior_instance(ROOM, i).unwrap().0;
             let slab = LightmapReceiver::new(id(bake.receiver_instances[0]), atlas, 0);
@@ -1143,43 +1174,409 @@ fn a_streamed_room_draws_what_a_placed_one_draws() {
         rig.run(AT_ROOM, 10);
         rig.hdr()
     };
-    let placed = by_hand(true);
+    let placed = by_hand(true, true);
     assert!(from_payloads == placed, "the two frames differ");
-    assert!(by_hand(false) != placed, "the atlas is not in the frame");
+    assert!(
+        by_hand(false, true) != placed,
+        "the atlas is not in the frame"
+    );
+    assert!(
+        by_hand(true, false) != placed,
+        "the probes are not in the frame"
+    );
 }
 
+/// LGT-67: a room baked before rooms had probes of their own loads as it did, and its cells' probes
+/// light it.
 #[test]
-fn an_interiors_index_with_probes_is_refused() {
-    let tampered = || {
+fn a_room_baked_without_probes_still_loads() {
+    let older = || {
         cook_world(world_with_room(), 1, |payloads| {
-            let index = &mut payloads[0];
-            let mut lighting = BakedCellLighting::decode(&index.bytes).unwrap();
-            assert!(lighting.probes.is_none());
-            let volume = euc_lighting::ProbeVolume::new(in_room(1.0, 1.0, 1.0), 2.0, [2, 1, 2]);
-            lighting.probes = Some(euc_lighting::BakedProbeGrid::of(&volume));
-            lighting.check().unwrap();
-            index.bytes = lighting.encode();
-            index.record.stored_bytes = index.bytes.len() as u32;
-            index.record.raw_bytes = index.bytes.len() as u32;
+            for (i, payload) in payloads.iter_mut().enumerate() {
+                payload.bytes = if i == 0 {
+                    let mut index = BakedCellLighting::decode(&payload.bytes).unwrap();
+                    assert!(index.probes.take().is_some());
+                    index.encode()
+                } else {
+                    let mut key = euc_lighting::BakedKeyLighting::decode(&payload.bytes).unwrap();
+                    assert!(key.probes.take().is_some());
+                    key.encode()
+                };
+                payload.record.stored_bytes = payload.bytes.len() as u32;
+                payload.record.raw_bytes = payload.bytes.len() as u32;
+            }
         })
     };
-    let Some(mut rig) = Rig::over(1, tampered) else {
+    let Some(mut rig) = Rig::over(1, older) else {
         return;
     };
     assert_eq!(rig.cooked.room_added.len(), 4);
+    rig.lighting.set_key_sun(Some(key_suns()[1]));
     rig.run(AT_ROOM, 20);
-    let why = rig
-        .partition
-        .streamer()
-        .interior_failure(ROOM)
-        .expect("the room failed")
-        .to_string();
-    assert!(
-        why.contains("baked_lighting") && why.contains("interior 3"),
-        "{why}"
+    assert_eq!(rig.room(), CellState::Active);
+    assert!(rig.baked.interior_atlas(ROOM).is_some());
+    let loaded = rig.baked.interior_loaded_keys(ROOM);
+    assert_eq!(loaded, Some(vec![false, true, false]));
+    let stats = rig.lighting.probe_page_stats();
+    assert_eq!((stats.rooms, stats.pages as usize), (0, rig.active().len()));
+    assert_eq!(rig.baked.counters().read_failed, 0);
+    assert_eq!(rig.renderer.device().take_validation_errors().len(), 0);
+}
+
+/// WPART-46's room in the lit cell: 6 m square and 4 m high outside, of slabs of 0.25 m, with a
+/// lightmapped floor; with `door`, an opening 1 m wide and 2 m high in the middle of the wall at
+/// its low z.
+fn sealed_room(door: bool) -> (ManifestBuilder, Content) {
+    let mut content = Content::default();
+    let tile = MeshData::cube(0.5);
+    content
+        .meshes
+        .insert(BOX, cooked(tile.positions, tile.indices, Vec::new()));
+    let lit = slab();
+    let slab = cooked(lit.positions, lit.indices, lit.uvs.unwrap());
+    content.meshes.insert(SLAB, slab);
+    let mut manifest = ManifestBuilder::new(grid());
+    let mut next = 0x30_0000u128;
+    let mut put = |bytes: Vec<u8>| {
+        next += 1;
+        let record = PayloadRecord {
+            kind: STATIC_MESHES_KIND,
+            layer: None,
+            asset: AssetId(next),
+            level: 0,
+            stored_bytes: bytes.len() as u32,
+            raw_bytes: bytes.len() as u32,
+        };
+        content.payloads.insert(record.asset, bytes);
+        record
+    };
+    for x in FIRST..FIRST + CELLS {
+        let cell = leaf(x);
+        let ground = corner(cell).offset(Vec3::new(8.0, -0.5, 8.0));
+        let meshes = vec![placed(BOX, ground, Vec3::new(16.0, 1.0, 16.0))];
+        let record = put(StaticMeshes { cell, meshes }.encode().unwrap());
+        manifest.add_payload(cell, record);
+        manifest.include_height(cell, 0.0, 4.0);
+    }
+    manifest.add_interior(InteriorDesc {
+        id: ROOM,
+        bounds: DAabb {
+            min: in_sealed(0.0, 0.0, 0.0),
+            max: in_sealed(6.0, 4.0, 6.0),
+        },
+    });
+    manifest.add_portal(PortalRecord {
+        id: PortalId(1),
+        from: ROOM,
+        to: None,
+        kind: PortalKind::Door,
+        flags: 0,
+        door: None,
+        centre: in_sealed(3.0, 1.25, 0.0),
+        normal: [0.0, 0.0, -1.0],
+        half_extents: [0.5, 1.0],
+    });
+    let (w, h, t) = (6.0, 4.0, 0.25);
+    let mut slabs = vec![
+        ([0.0, 0.0, 0.0], [w, t, w]),
+        ([0.0, h - t, 0.0], [w, h, w]),
+        ([0.0, 0.0, 0.0], [t, h, w]),
+        ([w - t, 0.0, 0.0], [w, h, w]),
+        ([0.0, 0.0, w - t], [w, h, w]),
+    ];
+    if door {
+        slabs.push(([0.0, 0.0, 0.0], [2.5, h, t]));
+        slabs.push(([3.5, 0.0, 0.0], [w, h, t]));
+        slabs.push(([2.5, 2.25, 0.0], [3.5, h, t]));
+    } else {
+        slabs.push(([0.0, 0.0, 0.0], [w, h, t]));
+    }
+    let mut meshes: Vec<StaticMesh> = slabs
+        .into_iter()
+        .map(|(lo, hi): ([f32; 3], [f32; 3])| {
+            let [x, y, z] = [0, 1, 2].map(|a| 0.5 * (lo[a] + hi[a]));
+            let size = Vec3::new(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]);
+            placed(BOX, in_sealed(x, y, z), size)
+        })
+        .collect();
+    meshes.push(placed(SLAB, in_sealed(1.0, 0.26, 1.0), Vec3::ONE));
+    let cell = leaf(LIT);
+    let record = put(StaticMeshes { cell, meshes }.encode().unwrap());
+    manifest.add_interior_payload(ROOM, record);
+    (manifest, content)
+}
+
+/// A point of [`sealed_room`] by its offset from its low corner.
+fn in_sealed(x: f32, y: f32, z: f32) -> WorldPos {
+    corner(leaf(LIT)).offset(Vec3::new(5.0 + x, y, 5.0 + z))
+}
+
+/// A sun at noon, a little to the low z side.
+fn noon() -> Vec3 {
+    Vec3::new(0.1, 1.0, -0.35).normalize_or_zero()
+}
+
+const SKY: ([f32; 3], [f32; 3]) = ([0.6, 0.8, 1.2], [0.1; 3]);
+
+/// The bake of [`sealed_room`] under this sun.
+fn sealed_bake(sun: Vec3) -> CellBakeSettings {
+    let mut how = CellBakeSettings::new(vec![TimeKey {
+        sun: Some(BakeSun {
+            direction: [sun.x, sun.y, sun.z],
+            illuminance: [10.0; 3],
+        }),
+        sky_upper: SKY.0,
+        sky_lower: SKY.1,
+    }]);
+    how.rays_per_probe = 256;
+    how.lightmap = Some(LightmapSettings::new().with_density(4.0).with_samples(16));
+    how.capture_samples = 0;
+    how
+}
+
+/// The sealed room streamed in under the sun and sky it was baked in, in the baked method.
+fn sealed_rig(door: bool, sun: Vec3) -> Option<Rig> {
+    let how = sealed_bake(sun);
+    let mut rig = Rig::over(1, || cook_with(sealed_room(door), 4, &how, &[sun], |_| {}))?;
+    rig.lighting.set_light(
+        1,
+        LightDesc::directional(sun * -1.0, 10.0).with_shadows(true),
     );
-    assert_ne!(rig.room(), CellState::Active);
-    rig.assert_no_room();
-    assert_eq!(rig.partition.cell_state(leaf(LIT)), CellState::Active);
-    assert!(rig.baked.atlas(leaf(LIT)).is_some());
+    rig.lighting.set_sky(SkyLight {
+        intensity_scale: 1.0,
+        upper_hemisphere_color: SKY.0,
+        lower_hemisphere_color: SKY.1,
+    });
+    rig.lighting.set_settings(LightingSettings {
+        gi_method: GiMethod::Baked,
+        shadow_method: ShadowMethod::Baked,
+        ..LightingSettings::for_tier(QualityTier::High)
+    });
+    rig.lighting.set_key_sun(Some(sun));
+    rig.run(AT_ROOM, 20);
+    assert_eq!(rig.room(), CellState::Active);
+    assert_eq!(rig.lighting.probe_page_stats().rooms, 1);
+    Some(rig)
+}
+
+impl Rig {
+    /// A white slab with no lightmap UVs, a mesh of the game's own, drawn deferred or forward.
+    fn white_slab(&mut self, centre: WorldPos, size: Vec3, forward: bool) {
+        let scene = self.renderer.scene_mut();
+        let material = scene.add_material(MaterialParams {
+            base_color: [1.0; 4],
+            ..MaterialParams::default()
+        });
+        if forward {
+            let flag = MATERIAL_FLAG_TRANSLUCENT;
+            scene.set_material_flags(material, flag).unwrap();
+        }
+        let mut slab = InstanceDesc::new(self.assets.cube, centre);
+        slab.scale = size;
+        slab.material = material;
+        slab.flags = FLAG_CAST_SHADOW;
+        scene.spawn(slab).unwrap();
+    }
+
+    /// The lit HDR texels of a view from `eye` to `to`, `fov` high.
+    fn look(&mut self, eye: WorldPos, to: WorldPos, fov: f32) -> Vec<[f32; 4]> {
+        self.look_at_size(SHOT, eye, to, fov)
+    }
+
+    fn look_at_size(
+        &mut self,
+        [w, h]: [u32; 2],
+        eye: WorldPos,
+        to: WorldPos,
+        fov: f32,
+    ) -> Vec<[f32; 4]> {
+        // A view of its own each time: nothing of another is in it.
+        self.tick += 1;
+        let id = ViewId(100 + self.tick as u32);
+        let view = View::perspective(id, eye, fov, w, h).looking_at(to);
+        self.lighting.request_capture(&[LIT_HDR]);
+        for _ in 0..2 {
+            self.renderer
+                .render(&FrameInput {
+                    views: std::slice::from_ref(&view),
+                    time: 0.0,
+                })
+                .expect("frame");
+        }
+        assert_eq!(self.renderer.device().take_validation_errors(), Vec::new());
+        self.lighting
+            .read_capture(self.renderer.device(), id, LIT_HDR)
+            .expect("capture")
+            .to_f32()
+            .expect("texels")
+    }
+}
+
+const SHOT: [u32; 2] = [96, 72];
+
+fn luminance(p: &[f32; 4]) -> f32 {
+    0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]
+}
+
+/// LGT-67, the gate: at noon no daylight is in a sealed room, on slabs that only probes light, close
+/// along its walls and in its middle, drawn deferred and forward; every pixel of the walls too. The
+/// building's outside is to the bit what it is without the room's probes, and without them the room
+/// is not dark.
+#[test]
+fn a_sealed_room_is_dark_at_noon() {
+    // (dark, the walls outside) of a room lit with or without its own probes. A picture's noise is
+    // of its frame, so each is a run of its own with the same frames.
+    let run = |forward: bool, own: bool| {
+        let mut rig = sealed_rig(false, noon())?;
+        if !own {
+            rig.lighting.remove_probe_room(ROOM.0.into());
+        }
+        for (x, z, size) in [
+            (3.0, 0.45, [4.0, 0.3]),
+            (3.0, 5.55, [4.0, 0.3]),
+            (0.45, 3.0, [0.3, 4.0]),
+            (5.55, 3.0, [0.3, 4.0]),
+            (3.0, 3.0, [2.0, 0.3]),
+        ] {
+            let size = Vec3::new(size[0], 0.3, size[1]);
+            rig.white_slab(in_sealed(x, 0.45, z), size, forward);
+        }
+        // The same slab outside, in the sun, its top filling the view.
+        let outside = corner(leaf(LIT)).offset(Vec3::new(12.8, 0.15, 2.0));
+        rig.white_slab(outside, Vec3::new(4.0, 0.3, 0.3), forward);
+        let above = outside.offset(Vec3::new(0.0, 1.15, 0.001));
+        let sunlit = rig.look(above, outside, 0.15);
+        let mean = sunlit.iter().map(luminance).sum::<f32>() / sunlit.len() as f32;
+        assert!(mean > 1.0, "{mean}");
+        let mut most = 0.0f32;
+        let eye = in_sealed(3.0, 2.4, 3.0);
+        for (x, z) in [(3.0, 0.3), (3.0, 5.7), (0.3, 3.0), (5.7, 3.0), (3.0, 3.01)] {
+            let texels = rig.look(eye, in_sealed(x, 0.5, z), 1.4);
+            let brightest = texels.iter().map(luminance).fold(0.0, f32::max);
+            most = most.max(brightest / mean);
+        }
+        // The outer faces of the two walls in the sun and of a third, and the roof.
+        let walls = [(-6.0, -6.0), (12.0, -6.0), (12.0, 12.0)]
+            .map(|(x, z)| rig.look(in_sealed(x, 5.5, z), in_sealed(3.0, 1.5, 3.0), 0.8));
+        let texels = walls.iter().flatten();
+        let bits: Vec<_> = texels.map(|t| t.map(f32::to_bits)).collect();
+        Some((most, bits))
+    };
+    for forward in [false, true] {
+        let Some((dark, walls)) = run(forward, true) else {
+            return;
+        };
+        let (leaking, bare) = run(forward, false).unwrap();
+        println!(
+            "measure: forward {forward}: the brightest pixel in the room is {:.3} % of a slab in \
+             the sun, {:.1} % without the room's probes",
+            dark * 100.0,
+            leaking * 100.0
+        );
+        assert!(dark <= 0.005, "{dark}");
+        assert!(leaking > 0.02, "{leaking}");
+        assert!(walls == bare, "the outside changed");
+    }
+}
+
+/// LGT-67's figures and pictures: the light along a plank through an open door, from 1 m outside to
+/// 1 m inside, and the step where the room's probes begin, for a door that faces the sun and one that
+/// does not; and what a room's probes take. With `EUC_ROOM_SHOTS=<dir>` it writes the
+/// pictures for review there.
+#[test]
+#[ignore = "a measurement"]
+fn measure_a_room_with_an_open_door() {
+    let _alone = euc_verify_harness::bench::exclusive();
+    let dir = std::env::var_os("EUC_ROOM_SHOTS").map(std::path::PathBuf::from);
+    let save = |name: &str, texels: &[[f32; 4]], size: [u32; 2], exposure: f32| {
+        let Some(dir) = &dir else { return };
+        let code = |v: f32| {
+            let v = (v * exposure).max(0.0);
+            (255.0 * (v / (1.0 + v)).powf(1.0 / 2.2)).round() as u8
+        };
+        let bytes = texels
+            .iter()
+            .flat_map(|t| [code(t[0]), code(t[1]), code(t[2]), 255])
+            .collect();
+        let image = euc_verify::image::Image::new(size[0], size[1], bytes).unwrap();
+        image.save_png(&dir.join(format!("{name}.png"))).unwrap();
+    };
+    let size = [640, 480];
+    let (sunny, shady) = (noon(), Vec3::new(noon().x, noon().y, -noon().z));
+    for (door, sun, own) in [
+        (None, sunny, false),
+        (None, sunny, true),
+        (Some("sunny"), sunny, false),
+        (Some("sunny"), sunny, true),
+        (Some("shady"), shady, false),
+        (Some("shady"), shady, true),
+    ] {
+        let Some(mut rig) = sealed_rig(door.is_some(), sun) else {
+            return;
+        };
+        if !own {
+            rig.lighting.remove_probe_room(ROOM.0.into());
+        }
+        let probes = if own { "own" } else { "cells" };
+        // Things that only probes light: a post, a crate and a plank through the doorway.
+        rig.white_slab(in_sealed(1.2, 1.1, 4.6), Vec3::new(0.4, 1.7, 0.4), false);
+        rig.white_slab(in_sealed(4.5, 0.65, 4.2), Vec3::new(0.8, 0.8, 0.8), false);
+        if let Some(side) = door {
+            rig.white_slab(in_sealed(3.0, 0.27, 0.0), Vec3::new(0.8, 0.04, 2.4), false);
+            let eye = in_sealed(3.0, 2.2, 0.0);
+            let down = in_sealed(3.0, 0.29, 0.001);
+            // 1.1 m to each side of the door at the plank's height.
+            let fov = 2.0 * (1.1f32 / 1.91).atan();
+            let texels = rig.look_at_size([64, 220], eye, down, fov);
+            let mut row: Vec<f32> = (0..220).map(|y| luminance(&texels[y * 64 + 32])).collect();
+            // Up in the picture is towards the inside or the outside: the sun is outside.
+            if row[..20].iter().sum::<f32>() < row[200..].iter().sum::<f32>() {
+                row.reverse();
+            }
+            let line: Vec<String> = row.iter().step_by(10).map(|l| format!("{l:.3}")).collect();
+            let (outside, inside) = (row[107], row[112]);
+            println!(
+                "measure: {side} door, probes {probes}: along the plank, from 1.1 m outside, every 10 cm: {}",
+                line.join(" ")
+            );
+            println!(
+                "measure: at the box's edge {outside:.3} outside, {inside:.3} inside: {:.1} %",
+                100.0 * (outside - inside).abs() / outside.max(inside)
+            );
+            let (eye, to) = (in_sealed(4.6, 2.2, -4.5), in_sealed(2.8, 0.8, 1.5));
+            let texels = rig.look_at_size(size, eye, to, 0.9);
+            save(&format!("{side}-door-outside-{probes}"), &texels, size, 0.6);
+        }
+        let name = door.map_or("sealed".into(), |side| format!("{side}-door-inside"));
+        let (eye, to) = (in_sealed(5.2, 2.6, 5.4), in_sealed(2.4, 0.6, 1.0));
+        let texels = rig.look_at_size(size, eye, to, 1.3);
+        save(&format!("{name}-{probes}"), &texels, size, 0.6);
+        let (eye, to) = (in_sealed(4.6, 2.4, 0.6), in_sealed(2.4, 0.7, 4.4));
+        let texels = rig.look_at_size(size, eye, to, 1.3);
+        save(&format!("{name}-far-end-{probes}"), &texels, size, 0.6);
+    }
+    // One key at the shipping quality, on four workers.
+    let (manifest, content) = sealed_room(true);
+    let manifest = WorldManifest::open(manifest.finish().unwrap()).unwrap();
+    let mut how = sealed_bake(sunny);
+    how.rays_per_probe = 1024;
+    how.lightmap = None;
+    let dir = euc_verify_harness::scratch_dir("euc-room-bake-time");
+    let cache = Arc::new(DerivedDataCache::open(&dir, 1 << 32).unwrap());
+    let runner = StepRunner::new(cache).with_workers(4);
+    let baker = CellBaker {
+        runner: &runner,
+        content: &content,
+    };
+    let started = std::time::Instant::now();
+    let bake = baker.bake_interior(&manifest, ROOM, &how).unwrap();
+    let volume = &bake.probes[0].volume;
+    let entries = 3 + volume.gpu_coefficients().len();
+    println!(
+        "measure: a room of 6 by 4 by 6 m: {} probes in {:.2} s, a page of {} bytes, {} a key on disk",
+        volume.len(),
+        started.elapsed().as_secs_f64(),
+        entries * 16,
+        bake.probes[0].bytes.len()
+    );
 }

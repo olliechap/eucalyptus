@@ -128,6 +128,13 @@ pub const FORWARD_FROXEL_LIGHTS: &str = "forward.froxel_lights";
 /// table's origin and its spacing; entry 1 the bits of its dims and [`PROBE_PAGE_SEAMS`]; entry
 /// 2 the bits of what each shadow channel holds (lighting's codes: 0 none, `u32::MAX` the
 /// shadowed directional light, slot + 1 a local light).
+///
+/// Rooms may have pages of their own (LGT-67). A table cell's `y` is then the bits of the entry
+/// index of its list of rooms and its `z` how many there are, at most [`PROBE_ROOMS_PER_CELL`]; a
+/// cell can have rooms and no page. A room in a list is two entries: the low corner of its box
+/// relative to the table's origin and the bits of its page's entry index, then the high corner.
+/// The first room that holds a point is read, with [`ROOM_INSET_M`] and [`ROOM_FRONT_M`], instead
+/// of the cell's page, and a room's page has no [`PROBE_PAGE_SEAMS`].
 pub const FORWARD_PROBES: &str = "forward.probes";
 /// Entries before a page's probes (LGT-37).
 pub const PROBE_PAGE_HEADER: u32 = 3;
@@ -136,6 +143,13 @@ pub const PROBE_NO_PAGE: u32 = u32::MAX;
 /// Page flag: a point within half a spacing of the page's grid on the ground plane blends in the
 /// neighbouring page, so cells meet without a seam.
 pub const PROBE_PAGE_SEAMS: u32 = 1;
+/// The most rooms in a table cell's list (LGT-67).
+pub const PROBE_ROOMS_PER_CELL: u32 = 16;
+/// A point is in a room if it is in its box drawn in by this much on each side...
+pub const ROOM_INSET_M: f32 = 0.05;
+/// ...or if the point this far along its surface's normal is in the box: a wall's face may lie in
+/// the box's side, and the normal says which side of the wall it is.
+pub const ROOM_FRONT_M: f32 = 0.1;
 /// A shadow channel's code for the shadowed directional light.
 pub const PROBE_CHANNEL_SUN: u32 = u32::MAX;
 /// Depth32Float 2D texture, reverse-Z, one layer per cascade of directional light 0 and at
@@ -1427,6 +1441,17 @@ pub mod twin {
     /// or no valid probe covers `p`. `fwd_direct`
     /// multiplies light 0 by it: pass the product as [`ForwardInputs::sun_visibility`].
     pub fn probe_sun(view: &ForwardViewLight, probes: &[[f32; 4]], p: Vec3) -> f32 {
+        probe_sun_at(view, probes, p, Vec3::ZERO)
+    }
+
+    /// [`probe_sun`] on a surface with this normal, which says on which side of a room's wall it is
+    /// (LGT-67); zero for none.
+    pub fn probe_sun_at(
+        view: &ForwardViewLight,
+        probes: &[[f32; 4]],
+        p: Vec3,
+        normal: Vec3,
+    ) -> f32 {
         if view.flags() & super::FORWARD_FLAG_PROBE_SUN_SHADOW == 0 {
             return 1.0;
         }
@@ -1434,7 +1459,7 @@ pub mod twin {
             return 1.0;
         };
         if grid.paged {
-            return paged_visibility(grid, probes, p, super::PROBE_CHANNEL_SUN);
+            return paged_visibility_at(grid, probes, p, super::PROBE_CHANNEL_SUN, normal);
         }
         let dims = grid.dims;
         let g = (p - grid.origin) * (1.0 / grid.spacing_m);
@@ -1486,9 +1511,20 @@ pub mod twin {
         probes: &[[f32; 4]],
         p: Vec3,
     ) -> Option<[[f32; 3]; 9]> {
+        probe_sh_at(view, probes, p, Vec3::ZERO)
+    }
+
+    /// [`probe_sh`] on a surface with this normal, which says on which side of a room's wall it is
+    /// (LGT-67); zero for none.
+    pub fn probe_sh_at(
+        view: &ForwardViewLight,
+        probes: &[[f32; 4]],
+        p: Vec3,
+        normal: Vec3,
+    ) -> Option<[[f32; 3]; 9]> {
         let grid = view.live_probes()?;
         if grid.paged {
-            return paged_sh(grid, probes, p);
+            return paged_sh(grid, probes, p, normal);
         }
         let dims = grid.dims;
         let g = (p - grid.origin) * (1.0 / grid.spacing_m);
@@ -1530,13 +1566,48 @@ pub mod twin {
 
     /// `fwd_page_at`: the entry index of the page holding `q` (relative to the table's corner).
     fn page_at(grid: &ForwardProbeGrid, probes: &[[f32; 4]], q: Vec3) -> Option<usize> {
+        let page = table_entry(grid, probes, q)?[0];
+        (page != super::PROBE_NO_PAGE).then_some(page as usize)
+    }
+
+    /// The bits of the table's entry for `q`.
+    fn table_entry(grid: &ForwardProbeGrid, probes: &[[f32; 4]], q: Vec3) -> Option<[u32; 4]> {
         let tx = (q.x / grid.spacing_m).floor();
         let tz = (q.z / grid.spacing_m).floor();
         if tx < 0.0 || tz < 0.0 || tx >= grid.dims[0] as f32 || tz >= grid.dims[2] as f32 {
             return None;
         }
         let i = tz as usize * grid.dims[0] as usize + tx as usize;
-        let page = probes.get(i)?[0].to_bits();
+        Some(probes.get(i)?.map(f32::to_bits))
+    }
+
+    /// `fwd_own_page` (LGT-67): the page of the first room that holds `q`, else its cell's.
+    fn own_page(
+        grid: &ForwardProbeGrid,
+        probes: &[[f32; 4]],
+        q: Vec3,
+        normal: Vec3,
+    ) -> Option<usize> {
+        let [page, list, rooms, _] = table_entry(grid, probes, q)?;
+        let front = q + normal * super::ROOM_FRONT_M;
+        let within = |p: Vec3, lo: Vec3, hi: Vec3| {
+            (lo.x..=hi.x).contains(&p.x)
+                && (lo.y..=hi.y).contains(&p.y)
+                && (lo.z..=hi.z).contains(&p.z)
+        };
+        for k in 0..rooms.min(super::PROBE_ROOMS_PER_CELL) as usize {
+            let at = list as usize + 2 * k;
+            let (Some(lo), Some(hi)) = (probes.get(at), probes.get(at + 1)) else {
+                break;
+            };
+            let room = lo[3].to_bits();
+            let [lo, hi] = [lo, hi].map(|c| Vec3::new(c[0], c[1], c[2]));
+            let m = super::ROOM_INSET_M;
+            let inset = Vec3::new(m, m, m);
+            if within(q, lo + inset, hi - inset) || normal != Vec3::ZERO && within(front, lo, hi) {
+                return Some(room as usize);
+            }
+        }
         (page != super::PROBE_NO_PAGE).then_some(page as usize)
     }
 
@@ -1588,8 +1659,13 @@ pub mod twin {
     /// The pages a point reads and their weights (`fwd_probe_pages`): its own, and with
     /// [`super::PROBE_PAGE_SEAMS`] the neighbours across the borders it is within half a
     /// spacing of, weighted by its distance from them.
-    fn pages_around(grid: &ForwardProbeGrid, probes: &[[f32; 4]], q: Vec3) -> Vec<(usize, f32)> {
-        let Some(own) = page_at(grid, probes, q) else {
+    fn pages_around(
+        grid: &ForwardProbeGrid,
+        probes: &[[f32; 4]],
+        q: Vec3,
+        normal: Vec3,
+    ) -> Vec<(usize, f32)> {
+        let Some(own) = own_page(grid, probes, q, normal) else {
             return Vec::new();
         };
         let dims = page_dims(probes, own);
@@ -1639,11 +1715,16 @@ pub mod twin {
     }
 
     /// `fwd_probe_sh` over a paged buffer.
-    fn paged_sh(grid: &ForwardProbeGrid, probes: &[[f32; 4]], p: Vec3) -> Option<[[f32; 3]; 9]> {
+    fn paged_sh(
+        grid: &ForwardProbeGrid,
+        probes: &[[f32; 4]],
+        p: Vec3,
+        normal: Vec3,
+    ) -> Option<[[f32; 3]; 9]> {
         let q = p - grid.origin;
         let mut total = [[0.0f32; 3]; 9];
         let mut weight = 0.0;
-        for (page, w) in pages_around(grid, probes, q) {
+        for (page, w) in pages_around(grid, probes, q, normal) {
             let corners = page_corners(probes, page, page_coord(probes, page, q));
             let mut sh = [[0.0f32; 3]; 9];
             let mut sum = 0.0;
@@ -1678,9 +1759,21 @@ pub mod twin {
         p: Vec3,
         code: u32,
     ) -> f32 {
+        paged_visibility_at(grid, probes, p, code, Vec3::ZERO)
+    }
+
+    /// [`paged_visibility`] on a surface with this normal, which says on which side of a room's
+    /// wall it is (LGT-67); zero for none.
+    pub fn paged_visibility_at(
+        grid: &ForwardProbeGrid,
+        probes: &[[f32; 4]],
+        p: Vec3,
+        code: u32,
+        normal: Vec3,
+    ) -> f32 {
         let q = p - grid.origin;
         let (mut total, mut weight) = (0.0f32, 0.0f32);
-        for (page, w) in pages_around(grid, probes, q) {
+        for (page, w) in pages_around(grid, probes, q, normal) {
             let lights = probes
                 .get(page + 2)
                 .copied()
@@ -2181,6 +2274,105 @@ mod tests {
         assert_eq!(light.kind(), FORWARD_KIND_QUAD);
     }
 
+    /// A buffer of 8 m cells and rooms whose pages are one probe each, of one value: a cell's is
+    /// its number and a room's 10 and its number. `None` for a cell without a page. The lists hold
+    /// the rooms in the order given.
+    fn one_value_pages(
+        cells: &[Option<f32>],
+        rooms: &[([f32; 3], [f32; 3])],
+    ) -> (ForwardViewLight, Vec<[f32; 4]>) {
+        let n = cells.len();
+        let lists: usize = n * 2 * rooms.len();
+        let mut entries = vec![[0.0; 4]; n + lists];
+        let mut page = |value: f32| {
+            let at = entries.len() as u32;
+            entries.push([0.0, 0.0, 0.0, 64.0]);
+            entries.push([1, 1, 1, 0].map(f32::from_bits));
+            entries.push([0.0; 4]);
+            assert_eq!(entries.len() as u32 - at, PROBE_PAGE_HEADER);
+            entries.push([value, 0.0, 0.0, 1.0]);
+            entries.extend([[0.0; 4]; 8]);
+            at
+        };
+        let own: Vec<u32> = cells
+            .iter()
+            .map(|c| c.map_or(PROBE_NO_PAGE, &mut page))
+            .collect();
+        let pages: Vec<u32> = (0..rooms.len()).map(|i| page(10.0 + i as f32)).collect();
+        for (i, own) in own.iter().enumerate() {
+            let list = n + i * 2 * rooms.len();
+            entries[i] = [*own, list as u32, rooms.len() as u32, 0].map(f32::from_bits);
+            for (k, ((lo, hi), page)) in rooms.iter().zip(&pages).enumerate() {
+                entries[list + 2 * k] = [lo[0], lo[1], lo[2], f32::from_bits(*page)];
+                entries[list + 2 * k + 1] = [hi[0], hi[1], hi[2], 0.0];
+            }
+        }
+        let view = ForwardViewLight {
+            probes: Some(ForwardProbeGrid {
+                origin: Vec3::ZERO,
+                spacing_m: 8.0,
+                dims: [n as u32, 1, 1],
+                paged: true,
+            }),
+            ..Default::default()
+        };
+        (view, entries)
+    }
+
+    fn read(lit: &(ForwardViewLight, Vec<[f32; 4]>), p: [f32; 3], n: [f32; 3]) -> Option<f32> {
+        let [p, n] = [p, n].map(|v| Vec3::new(v[0], v[1], v[2]));
+        twin::probe_sh_at(&lit.0, &lit.1, p, n).map(|sh| sh[0][0])
+    }
+
+    /// LGT-67: in a room its page is read and outside of rooms the cell's; the first of the list
+    /// wins, and a cell may have rooms and no page.
+    #[test]
+    fn a_room_is_read_before_its_cell() {
+        let none = [0.0; 3];
+        // A small room in a large one that is over both cells, and one that touches the large one.
+        let lit = one_value_pages(
+            &[Some(1.0), Some(2.0), None],
+            &[
+                ([5.0, 0.0, 2.0], [7.0, 3.0, 4.0]),
+                ([4.0, 0.0, 1.0], [12.0, 4.0, 6.0]),
+                ([12.0, 0.0, 1.0], [20.0, 4.0, 6.0]),
+            ],
+        );
+        for (p, want) in [
+            ([1.0, 1.0, 3.0], Some(1.0)),
+            ([6.0, 5.0, 3.0], Some(1.0)),
+            ([6.0, 1.0, 3.0], Some(10.0)),
+            ([7.5, 1.0, 3.0], Some(11.0)),
+            ([9.0, 1.0, 3.0], Some(11.0)),
+            ([9.0, 1.0, 7.0], Some(2.0)),
+            ([11.9, 1.0, 3.0], Some(11.0)),
+            ([12.1, 1.0, 3.0], Some(12.0)),
+            ([18.0, 1.0, 3.0], Some(12.0)),
+            ([22.0, 1.0, 3.0], None),
+        ] {
+            assert_eq!(read(&lit, p, none), want, "{p:?}");
+        }
+    }
+
+    /// LGT-67: a point on a wall is in the room only if the wall faces into it, whether the box
+    /// ends at the wall's outer face or at its inner one.
+    #[test]
+    fn a_wall_has_two_sides() {
+        let (inwards, outwards) = ([1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]);
+        let lit = one_value_pages(&[Some(1.0)], &[([2.0, 0.0, 1.0], [7.0, 4.0, 7.0])]);
+        for d in [-0.001, 0.0, 0.001] {
+            let on_the_face = [2.0 + d, 2.0, 4.0];
+            assert_eq!(read(&lit, on_the_face, inwards), Some(10.0), "{d}");
+            assert_eq!(read(&lit, on_the_face, outwards), Some(1.0), "{d}");
+            // Without a normal it is not in the room.
+            assert_eq!(read(&lit, on_the_face, [0.0; 3]), Some(1.0), "{d}");
+        }
+        // The box ends at the inner face of a wall of 0.25 m: its outside is in no room.
+        assert_eq!(read(&lit, [1.75, 2.0, 4.0], outwards), Some(1.0));
+        // The box ends at the outer face: the inner one, 0.25 m in, is in the room.
+        assert_eq!(read(&lit, [2.25, 2.0, 4.0], inwards), Some(10.0));
+    }
+
     #[test]
     fn forward_constants_match_the_wgsl() {
         let constant = |name: &str| -> u32 {
@@ -2200,6 +2392,14 @@ mod tests {
         assert_eq!(constant("FWD_PROBES_PAGED"), FORWARD_FLAG_PROBES_PAGED);
         assert_eq!(constant("FWD_PAGE_HEADER"), PROBE_PAGE_HEADER);
         assert_eq!(constant("FWD_PAGE_SEAMS"), PROBE_PAGE_SEAMS);
+        assert_eq!(constant("FWD_ROOMS_PER_CELL"), PROBE_ROOMS_PER_CELL);
+        for (name, value) in [
+            ("FWD_ROOM_INSET_M", ROOM_INSET_M),
+            ("FWD_ROOM_FRONT_M", ROOM_FRONT_M),
+        ] {
+            let line = format!("const {name}: f32 = {value};");
+            assert!(crate::shaders::FORWARD_LIGHT_WGSL.contains(&line), "{line}");
+        }
         assert_eq!(constant("FWD_KIND_SPOT"), FORWARD_KIND_SPOT);
         assert_eq!(constant("FWD_KIND_QUAD"), FORWARD_KIND_QUAD);
         assert_eq!(constant("FWD_KIND_DISC"), FORWARD_KIND_DISC);

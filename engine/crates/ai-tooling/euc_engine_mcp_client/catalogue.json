@@ -5951,12 +5951,16 @@
                     "mismatches": {
                       "type": "integer"
                     },
+                    "probe_volumes": {
+                      "type": "integer"
+                    },
                     "steps": {
                       "type": "integer"
                     }
                   },
                   "required": [
                     "interior",
+                    "probe_volumes",
                     "lightmaps",
                     "steps",
                     "cache_hits",
@@ -5988,7 +5992,7 @@
             "type": "object"
           },
           "permission": "asset.write",
-          "summary": "Bakes leaf cells of a cooked world in the project through its cook cache, as eucalyptus-cook light bake does: per time-of-day key a probe volume and a lightmap, and the cell's reflection captures; then per interior a lightmap of its own a key. The same bytes on any machine and worker count. A quality preset sets the rays a probe and the samples a lightmap texel and a capture texel. Returns, per cell and per interior, what it baked and how many of its steps came from the cache; `steps` counts both, and `interiors` is left out when there are none. With `list`, also how many payloads the world's manifest now lists from this bake and how many old files were removed. Runs to the end before it returns.",
+          "summary": "Bakes leaf cells of a cooked world in the project through its cook cache, as eucalyptus-cook light bake does: per time-of-day key a probe volume and a lightmap, and the cell's reflection captures; then per interior probes and a lightmap of its own a key. The same bytes on any machine and worker count. A quality preset sets the rays a probe and the samples a lightmap texel and a capture texel. Returns, per cell and per interior, what it baked and how many of its steps came from the cache; `steps` counts both, and `interiors` is left out when there are none. With `list`, also how many payloads the world's manifest now lists from this bake and how many old files were removed. Runs to the end before it returns.",
           "title": "Bake a cooked world's lighting",
           "version": 1
         },

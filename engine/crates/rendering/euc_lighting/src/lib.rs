@@ -85,7 +85,9 @@ pub use lightmap_pass::LIGHTMAP_TARGET;
 pub use lights::{GpuLight, LightKey, LightList};
 pub use mesh_cards::{CardAxis, MeshCard, MeshCards};
 pub use mesh_sdf::MeshSdf;
-pub use probe_pages::{PageTable, PagedCell, PagedProbes, ProbeCellDesc, ProbePageStats};
+pub use probe_pages::{
+    PageTable, PagedCell, PagedProbes, PagedRoom, ProbeCellDesc, ProbePageStats, ProbeRoomDesc,
+};
 pub use probes::{bake_probes, specular_bands, ProbeBakeDesc, ProbeVolume, ShL2};
 pub use radiance_cache::{
     CpuRadianceCache, ProbeLevel, RadianceCache, RadianceCacheSettings, RadianceCacheStats,

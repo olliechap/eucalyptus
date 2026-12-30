@@ -5777,8 +5777,248 @@ default continuous detection.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | TERR-44, TERR-11 | todo |
+| P5 | M | TERR-44, TERR-11, NAV-05, NAV-30 | review |
 
-**Scope.** Outline, filed by `reviews/next4-ruling.md`; expand before starting. A navmesh baked from terrain knows
-nothing of trees, so a path leads through trunks. The bake leaves out what a solid instance stands on. To settle: where
-the cook learns a type's radius (the terrain file's `canopies` are a pattern), and what a felled tree does to the mesh.
+**Goal.** A path goes round trunks and boulders. The bake cuts out what a solid instance stands on, from the shapes
+that physics has. In a level with a `TileCache`, a tree that falls gives its ground back.
+
+**Read first.** `reviews/terr45-ruling.md`. In `euc_nav_build`: `src/raster.rs` (`carve`, `Compact`), `src/cache.rs`,
+`src/source.rs`, `src/links.rs` (`blocked`, `climbs`), `voxelise` and `build_tile` in `src/lib.rs`. In `euc_terrain`:
+`src/foliage_collider.rs`, `src/nav.rs`. `euc_terrain_cook/tests/nav_export.rs` and `tests/foliage_colliders.rs`.
+`NavCellLayout::bake_bounds` in `euc_nav_world`.
+
+**Change.**
+
+| File | What |
+|---|---|
+| `euc_nav_build/src/lib.rs` | `Obstacle::Turned`, `NavInput::obstacles` and its check, carving in `bake_tile`, `bake_level` and `bake_block` |
+| `euc_nav_build/src/source.rs` | `NavGeometrySource::obstacles`, for `NavInput` and for `Vec<Obstacle>`; `gather` collects them |
+| `euc_nav_build/src/raster.rs` | `carve` walks only the columns that an obstacle covers, and knows `Turned` |
+| `euc_nav_build/src/links.rs` | Baked obstacles block every link |
+| `euc_nav_build/src/cache.rs` | Baked obstacles have ids; obstacles by tile |
+| `euc_terrain/src/foliage_nav.rs` (new, feature `physics`) | `FoliageFootprint`, `FoliageColliders::footprints` |
+| `euc_nav_build/tests/obstacles.rs` (new) | The bake, the links, the cache |
+| `euc_terrain_cook/tests/foliage_nav.rs` (new) | Terrain, trees and nav together; two cells; the measurement |
+| `docs/guide/ground-3d.md`, `docs/guide/navigation-3d.md` | See The rest |
+
+**API.**
+
+    // euc_nav_build
+
+    pub enum Obstacle {
+        Cylinder { .. },   // as it is
+        Box { .. },        // as it is
+        /// A box turned about up. `center` is the middle of its base. Its own x axis points along
+        /// `(cos yaw, 0, -sin yaw)`, so a yaw of 0 is along the axes.
+        Turned { center: Vec3, half_x: f32, half_z: f32, yaw_rad: f32, height: f32 },
+    }
+
+    pub struct NavInput {
+        // ...
+        /// What stands on the ground and is not ground: trees, rocks, posts. The bake cuts them
+        /// out, grown by the agent's radius, and no automatic link crosses them.
+        pub obstacles: Vec<Obstacle>,
+    }
+
+    pub trait NavGeometrySource {
+        // ...
+        /// Appends the obstacles that touch `bounds`. Sources without any add none.
+        fn obstacles(&self, _bounds: Aabb, _out: &mut Vec<Obstacle>) {}
+    }
+    impl NavGeometrySource for Vec<Obstacle> { /* obstacles only */ }
+
+    impl TileCache {
+        /// The id of `NavInput::obstacles[index]`, to take it out when it falls. `None` past the
+        /// input's end, or once it was removed.
+        pub fn baked_obstacle(&self, index: usize) -> Option<ObstacleId>;
+    }
+
+    // euc_terrain, feature `physics`
+
+    /// Who the footprints are for: the step and height of the agent that the bake is for.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct FoliageNavAgent { pub step_m: f32, pub height_m: f32 }
+
+    /// What one solid instance blocks, for the navmesh builder.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct FoliageFootprint {
+        /// The instance's place in its cell's list ([`FoliageInstanceId::index`]).
+        pub index: u32,
+        /// The middle of the outline, at the lowest point of the solid part.
+        pub base: WorldPos,
+        pub outline: FootprintOutline,
+        /// From `base` to the top.
+        pub height_m: f32,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub enum FootprintOutline {
+        Round { radius_m: f32 },
+        /// Turned about up; its own x axis points along `(cos yaw, 0, -sin yaw)`.
+        Box { half_x_m: f32, half_z_m: f32, yaw_rad: f32 },
+    }
+
+    impl FoliageColliders {
+        /// What `trees` of `cell` block, in the order given. Types without a shape block nothing,
+        /// and neither does what the agent steps over.
+        pub fn footprints<'a>(
+            &self,
+            grid: &GridDesc,
+            cell: CellId,
+            trees: impl IntoIterator<Item = (u32, &'a FoliageInstance)>,
+            agent: &FoliageNavAgent,
+        ) -> Vec<FoliageFootprint>;
+    }
+
+`trees` fits both `(0..).zip(&data.instances)` in a cook and `FoliageInstances::live(cell)` in a running game.
+
+**Steps.**
+
+1. **The least that can be measured.** `NavInput::obstacles`, the carving in the three offline bakes, `carve` by
+   columns, `footprints`, and `measure_trees_in_the_navmesh`. Send the figures. **If a limit under Measurement is
+   missed, stop there.**
+2. **Carving.** After `erode` and `mark_volumes`, per tile, the obstacles that reach the tile and its border.
+   `voxelise` stays as it is and returns the grid from before. The offline bakes carve it and give no tile when
+   nothing in the interior is left.
+3. **`carve`.** From the obstacle's extent and the radius, the range of columns; then the same test as now on their
+   cells. `Turned`: the distance from the cell's middle to the box is at most the radius, so its corners are round.
+   `Cylinder` and `Box` keep their tests to the letter. Sines from `euc_math::det`.
+4. **The check.** Every number is finite, and no size is below 0 (for `Box`, `max` is not below `min`). Else
+   `NavError::BadGeometry` names the obstacle's index.
+5. **Links.** Before the link pass, the columns under each baked obstacle, not grown, get a solid from its base with
+   no upper end. Only the bake with `auto` does this. Obstacles that a game adds while it runs change no link, as
+   today.
+6. **`TileCache::build`.** The cache keeps the grid from before the carving, and builds the tile from a carved copy.
+   Baked obstacles get the first ids, in the input's order. A tile that they cover whole stays in the cache and gives
+   an empty tile, as a rebuild does today.
+7. **Obstacles by tile.** A map from a tile to the ids that reach it, kept by add, remove and move. `rebuild` reads it
+   and no longer walks all obstacles. `tiles_over` works out its range of tiles instead of asking each.
+8. **`footprints`.** All sizes times the instance's scale, turned by its rotation, from the cell's middle at height 0:
+   - *Trunk:* the axis from the foot, `height_m - radius_m` long, cut where it passes `agent.height_m` above the foot.
+     The circle's middle is half way along that, seen from above. Its radius is the trunk's and half the length seen
+     from above.
+   - *Ball:* its middle and radius.
+   - *Hull:* the box, along the instance's own x axis seen from above, that holds all points. If that axis is steeper
+     than 80 degrees, its z axis.
+   - The base is the lowest point of the solid part, the top is the highest.
+   - Left out: no shape for the type; top at most `step_m` above the foot; base more than `height_m` above the foot.
+9. **Tests, texts, the wider checks.**
+
+**Tests.**
+
+| Test | What must hold | By hand, must fail |
+|---|---|---|
+| `a_baked_cylinder_is_a_hole` | No mesh within the obstacle's radius. Walkable at the radius, the agent's and 0.35 m. A path across is longer than the straight line | Do not carve |
+| `a_turned_box_blocks_what_it_covers` | 6 by 1 m at 30 degrees: closed along it, open 1.5 m beside its middle. The same at -30 degrees is another hole | Turn the other way |
+| `carve_by_columns_is_carve_by_cells` | 500 random obstacles of the three kinds, some half outside: the same cells as the plain loop, which the test holds | One column too few |
+| `the_same_bytes_without_obstacles` | `encode_tiles` of a test map before and after an empty list is gathered; no golden moves | - |
+| `a_bad_obstacle_is_refused` | NaN, a radius below 0, `max` below `min`: `BadGeometry` with the index | Skip the check |
+| `no_link_crosses_a_baked_obstacle` | Drops, jumps, mantles and climbs on, a row of 3 m trunks on flat ground: no automatic link. A real gap beside them has its jump | Leave out step 5 |
+| `a_baked_obstacle_goes_and_comes_back` | `remove_obstacle(baked_obstacle(i))` and `update`: the ground is walkable. `add_obstacle` with the same: a hole again. The others stay | Keep the carved grid in the cache |
+| `a_covered_tile_comes_back` | A box over a whole tile and its border: nothing to stand on. Removed: the tile is joined to its neighbours | Leave the tile out of the cache |
+| `a_cache_and_a_bake_agree` | `TileCache::build` and `bake_level` with obstacles give the same tiles | Carve only one of them |
+| `only_its_tiles_are_rebuilt` | 4,000 obstacles over 8 by 8 tiles, one removed: only the tiles it reaches are rebuilt. Moving one across a tile's edge too | Do not take the old tile's entry out |
+| `footprints_hold_the_shapes` | Trunk, ball and hull at scales 0.4, 1 and 2, upright and leaning 20 degrees: points on the solid part, from the foot to the agent's height, are inside the outline | Leave out the scale; leave out the turn |
+| `what_one_steps_over_is_left_out` | A ball whose top is 0.35 m up blocks nothing for a step of 0.4 and blocks for 0.3. Bushes block nothing | Leave out the rule |
+| `a_path_goes_round_the_trees` | The forest's middle cell with its terrain, one tile of the thick cell: 200 paths, no point of any inside a solid part, none lost that exists without trees and does not end in a hole | Pass no footprints |
+| `two_cells_agree_on_a_boulder` | A boulder on the edge of two cells, each baked with `bake_block` from its own corner with both lists: the hole is whole, a path passes it across the edge, and the edges of both tiles join | Give each cell only its own list |
+| `a_felled_tree_opens_the_way` | A fence of trunks across a level: no path. `remove_foliage` for one, its id out of the cache: a path through the gap | Skip `update` |
+
+Tests build at most one thick tile. The rest is in the measurement.
+
+**Measurement.** `measure_trees_in_the_navmesh` in `euc_terrain_cook/tests/foliage_nav.rs`, ignored, `--release`,
+alone. One cell of 128 m, tiles of 32 m, the default agent and config, the same ground each time:
+
+| Cell | Solid |
+|---|---|
+| Empty | 0 |
+| Forest | The middle cell of `forest_dense(3)`: 79 |
+| Thick | TERR-44's `thick`, 1,500 |
+| Thicker | The same, at 1.8 m by 1.8 m, as many as fit |
+
+For each: tiles, polygons, vertices, split regions and dropped contours; bytes for the mean tile, the largest and the
+cell; time of the bake per tile, and of the carving alone; time to take one tree out of a `TileCache` and update;
+1,000 paths across: found, mean time, nodes; 200 agents of a `Crowd` with one target on the far side: time of a step,
+ticks until the flow field covers all of them, ticks until 95 % arrive, and how many ever stood inside a solid part.
+
+| Limit | Where from |
+|---|---|
+| Dropped contours: 0, everywhere | A dropped contour is floor that is missing |
+| Forest: at most 40 KB for the mean tile and 0.6 MB for the cell | The navigation spec's row for a dense city |
+| Thick and thicker: at most 120 KB for the mean tile and 2 MB for the cell | An estimate of the ruling's |
+| Bake of a thick tile: at most 3 times the empty one | An estimate of the ruling's |
+| Agents inside a solid part: 0 | |
+| 95 % arrive in at most twice the ticks of the empty cell | An estimate of the ruling's |
+
+The rest has no limit. Write all of it under **Built**. The time of a rebuild in the thick cell stands beside the
+spec's row of 1 ms for one tile; a miss is recorded there, not repaired here.
+
+**Settings.** None. The step and the height are the agent's.
+
+**Goldens.** None new, none changed.
+
+**The rest.**
+- `docs/guide/ground-3d.md`: a section "Keep characters off the trees", with the join written out: footprints,
+  `Obstacle`, `gather`, `bake_block`. The lists of the eight neighbours go in too. "Good to know" and "Not built yet"
+  lose their lines on TERR-45 and get: a felled tree leaves its hole in a streamed world (NAV-29). "Changing a shape
+  cooks nothing again" gets: but bake the navmesh again. A data layer with trees of its own needs nav tiles of its
+  own.
+- `docs/guide/navigation-3d.md`: a row for what stands still and may fall (`NavInput::obstacles`, `baked_obstacle`),
+  and `Obstacle::Turned` for a cart at an angle. With `PhysicsSource`: either the trees in physics or footprints, not
+  both, and only footprints can fall.
+- Both module specs: Implementation status, and the terrain spec's list of what is missing. Both rows in `progress.md`.
+
+**Limits.**
+- Nobody walks on a boulder on the mesh. For one that is a hill, use a mesh collider and `PhysicsSource`.
+- A hull blocks the box around it, at the width of its widest part.
+- A path passes a trunk with about 0.1 m to spare at worst: the edge of a navmesh is that exact, at walls too.
+- Automatic links do not change when a tree falls.
+- One set of footprints for each agent, as with the bake.
+
+**Not in it.** Streamed tiles while the game runs (NAV-29). Trees that grow back in `FoliageInstances`. Bushes that
+cost more to walk through. A command that cooks a world's nav. Trees in flight volumes, traffic lanes or pavements.
+New settings for the bake.
+
+**Done when.** Every test holds and every control by hand has failed once; the measurement is in **Built** and inside
+its limits; no golden moved; the texts are right; `cargo run -p xtask -- ci --affected --test-jobs 4` passes.
+
+**Review.** To the Decision Maker, with the figures, the list of controls, and what is different from this text.
+
+**If it grows past an M.** Steps 6 and 7 with their tests go to a package of their own. Then the offline bake has
+trees, and `TileCache::build` refuses a `NavInput` with obstacles by name rather than leaving them out.
+
+**Built, and what differs.** As written, with these differences:
+
+- *A leaning trunk* is cut where the last of its underside passes the agent's head, `agent.height_m + radius_m` times the
+  sine of the lean, and not where its axis does.
+- *Links* are walled off in every column that an outline touches, half a column's diagonal round it, so that a thin
+  post stands in one at least. By the review the wall ends at what is over the obstacle, so a trunk under a deck leaves
+  the deck's links alone.
+- *Places.* `baked_obstacle` counts in the input that was built from, after `gather`. The guide sets the obstacles after
+  it.
+- *Arrival* in the measurement is within 6 m of the goal, and whoever arrives is taken out: the packing round a goal is
+  not what is measured. A fifth cell has the thick one's trees at full size.
+- `carve_by_columns_is_carve_by_cells` is in `src/raster.rs`, since `carve` is not public.
+- *One control shows nothing.* An obstacle's id left with a tile it has moved from costs a look at each rebuild and
+  changes no tile, since the carving goes by where the obstacle is. All others have failed by hand: no carving, the
+  turn the other way, one column too few, no check, a bad obstacle dropped by `gather`, no wall for links, the carved
+  grid kept in the cache, a covered tile left out, a cache that does not carve, a move that forgets the old tile; no
+  scale, no turn, no rule for the step or the head, no footprints, a cell with its own list only, no `update`.
+- *Physics and floor inside.* A solid box 3 m high that stands on the ground, baked as triangles, leaves no floor inside
+  it. One of 2 to 4 m a side whose underside is 0.05 to 0.6 m below the ground does leave an island inside, as
+  rocks usually would (NAV-34; older than this package). Obstacles leave none.
+
+`measure_trees_in_the_navmesh` on the 4-core container, 2026-12-29, with NAV-30's crowd:
+
+| Cell | Solid, obstacles | Mean tile, largest, cell | Bake of a tile | One felled, a tile | 1,000 paths: found, mean, times straight | Crowd: a step, 95 % there |
+|---|---|---|---|---|---|---|
+| Empty | 0, 0 | 2.4 KB, 2.4 KB, 0.04 MB | 39 ms | | all, 0.006 ms, 1.00 | 0.41 ms, 2,169 ticks |
+| Forest | 79, 77 | 7.7, 11.1, 0.12 | 27 | 11.1 ms | all, 0.05 ms, 1.03 | 0.42, 2,586 |
+| Thick | 1,500, 1,085 | 26.9, 35.9, 0.43 | 22 | 4.8 | all, 0.37 ms, 1.04 | 0.49, 2,590 |
+| Thicker | 4,900, 3,550 | 78.5, 89.5, 1.26 | 25 | 7.8 | all, 1.25 ms, 1.04 | 0.63, 3,430 |
+| Thick, full size | 1,500, 1,500 | 36.1, 46.3, 0.58 | 21 | 5.6 | all, 0.58 ms, 1.06 | 0.54, 3,125 |
+
+The carving was not timed alone: a tile with trees bakes faster than an empty one. No contour was dropped, no path
+and no agent was ever inside a solid part, and the flow field covered all 200 agents
+after 18 ticks at most. Every limit holds. A felled tree misses the spec's row of 1 ms for a tile, as every obstacle
+does at the default 32 m and 0.15 m (NAV-31).

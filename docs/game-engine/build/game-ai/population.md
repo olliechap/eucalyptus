@@ -3530,7 +3530,7 @@ lanes.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | POP-15 | todo |
+| P4 | S | POP-15 | review |
 
 **Goal.** Know where the tick of `bench_traffic_density` goes, and take out what is cheap to take out. **It begins
 with a measurement and may end there.** The target of 0.5 ms is kept today, so nothing waits for it.
@@ -3566,6 +3566,36 @@ as before, by CITYHASH and by the hash of `Drive` over 60 s, printed on the comm
 before.
 
 **Review.** The Decision Maker, with the table. No pictures.
+
+**Built, and what differs.** Measured, nothing changed. A world cannot be cloned, but `Drive` runs the same each time, so
+it was made anew for each run. 3,600 ticks, in 474 of which cars were made (378) or went (386). In ms, the best of 15 runs
+for each tick, in the build container:
+
+| Part | Mean | Mean where a car is made or goes | Worst |
+|---|---|---|---|
+| Flow and signals | 0.105 | 0.110 | 0.236 |
+| Paths of the cars | 0.037 | 0.038 | 0.057 |
+| Tiers | 0.017 | 0.018 | 0.022 |
+| Records, the list of the live | 0.015 | 0.016 | 0.020 |
+| Road users, crashes | 0.012 | 0.012 | 0.018 |
+| Looking for places | 0.011 | 0.074 | 0.351 |
+| Making cars, and records that come alive | 0.009 | 0.059 | 0.348 |
+| Counting and targets | 0.006 | 0.005 | 0.182 |
+| Changes of tier, cars that go | 0.003 | 0.010 | 0.029 |
+| Bodies | 0.002 | 0.002 | 0.069 |
+| Entities and hooks | 0.001 | 0.007 | 0.027 |
+| The rest | 0.001 | 0.002 | 0.003 |
+| The whole | 0.222 | 0.361 | 0.995 |
+
+`bench_traffic_density`, three runs: 0.243, 0.244 and 0.245 ms.
+
+With the best of five, as step 1 says, the worst tick was 1.067 ms in one try and 1.037 in another, 7 and 4 % over the line
+of 1 ms. The Decision Maker waived that line: it lies in the noise of the machine, and 1 ms once in half a second is no
+hitch. Ruling: `reviews/lgt67-ruling.md`.
+
+**Limit.** Looking for places goes over all lanes, about 0.09 ms of such a tick at 14,784 lanes, and grows with the town.
+Skip far lanes by their chunks once a town has more than about 50,000 loaded lanes, or once `bench_traffic_density` is
+over 0.4 ms.
 
 ### POP-25 Cars that stop at the kerb
 
@@ -4643,7 +4673,7 @@ and is on the list of parked cars. To settle:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | NAV-28 | todo |
+| P4 | S | NAV-28 | review |
 
 **Goal.** No car's plan takes more than about 0.6 ms of a tick, also to a place that no way leads to. Today that is
 6.3 ms, six times for each such trip. Towns whose plans are short run as before, to the bit.
@@ -4716,6 +4746,43 @@ POP-30). A budget shared by both: together they are at most 2,600 nodes, about 0
 is as said; the usual gate passes.
 
 **Review.** The Decision Maker, with the counts of step 1, the bench and the longest wait. No pictures.
+
+**Built.** `WaySearch` in `src/trips.rs`: `begin` finds what needs no search, `go_on` gives the planner 2,000 nodes a
+tick, and `Trip::take` counts. `plan_ways` in `src/traffic.rs` holds the search under way.
+
+Step 1, in nodes for each plan:
+
+| Where | Plans | Median | 99 of 100 | Most |
+|---|---|---|---|---|
+| The towns of TOURHASH and TRIPHASH | 2,379 | 25 | 687 | 991 |
+| `bench_trips` | 539 | 288 | 976 | 1,039 |
+| 300 random places 800 m off in `grid(45)` | 300 | 465 | 914 | 1,036 |
+
+No car plans in the town of CITYHASH. So 2,000 it is, with twice the room, and TOURHASH, TRIPHASH and CITYHASH stay.
+
+`bench_trips` prints what a place costs that no way leads to in `grid(45)`, the best of five for each tick: 32 ticks of
+searching within the minute that is measured, 0.49 ms in the median and 0.51 at worst. All in one tick it was 5.37.
+`bench_trips` itself, eight runs in turn: 0.0113 ms in the median (0.0099 to 0.0122), 0.0110 before (0.0097 to 0.0126).
+
+The longest wait for a plan of the 100 cars on usual trips is 27.2 s, and the same with the whole search
+in one tick: it comes from cars that stand too near their line to plan. The 20 sent to the street apart never get a plan
+all the way, and drive about for 98 s at the longest until they give up.
+
+*Differs*:
+
+- The search is dropped as soon as it is for nothing (another trip, another street, no plan wanted any more), not only at
+  its end, so the next car waits less.
+- A car whose search is dropped goes behind the others that wait (the review's S1). Else one long search that begins again
+  with each chunk would keep the whole town from planning. Test: `a_dropped_search_goes_behind_the_others`.
+- `a_place_that_no_way_leads_to` and `a_long_way_round_is_found` are unit tests in `src/traffic.rs`, with a flow and no
+  vehicles: they look at the search. "The same twice" is in `others_plan_meanwhile`: ten minutes with the cars put in
+  forwards and backwards, by the hash of each tick.
+- In `tests/traffic_alloc.rs` a plan that is found still allocates its list of streets, as before.
+- By hand each of these makes a test fail: the plan is taken whatever the car did, or without `may_draw_anew`; given up
+  after the first tick's nodes; a new trip or a car taken out does not stop the search; a chunk that goes counts as one
+  in vain; a dropped search keeps its place; the hash leaves the search out.
+
+Review: `reviews/pop33-review.md`, approved.
 
 ## Module rules for implementers
 

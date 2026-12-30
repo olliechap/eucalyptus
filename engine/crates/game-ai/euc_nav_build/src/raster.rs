@@ -1,7 +1,7 @@
 //! Voxelising: rasterise triangles into a span heightfield, filter spans by step and
 //! clearance, build the compact open heightfield, erode it by the agent radius and mark areas.
 
-use euc_math::Vec3;
+use euc_math::{det, Vec3};
 
 use crate::{AreaVolume, Obstacle};
 
@@ -71,6 +71,11 @@ pub(crate) struct Compact {
 }
 
 impl Compact {
+    /// Whether anything in the tile proper is walkable.
+    pub fn any_interior(&self) -> bool {
+        (self.cells.iter()).any(|c| c.area != NULL_AREA && self.spec.interior(c.x, c.z))
+    }
+
     pub fn alive(&self, c: u32) -> bool {
         self.cells[c as usize].area != NULL_AREA
     }
@@ -419,37 +424,207 @@ pub(crate) fn mark_volumes(grid: &mut Compact, volumes: &[AreaVolume]) {
     }
 }
 
+/// Whether an obstacle, grown by `radius`, covers the ground at `(x, z)`. Its sines are taken once.
+fn covers(obstacle: &Obstacle, radius: f32) -> impl Fn(f32, f32) -> bool {
+    let obstacle = *obstacle;
+    let (sin, cos) = match obstacle {
+        Obstacle::Turned { yaw_rad, .. } => (det::sin(yaw_rad), det::cos(yaw_rad)),
+        _ => (0.0, 1.0),
+    };
+    move |x, z| match obstacle {
+        Obstacle::Cylinder {
+            center, radius: r, ..
+        } => {
+            let (dx, dz) = (x - center.x, z - center.z);
+            let d = (dx * dx + dz * dz).sqrt();
+            d <= r + radius
+        }
+        Obstacle::Box { min, max } => {
+            x >= min.x - radius && x <= max.x + radius && z >= min.z - radius && z <= max.z + radius
+        }
+        Obstacle::Turned {
+            center,
+            half_x,
+            half_z,
+            ..
+        } => {
+            // In the box's own axes, how far outside it.
+            let (dx, dz) = (x - center.x, z - center.z);
+            let across = ((dx * cos - dz * sin).abs() - half_x).max(0.0);
+            let along = ((dx * sin + dz * cos).abs() - half_z).max(0.0);
+            (across * across + along * along).sqrt() <= radius
+        }
+    }
+}
+
+/// Every column of `spec` that an obstacle grown by `radius` can cover, and one more all round.
+fn columns_over(
+    spec: &GridSpec,
+    obstacle: &Obstacle,
+    radius: f32,
+) -> impl Iterator<Item = (i32, i32)> {
+    let (lo, hi) = obstacle.extent();
+    let from = |v: f32, min: f32| {
+        (((v - radius - min) / spec.cs).floor() as i32)
+            .saturating_sub(1)
+            .max(0)
+    };
+    let to = |v: f32, min: f32, n: i32| {
+        (((v + radius - min) / spec.cs).floor() as i32)
+            .saturating_add(1)
+            .min(n - 1)
+    };
+    let xs = from(lo.0, spec.min.x)..=to(hi.0, spec.min.x, spec.w);
+    let zs = from(lo.1, spec.min.z)..=to(hi.1, spec.min.z, spec.d);
+    zs.flat_map(move |z| xs.clone().map(move |x| (x, z)))
+}
+
 /// Kills the cells an obstacle covers, grown by `radius` metres so agents keep clear.
 pub(crate) fn carve(grid: &mut Compact, obstacle: &Obstacle, radius: f32, height: f32) {
     let s = grid.spec;
-    for cell in grid.cells.iter_mut() {
-        if cell.area == NULL_AREA {
+    let covers = covers(obstacle, radius);
+    let (base, top) = obstacle.upright();
+    for (cx, cz) in columns_over(&s, obstacle, radius) {
+        let column = grid.column(cx, cz);
+        if column.is_empty() {
             continue;
         }
-        let x = s.min.x + (cell.x as f32 + 0.5) * s.cs;
-        let z = s.min.z + (cell.z as f32 + 0.5) * s.cs;
-        let y = s.min.y + cell.floor as f32 * s.ch;
-        let hit = match *obstacle {
-            Obstacle::Cylinder {
-                center,
-                radius: r,
-                height: h,
-            } => {
-                let (dx, dz) = (x - center.x, z - center.z);
-                let d = (dx * dx + dz * dz).sqrt();
-                d <= r + radius && y + height >= center.y && y <= center.y + h
-            }
-            Obstacle::Box { min, max } => {
-                x >= min.x - radius
-                    && x <= max.x + radius
-                    && z >= min.z - radius
-                    && z <= max.z + radius
-                    && y + height >= min.y
-                    && y <= max.y
-            }
-        };
-        if hit {
-            cell.area = NULL_AREA;
+        let x = s.min.x + (cx as f32 + 0.5) * s.cs;
+        let z = s.min.z + (cz as f32 + 0.5) * s.cs;
+        if !covers(x, z) {
+            continue;
         }
+        for cell in &mut grid.cells[column.start as usize..column.end as usize] {
+            let y = s.min.y + cell.floor as f32 * s.ch;
+            if y + height >= base && y <= top {
+                cell.area = NULL_AREA;
+            }
+        }
+    }
+}
+
+/// Makes the columns an obstacle touches solid from its base up, so that no automatic link goes
+/// through or over it: as far as what is over it, a deck or the next storey, or else without an end.
+pub(crate) fn wall_off(grid: &mut Compact, obstacle: &Obstacle) {
+    let s = grid.spec;
+    // Half a column's diagonal: a thin post stands in one column at least.
+    let touches = covers(obstacle, s.cs * 0.71);
+    let (base, top) = obstacle.upright();
+    let row = |y: f32| ((y - s.min.y) / s.ch).floor() as i32;
+    let (base, top) = (row(base), row(top));
+    let mut columns = columns_over(&s, obstacle, s.cs).peekable();
+    if columns.peek().is_none() {
+        return;
+    }
+    let solids = std::sync::Arc::make_mut(&mut grid.solids);
+    for (cx, cz) in columns {
+        let x = s.min.x + (cx as f32 + 0.5) * s.cs;
+        let z = s.min.z + (cz as f32 + 0.5) * s.cs;
+        if touches(x, z) {
+            let column = &mut solids[(cz * s.w + cx) as usize];
+            let over = column.iter().map(|(lo, _)| *lo).filter(|lo| *lo >= top);
+            let end = over.min().unwrap_or(i32::MAX);
+            column.push((base, end));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use euc_math::{Rng, StreamId};
+
+    use super::*;
+
+    /// `carve` over every cell, as it was before it walked only the columns near the obstacle.
+    fn carve_all(grid: &mut Compact, obstacle: &Obstacle, radius: f32, height: f32) {
+        let s = grid.spec;
+        let covers = covers(obstacle, radius);
+        let (base, top) = obstacle.upright();
+        for cell in &mut grid.cells {
+            let x = s.min.x + (cell.x as f32 + 0.5) * s.cs;
+            let z = s.min.z + (cell.z as f32 + 0.5) * s.cs;
+            let y = s.min.y + cell.floor as f32 * s.ch;
+            if covers(x, z) && y + height >= base && y <= top {
+                cell.area = NULL_AREA;
+            }
+        }
+    }
+
+    #[test]
+    fn carve_by_columns_is_carve_by_cells() {
+        // Two storeys of 40 by 30 columns, one of them with a hole in it.
+        let spec = GridSpec {
+            w: 40,
+            d: 30,
+            min: Vec3::new(-3.1, -1.0, 7.7),
+            cs: 0.15,
+            ch: 0.1,
+            border: 4,
+            inner: 22,
+        };
+        let (mut columns, mut cells) = (Vec::new(), Vec::new());
+        for z in 0..spec.d {
+            for x in 0..spec.w {
+                let start = cells.len() as u32;
+                for floor in [10, 45] {
+                    if floor == 45 && (10..14).contains(&x) {
+                        continue;
+                    }
+                    cells.push(Cell {
+                        x,
+                        z,
+                        floor,
+                        ceil: floor + 30,
+                        nbr: [u32::MAX; 4],
+                        area: 1,
+                    });
+                }
+                columns.push((start, cells.len() as u32 - start));
+            }
+        }
+        let grid = Compact {
+            spec,
+            climb: 4,
+            columns,
+            cells,
+            solids: std::sync::Arc::new(vec![Vec::new(); (spec.w * spec.d) as usize]),
+        };
+        let areas = |grid: &Compact| grid.cells.iter().map(|c| c.area).collect::<Vec<_>>();
+        let mut rng = Rng::stream(45, StreamId::from_name("carve"));
+        let mut some = 0;
+        for n in 0..500 {
+            // Up to 1.5 m past the grid on every side.
+            let center = Vec3::new(
+                spec.min.x - 1.5 + rng.f32() * 9.0,
+                rng.f32() * 5.0 - 2.0,
+                spec.min.z - 1.5 + rng.f32() * 7.5,
+            );
+            let (a, b, height) = (rng.f32() * 1.5, rng.f32() * 1.5, rng.f32() * 3.0);
+            let obstacle = match n % 3 {
+                0 => Obstacle::Cylinder {
+                    center,
+                    radius: a,
+                    height,
+                },
+                1 => Obstacle::Box {
+                    min: center,
+                    max: center + Vec3::new(a, height, b),
+                },
+                _ => Obstacle::Turned {
+                    center,
+                    half_x: a,
+                    half_z: b,
+                    yaw_rad: rng.f32() * 7.0 - 3.5,
+                    height,
+                },
+            };
+            let radius = rng.f32() * 0.6;
+            let (mut one, mut other) = (grid.clone(), grid.clone());
+            carve(&mut one, &obstacle, radius, 1.8);
+            carve_all(&mut other, &obstacle, radius, 1.8);
+            assert!(areas(&one) == areas(&other), "{n}: {obstacle:?}, {radius}");
+            some += u32::from(areas(&one) != areas(&grid));
+        }
+        assert!(some > 200, "{some}");
     }
 }
