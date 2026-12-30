@@ -5121,6 +5121,30 @@ Still open:
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (Web budgets).
 
+### VER-79 A full web storage run in parts
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | VER-42 | todo |
+
+**Goal.** `xtask web-storage --full` runs 3,390 tests, one process each. In a cloud session on 4 cores it was stopped
+at 2 hours after 2,129 of them (2026-12-29, PR 1218), and no session there may run one command for longer. So
+nobody can make the full run there that a rendering sweep, a renamed target or a package's sign-off asks for. PR 1218's
+packages wait for one (`reviews/p5/env35-42-ruling.md`, third addendum).
+
+**Read first.** VER-42, VER-51; `xtask/src/web_storage.rs` (`run`, `update_full`, `cover`);
+`reviews/p4w-ver42-budget-ruling.md`.
+
+**Change.** `--full` can run a part, by crate, and write what each test made and how long it took to a file. A second
+command joins the parts and does what `--full` and `--full --update` do now. It refuses parts from different
+commits, a part with a failed test, and a set that leaves out a listed test. A run in one go stays as it is.
+
+**Tests.** Parts joined give the same report and targets file as one run, over a small set. Each refusal above.
+
+**Done when.** A full run in parts has passed on main, no part over 90 minutes on 4 cores.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md) (Web budgets).
+
 ### VER-75 A page that times 3D on a real phone
 
 | Milestone | Size | Depends on | Status |
