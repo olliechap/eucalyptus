@@ -1599,7 +1599,7 @@ Tests:
   (a client following past the cap), and `the_cap_breaks_ties_on_the_spawn_data`.
 - `euc_gameplay_net/tests/sight.rs`: `networked_smoke_past_the_cap_is_refused_on_the_server`
   (66 networked spawns: the server refuses two and replicates none of them; the client holds 64).
-- `euc_client/tests/smoke.rs`: `an_ended_volume_frees_its_occluding_slot_in_the_same_frame` (64
+- `euc_client/tests/client_smoke.rs`: `an_ended_volume_frees_its_occluding_slot_in_the_same_frame` (64
   running, one ends as a 65th starts: one `draw_smoke` and one `sync_ecs` admit it with no
   refusal; without the `draw_smoke` VFX refuses it), and
   `client_smoke_occluder_matches_the_server_volume_at_the_drawn_tick`, which steps one frame at a

@@ -2749,6 +2749,86 @@ mod tests {
         no_errors(&device);
     }
 
+    /// A pass waits, in the stages that read them, for the copies that wrote its vertices, its
+    /// indices and its draws' arguments; the layer in use reports none of these when missing.
+    #[test]
+    fn a_pass_waits_for_its_vertices_indices_and_arguments() {
+        let Some(device) = device() else { return };
+        const SHADER: &str = "\
+@vertex fn vs(@location(0) at: vec2<f32>) -> @builtin(position) vec4<f32> {
+    return vec4<f32>(at, 0.5, 1.0);
+}
+@fragment fn fs() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }
+";
+        let library = euc_rhi::ShaderLibrary::new();
+        let mut desc = euc_rhi::GraphicsPipelineDesc::new("waits", library.stage(SHADER, "vs"));
+        desc.fragment = Some(library.stage(SHADER, "fs"));
+        desc.color_targets = vec![euc_rhi::ColorTarget::new(Format::Rgba8Unorm)];
+        desc.vertex_buffers = vec![euc_rhi::VertexBufferLayout {
+            stride: 8,
+            step: euc_rhi::VertexStepMode::Vertex,
+            attributes: vec![euc_rhi::VertexAttribute {
+                location: 0,
+                format: euc_rhi::VertexFormat::Float32x2,
+                offset: 0,
+            }],
+        }];
+        let cache = device.pipeline_cache();
+        let desc = euc_rhi::PipelineDesc::Graphics(desc);
+        let pipeline = cache.get_or_create_blocking(&desc, &library);
+        assert_eq!(cache.error(pipeline), None);
+        let target = texture(&device, Format::Rgba8Unorm, TextureUsage::COLOR_TARGET);
+        let usage = BufferUsage::COPY_DST
+            | BufferUsage::VERTEX
+            | BufferUsage::INDEX
+            | BufferUsage::INDIRECT;
+        let make = || {
+            let desc = BufferDesc::new("waits", 64, usage);
+            device.create_buffer_init(&desc, &[0; 64]).unwrap()
+        };
+        let buffers = [make(), make(), make()];
+        let reads = [
+            (Stage::VERTEX_ATTRIBUTE_INPUT, Access::VERTEX_ATTRIBUTE_READ),
+            (Stage::INDEX_INPUT, Access::INDEX_READ),
+            (Stage::DRAW_INDIRECT, Access::INDIRECT_COMMAND_READ),
+        ];
+        for (written, (stage, access)) in buffers.into_iter().zip(reads) {
+            let mut e = device.encoder(QueueKind::Graphics);
+            let draw = |e: &mut CommandEncoder| {
+                e.begin_render_pass(&euc_rhi::RenderPassDesc {
+                    label: "waits".into(),
+                    color: vec![euc_rhi::ColorAttachment::clear(target, [0.0; 4])],
+                    ..euc_rhi::RenderPassDesc::default()
+                });
+                e.set_pipeline(pipeline);
+                e.set_vertex_buffer(0, buffers[0], 0);
+                e.set_index_buffer(buffers[1], 0, euc_rhi::IndexFormat::U32);
+                e.draw_indexed_indirect(buffers[2], 0);
+                e.end_render_pass();
+            };
+            // The first of a list waits for everything before it, whatever it reads.
+            draw(&mut e);
+            e.clear_buffer(written, 0, None);
+            let before = e.tracking.issued.len();
+            draw(&mut e);
+            let waits = e.tracking.issued[before..].iter().any(|issued| {
+                let Issued::Barrier(batch) = issued else {
+                    return false;
+                };
+                let buffers = batch.buffers.iter().map(|(_, from, to)| (*from, *to));
+                batch.global.into_iter().chain(buffers).any(|(from, to)| {
+                    from.access.contains(Access::TRANSFER_WRITE)
+                        && to.stages.contains(stage)
+                        && to.access.contains(access)
+                })
+            });
+            assert!(waits, "{access:?}: {:?}", &e.tracking.issued[before..]);
+            submit(&device, vec![e.finish()]);
+            device.wait_idle().unwrap();
+            no_errors(&device);
+        }
+    }
+
     /// Uploads into the same bytes land in the order they were made, in one submit.
     #[test]
     fn uploads_over_each_other_land_in_order() {

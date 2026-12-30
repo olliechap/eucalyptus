@@ -77,7 +77,7 @@
         // The 2D client without the world or Opus, and the cook without Opus (KERN-16, AUD-12).
         (name: "test 2d client", step: Cargo(["test", "-p", "euc_client", "--no-default-features", "--test", "client_2d"])),
         // The client's smoke bridge against the gameplay-net scene (GAME-44).
-        (name: "test client gameplay-vfx", step: Cargo(["test", "-p", "euc_client", "--features", "gameplay-vfx", "--test", "smoke"])),
+        (name: "test client gameplay-vfx", step: Cargo(["test", "-p", "euc_client", "--features", "gameplay-vfx", "--test", "client_smoke"])),
         // The cook library and its integration tests in the builds a game trims it to: without
         // mesh (a native 2D game, with and without Opus); the next step runs the browser build,
         // with no importer or Opus. The tests that need what a build leaves out are cfg-gated, so

@@ -548,6 +548,7 @@ fn what_a_draw_lacks_is_reported_and_the_driver_sees_nothing() {
         desc.color_targets = vec![ColorTarget::new(Format::Rgba16Float)];
     })
     .unwrap();
+    let many = made(&device, WHITE, |desc| desc.samples = 4).unwrap();
     let read = layout(&device, ShaderStages::FRAGMENT, &[BindingType::TEXTURE_2D]);
     let samples = made(&device, SAMPLE, |desc| desc.layouts = vec![read]).unwrap();
     // The triangle over the whole target, and one vertex short of it.
@@ -626,6 +627,10 @@ fn what_a_draw_lacks_is_reported_and_the_driver_sees_nothing() {
             e.set_pipeline(float);
             e.draw(3, 1, 0, 0);
         }),
+        (state, "with 4 samples", &|e| {
+            e.set_pipeline(many);
+            e.draw(3, 1, 0, 0);
+        }),
         (state, "needs a bind group at 0", &|e| {
             e.set_pipeline(samples);
             e.draw(3, 1, 0, 0);
@@ -673,6 +678,53 @@ fn what_a_draw_lacks_is_reported_and_the_driver_sees_nothing() {
         });
     });
     no_errors(&device);
+}
+
+/// A draw may not take its vertices, indices or arguments from a buffer its own pass writes: that
+/// draw is left out, and one that takes nothing from it stays.
+#[test]
+fn a_draw_reads_nothing_its_pass_writes() {
+    let Some(device) = device() else { return };
+    let color = texture(&device, 8, Format::Rgba8Unorm, COLOR);
+    let usage =
+        BufferUsage::STORAGE | BufferUsage::VERTEX | BufferUsage::INDEX | BufferUsage::INDIRECT;
+    let corners = [-1.0f32, -1.0, 3.0, -1.0, -1.0, 3.0].map(f32::to_bits);
+    let vertices = buffer(&device, usage, &corners);
+    let indices = buffer(&device, usage, &[0, 1, 2]);
+    let args = buffer(&device, usage, &[3, 1, 0, 0, 0]);
+    let write = layout(&device, ShaderStages::FRAGMENT, &[BindingType::STORAGE_RW]);
+    let source = "\
+@group(0) @binding(0) var<storage, read_write> data: array<u32>;
+@vertex fn vs(@location(0) at: vec2<f32>) -> @builtin(position) vec4<f32> {
+    return vec4<f32>(at, 0.5, 1.0);
+}
+@fragment fn fs() -> @location(0) vec4<f32> {
+    data[100] = 1u;
+    return vec4<f32>(1.0);
+}";
+    let writes = made(&device, source, |desc| {
+        desc.vertex_buffers = vec![positions()];
+        desc.layouts = vec![write];
+    })
+    .unwrap();
+    for written in [vertices, indices, args] {
+        let stats = submit(&device, |encoder| {
+            pass(encoder, &into(color), |encoder| {
+                let of = vec![BindingResource::buffer(written)];
+                encoder.set_pipeline(writes);
+                encoder.bind_transient(0, &BindGroupDesc::sequential("written", write, of));
+                encoder.set_vertex_buffer(0, vertices, 0);
+                encoder.set_index_buffer(indices, 0, IndexFormat::U32);
+                encoder.draw_indexed_indirect(args, 0);
+            });
+        });
+        assert_eq!(stats.draws, 0);
+        one_error(
+            &device,
+            ValidationKind::EncoderState,
+            "is written and used in another way",
+        );
+    }
 }
 
 /// Markers may be left open in a pass, or opened around passes; the driver gets pairs.

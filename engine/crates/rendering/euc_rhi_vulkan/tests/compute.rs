@@ -363,12 +363,14 @@ fn a_group_with_a_destroyed_resource_is_never_bound() {
         });
         encoder.finish()
     };
-    // Destroyed after the list was recorded: the submit refuses it, as one that copies from it.
+    // Destroyed after the list was recorded: the list still runs, as on `wgpu` (RHI-12b).
     let list = record();
     device.destroy_buffer(a);
     let queue = device.queue(QueueKind::Graphics);
-    assert!(queue.submit(vec![list], &[], &[]).is_err());
-    one_error(&device, ValidationKind::InvalidHandle, "");
+    queue.submit(vec![list], &[], &[]).unwrap();
+    let mixed = read(&device, b, 16);
+    assert_ne!(mixed, [1; 16]);
+    no_errors(&device);
     // And before: the dispatch is skipped.
     device.wait_idle().unwrap();
     device.collect_garbage();
@@ -376,7 +378,7 @@ fn a_group_with_a_destroyed_resource_is_never_bound() {
     assert_eq!((list.stats().dispatches, list.stats().skipped), (0, 1));
     one_error(&device, ValidationKind::InvalidHandle, "was destroyed");
     queue.submit(vec![list], &[], &[]).unwrap();
-    assert_eq!(read(&device, b, 16), [1; 16]);
+    assert_eq!(read(&device, b, 16), mixed);
     no_errors(&device);
 }
 

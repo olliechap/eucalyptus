@@ -2952,7 +2952,7 @@ networked smoke from `euc_gameplay_net` and the occluder compared bit for bit wi
 **Spec.** Gameplay-framework "Done (sight-blocking volumes, GAME-32)"; VFX-11 (VFX-D6);
 `reviews/game32-pr399-review.md` F1.
 
-**Done when** (added at marking by delegated review, Decision Maker, 2026-11-22). `cargo clippy -p euc_client --features gameplay-vfx --all-targets -- -D warnings`; `cargo test -p euc_client --features gameplay-vfx --test smoke`; `cargo run -p xtask -- ci`.
+**Done when** (added at marking by delegated review, Decision Maker, 2026-11-22). `cargo clippy -p euc_client --features gameplay-vfx --all-targets -- -D warnings`; `cargo test -p euc_client --features gameplay-vfx --test client_smoke`; `cargo run -p xtask -- ci`.
 
 **Built.** `euc_client`'s `gameplay-vfx` feature (off by default) turns on `euc_vfx`, `euc_gameplay`
 and `euc_ecs`. `src/smoke.rs` has `draw_smoke(world, tick)`, which sets the occluder volume of the
@@ -2960,7 +2960,7 @@ and `euc_ecs`. `src/smoke.rs` has `draw_smoke(world, tick)`, which sets the occl
 writing only when the volume changed. `install_smoke_occluders` adds it as the `Frame` system
 `client.smoke_occluders` at `euc_gameplay::sight_tick`, the physics tick gameplay reads sight
 at, which `euc_gameplay` now exports. No `layers.ron` change: every edge is downward from L5.
-Test: `tests/smoke.rs` `client_smoke_occluder_matches_the_server_volume_at_the_drawn_tick`, on
+Test: `tests/client_smoke.rs` `client_smoke_occluder_matches_the_server_volume_at_the_drawn_tick`, on
 `euc_gameplay_net`'s harness scene. A networked smoke spawned on the server is drawn on the
 client every 10 frames from before it starts to after it ends, and the occluder is the server's
 `smoke_volume` at the client's tick bit for bit while it lives, and empty otherwise. No

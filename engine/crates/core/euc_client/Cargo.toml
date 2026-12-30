@@ -208,7 +208,7 @@ name = "net_hosts"
 required-features = ["net"]
 
 [[test]]
-name = "smoke"
+name = "client_smoke"
 required-features = ["gameplay-vfx"]
 
 [[test]]
