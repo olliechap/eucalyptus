@@ -5109,6 +5109,9 @@ library crates, which `--lib` cannot narrow, for five targets; with the programs
 about a second.
 
 Still open:
+- **Over its budget in the first merge check** (PRs 1217 to 1219, 2026-12-29, every test program deleted first): passed in
+  1,361 s, of which 869 s built every program and the rest ran the tests, 1,192 of them reached. A reached test program was
+  named `smoke`, which `euc_client` also has behind `gameplay-vfx`, so the step built everything. Rename one of the two.
 - That run reached no changed test. A change that reaches many can still pass 600 s where the programs were
   deleted: 87 of them took the tests alone to 575 s.
 - Mark it done once a gate log on main shows the step under its budget.
