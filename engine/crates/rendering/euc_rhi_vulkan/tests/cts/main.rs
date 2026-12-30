@@ -3,8 +3,8 @@
 //! what is built run here; the rest join as their slices land (instance, device and queues now;
 //! memory, placed resources and budgets in RHI-10b; staging and copies in RHI-10c; readback and
 //! texture copies in RHI-10d; barriers in RHI-11a; views, samplers, bind groups, compute pipelines
-//! and passes in RHI-12a; render pipelines, render passes and markers in RHI-12b). Tests of `wgpu`-only promises and of areas not
-//! built yet are dropped by `target`'s macros.
+//! and passes in RHI-12a; render pipelines, render passes and markers in RHI-12b). Tests of
+//! `wgpu`-only promises and of areas not built yet are dropped by `target`'s macros.
 //!
 //! GPU tests return early without a Vulkan 1.3 adapter, unless `EUC_REQUIRE_GPU=1`; the
 //! Khronos validation layer checks every device here when it is installed, and its errors fail

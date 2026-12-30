@@ -857,6 +857,82 @@ struct Out { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: f32 }
     }
 }
 
+/// The built-in values a fragment shader takes: `sample_mask`, which naga writes wrongly for Vulkan,
+/// is refused, and the others leave one location fewer for its inputs.
+#[test]
+fn a_fragment_shaders_built_in_values_are_checked() {
+    let Some(device) = device() else { return };
+    let vertex = "@vertex fn vs() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }\n";
+    let reads = "@fragment fn fs(@builtin(sample_mask) mask: u32) -> @location(0) vec4<f32> {
+    return vec4<f32>(f32(mask));
+}";
+    let writes = "\
+struct Out { @location(0) color: vec4<f32>, @builtin(sample_mask) mask: u32 }
+@fragment fn fs() -> Out { return Out(vec4<f32>(1.0), 1u); }";
+    let only_ours = |text: &str| {
+        let errors = device.take_validation_errors();
+        assert!(
+            !errors.is_empty()
+                && errors
+                    .iter()
+                    .all(|e| e.message.contains(text) && !e.message.contains("VUID")),
+            "wanted {text:?}: {errors:?}"
+        );
+    };
+    for fragment in [reads, writes] {
+        let error = made(&device, &format!("{vertex}{fragment}"), |_| {}).unwrap_err();
+        assert!(error.contains("sample_mask is not supported"), "{error}");
+        only_ours("sample_mask is not supported");
+    }
+
+    // One value between the shaders, at `location`; `facing` is the fragment shader's other input.
+    let at = |location: u32, facing: bool| {
+        let (input, used) = if facing {
+            (
+                ", @builtin(front_facing) front: bool",
+                "select(0.0, 1.0, front)",
+            )
+        } else {
+            ("", "1.0")
+        };
+        let source = format!(
+            "struct Out {{ @builtin(position) at: vec4<f32>, @location({location}) v: vec4<f32> }}
+@vertex fn vs() -> Out {{ return Out(vec4<f32>(0.0), vec4<f32>(1.0)); }}
+@fragment fn fs(@location({location}) v: vec4<f32>{input}) -> @location(0) vec4<f32> {{
+    return v * {used};
+}}"
+        );
+        made(&device, &source, |_| {})
+    };
+    let last = (15..256)
+        .take_while(|location| at(*location, false).is_ok())
+        .last();
+    let last = last.expect("16 locations between shaders");
+    only_ours("between the shaders");
+    let error = at(last, true).unwrap_err();
+    assert!(error.contains("between the shaders"), "{error}");
+    only_ours("between the shaders");
+    at(last - 1, true).unwrap();
+    no_errors(&device);
+}
+
+/// A copy or an in-stream read has no place inside a render pass.
+#[test]
+fn nothing_is_read_back_inside_a_pass() {
+    let Some(device) = device() else { return };
+    let color = texture(&device, 8, Format::Rgba8Unorm, COLOR);
+    let words = buffer(&device, BufferUsage::COPY_SRC, &[4; 16]);
+    submit(&device, |encoder| {
+        encoder.begin_render_pass(&into(color));
+        let read = encoder.read_buffer(words, 0, 4);
+        assert!(matches!(read, Err(RhiError::Validation(_))));
+        encoder.end_render_pass();
+        one_error(&device, ValidationKind::EncoderState, "inside a pass");
+        drop(encoder.read_buffer(words, 0, 4).unwrap());
+    });
+    no_errors(&device);
+}
+
 /// Recording a pass on a lost device, or on a queue with no graphics, fails without a panic.
 #[test]
 fn passes_with_nowhere_to_go_are_harmless() {

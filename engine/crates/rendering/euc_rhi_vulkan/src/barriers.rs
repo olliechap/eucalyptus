@@ -1501,9 +1501,9 @@ impl CommandEncoder {
                 .size(vk::WHOLE_SIZE);
         }
         // SAFETY: the buffer is recording (begun in `begin`) and only this encoder has it; no
-        // render pass is open: one is recorded whole, after its barriers (`end_render_pass`). Each scope is a row of the table, whose
-        // accesses are ones its stages make (VUID-VkMemoryBarrier2-srcAccessMask-03900 and the
-        // rules beside it), and names only stages this queue's family has (`access_scope`; image
+        // render pass is open: one is recorded whole, after its barriers (`end_render_pass`).
+        // Each scope is a row of the table, whose accesses are ones its stages make
+        // (VUID-VkMemoryBarrier2-srcAccessMask-03900 and the rules beside it), and names only stages this queue's family has (`access_scope`; image
         // moves are recorded on the graphics family alone: VUID-vkCmdPipelineBarrier2-
         // srcStageMask-09673, -dstStageMask-09674). Buffers and images are live and pinned by this
         // list. Each image range lies inside the image and has every aspect of its format

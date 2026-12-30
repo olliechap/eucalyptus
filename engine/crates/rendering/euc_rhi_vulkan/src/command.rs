@@ -22,6 +22,7 @@ use euc_rhi::{
 use crate::barriers::Tracking;
 use crate::binding::ListSets;
 use crate::device::{Device, Shared};
+use crate::labels::takes_labels;
 use crate::pass::{KeptGroups, Open, PassState};
 use crate::readback::OwedRead;
 use crate::render_pass::Op;
@@ -391,6 +392,12 @@ impl CommandEncoder {
 
     // ---------- Markers (RHI-12b) ----------
 
+    /// The command buffer, where its queue takes labels: markers on one that only copies are counted
+    /// and go nowhere.
+    fn label_cmd(&self) -> Option<vk::CommandBuffer> {
+        self.cmd().filter(|_| takes_labels(self.stages()))
+    }
+
     /// Opens a named span of the commands that follow, for captures; a pass's own end with it.
     pub fn begin_marker(&mut self, name: &str) {
         match self.pass.open {
@@ -403,8 +410,8 @@ impl CommandEncoder {
             Open::Compute => self.pass.markers += 1,
             Open::No => self.markers += 1,
         }
-        if let Some(cmd) = self.cmd() {
-            // SAFETY: the buffer is recording and only this encoder has it.
+        if let Some(cmd) = self.label_cmd() {
+            // SAFETY: the buffer is recording, only this encoder has it, and it takes labels.
             unsafe { self.device.shared.names.begin(cmd, name) };
         }
     }
@@ -425,7 +432,7 @@ impl CommandEncoder {
         *open -= 1;
         if self.pass.open == Open::Render {
             self.pass.render.push(Op::EndMarker);
-        } else if let Some(cmd) = self.cmd() {
+        } else if let Some(cmd) = self.label_cmd() {
             // SAFETY: as in `begin_marker`, which opened one that is counted.
             unsafe { self.device.shared.names.end(cmd) };
         }
@@ -436,7 +443,7 @@ impl CommandEncoder {
             Open::SkippedRender => {}
             Open::Render => self.pass.render.insert_marker(name),
             Open::Compute | Open::No => {
-                if let Some(cmd) = self.cmd() {
+                if let Some(cmd) = self.label_cmd() {
                     // SAFETY: as in `begin_marker`.
                     unsafe { self.device.shared.names.insert(cmd, name) };
                 }

@@ -1096,8 +1096,8 @@ impl Queue {
             // family (checked above) and is submitted once (the list gives it up below). A buffer
             // or texture it uses that was destroyed before this submit is still there, as the list
             // pins it, and then waits for this submit's serial (`used_after_destroy`), as one
-            // destroyed later does; no placed one was destroyed before it (checked above). The staging ring's pending list, then the readback ring's,
-            // come first in the batch: both were just recorded from pools of this queue's family,
+            // destroyed later does; no placed one was destroyed before it (checked above). The
+            // staging ring's pending list, then the readback ring's, come first in the batch: both were just recorded from pools of this queue's family,
             // and every chunk the uploads read was closed with no fill still writing it. A list of
             // layout moves, recorded just now likewise, runs before each list that needs its
             // images in other states, so each image is in the layout every barrier and copy names
@@ -1861,5 +1861,26 @@ mod tests {
         // The batch's pool waits for a serial that never completes; it is not reset.
         device.collect_garbage();
         assert_eq!(device.command_pools(), (1, free.saturating_sub(1)));
+    }
+
+    /// The batch may have begun when the device was lost, so what it uses is never freed, though
+    /// it was destroyed when all the work before it had finished.
+    #[test]
+    fn a_submit_that_loses_the_device_keeps_what_was_destroyed_under_it() {
+        let Some(device) = device(8) else { return };
+        let buffer = device
+            .create_buffer(&BufferDesc::new("lost", 256, BufferUsage::COPY_DST))
+            .unwrap();
+        let mut encoder = device.encoder(QueueKind::Graphics);
+        encoder.clear_buffer(buffer, 0, None);
+        let list = encoder.finish();
+        device.destroy_buffer(buffer);
+        device.wait_idle().unwrap();
+        let timeline = &device.shared.timeline;
+        timeline.lose_next_submit.store(true, Ordering::Relaxed);
+        let queue = device.queue(QueueKind::Graphics);
+        assert!(queue.submit(vec![list], &[], &[]).is_err());
+        device.collect_garbage();
+        assert_eq!(device.memory_report().pending_destroy, 1);
     }
 }

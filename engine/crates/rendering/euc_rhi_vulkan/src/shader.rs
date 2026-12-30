@@ -81,6 +81,8 @@ pub(crate) struct Interface {
     pub outputs: Vec<Varying>,
     /// It writes the depth of its fragments.
     pub writes_depth: bool,
+    /// It reads a built-in value other than the position.
+    pub reads_built_in: bool,
 }
 
 /// One input or output at a location.
@@ -96,12 +98,21 @@ pub(crate) struct Varying {
 impl Interface {
     fn of(module: &naga::Module, function: &naga::Function) -> Result<Self, String> {
         let mut out = Self::default();
+        let mut masks = false;
+        let is_mask = |b: &naga::Binding| *b == naga::Binding::BuiltIn(naga::BuiltIn::SampleMask);
         for argument in &function.arguments {
             varyings(
                 module,
                 argument.ty,
                 argument.binding.as_ref(),
-                &mut |_, varying| out.inputs.extend(varying),
+                &mut |binding, varying| {
+                    masks |= is_mask(binding);
+                    out.reads_built_in |= matches!(
+                        binding,
+                        naga::Binding::BuiltIn(b) if !matches!(b, naga::BuiltIn::Position { .. })
+                    );
+                    out.inputs.extend(varying);
+                },
             )?;
         }
         if let Some(result) = &function.result {
@@ -111,10 +122,16 @@ impl Interface {
                 result.binding.as_ref(),
                 &mut |binding, varying| {
                     let depth = naga::Binding::BuiltIn(naga::BuiltIn::FragDepth);
+                    masks |= is_mask(binding);
                     out.writes_depth |= *binding == depth;
                     out.outputs.extend(varying);
                 },
             )?;
+        }
+        if masks {
+            // naga 31.0.1 writes it as a number where Vulkan has an array
+            // (VUID-SampleMask-SampleMask-04359).
+            return Err("sample_mask is not supported on this backend yet".into());
         }
         Ok(out)
     }

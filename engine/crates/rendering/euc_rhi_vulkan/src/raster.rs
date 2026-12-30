@@ -13,7 +13,7 @@ use naga::ScalarKind;
 use crate::binding::compare_op;
 use crate::caps::{Supported, MAX_COLOR_ATTACHMENTS};
 use crate::resources::{sample_flags, vk_format};
-use crate::shader::Interface;
+use crate::shader::{Interface, Varying};
 
 /// Vertex buffers a pipeline may have, where the adapter allows them: as many as `wgpu` does.
 pub(crate) const MAX_VERTEX_BUFFERS: usize = 16;
@@ -199,12 +199,12 @@ fn check_varyings(
         .min(limits.max_fragment_input_components / 4)
         .saturating_sub(1 + u32::from(points));
     let inputs = fragment.map_or(&[][..], |f| &f.inputs[..]);
-    if let Some(over) = vertex
-        .outputs
-        .iter()
-        .chain(inputs)
-        .find(|v| v.location >= most)
-    {
+    // The fragment shader's other built-in values count among its inputs
+    // (VUID-RuntimeSpirv-Location-06272), one location for all of them.
+    let read = most.saturating_sub(u32::from(fragment.is_some_and(|f| f.reads_built_in)));
+    let too_far = |of: &[Varying], most| of.iter().find(|v| v.location >= most).copied();
+    let over = too_far(&vertex.outputs, most).map(|v| (v, most));
+    if let Some((over, most)) = over.or_else(|| too_far(inputs, read).map(|v| (v, read))) {
         return Err(format!(
             "location {} between the shaders; this adapter allows {most}",
             over.location

@@ -1640,8 +1640,8 @@ and the pipeline itself), `render_pass.rs` (passes and draws) and `labels.rs` (n
 holds what both kinds of pass share, and `barriers.rs` tracks vertex, index, indirect and attachment
 use. `Device::headless` joins the device's calls. On lavapipe with layer 1.3.275 and its
 synchronisation checks on, clean: the Vulkan CTS target runs 398 tests (300 before), `tests/sprites`,
-`euc_rhi`'s own sprite and enlarging source over this device, 8, `tests/draws.rs` 8,
-`tests/compute.rs` 21, `tests/vulkan.rs` 21 and the unit tests 109; `euc_rhi`'s CTS runs what it did.
+`euc_rhi`'s own sprite and enlarging source over this device, 8, `tests/draws.rs` 11,
+`tests/compute.rs` 21, `tests/vulkan.rs` 21 and the unit tests 112; `euc_rhi`'s CTS runs what it did.
 `tests/record_alloc.rs` holds a steady frame, from the encoder to the finished list, to 0 allocations:
 64 dispatches, barriers, markers and two passes of 256 draws of every kind.
 - **S9**: a draw or dispatch that reads a depth texture through a linear sampler is reported and left
@@ -1649,6 +1649,13 @@ synchronisation checks on, clean: the Vulkan CTS target runs 398 tests (300 befo
 - **S10**: a group bound for one pass only is not looked up any more, and a kept one is found by hash.
   Binding 16,000 of them in one list took 612 ms with the old search and 63 ms now, 4,000 took 52 and
   16 (unoptimised build, lavapipe).
+Safety read: the Decision Maker (Opus 5.6, delegated, 2026-12-30), `reviews/rhi12b-safety-ruling.md`.
+Signed off once R1 to R3 were fixed as written, on condition that the gate passes at the merged head
+with the layer clean. They are, each with a test: markers on a queue that only copies go nowhere;
+`sample_mask` is refused; and a fragment shader's built-in values count against its inputs. It accepts
+the choices below, the change to RHI-10b's H1 among them.
+Sixteen deliberate breakages of the new code: fifteen each fail a test. The other leaves a pass's
+markers open, which neither the driver nor the layer reports.
 Choices:
 - **A pass is recorded when it ends.** Its commands wait as plain data, since dynamic rendering takes
   no barrier inside it and only the end knows every resource the pass uses. One barrier then goes in
@@ -1658,8 +1665,9 @@ Choices:
   left out.
 - **What does not fit is refused before the driver sees it**: a pipeline for other attachments, vertices,
   indices and instances past the buffers bound, arguments past their buffer, scissors outside the target.
-  What the arguments of an indirect draw ask for is not checked; robust buffer access holds their
-  vertices to the buffers.
+  What the arguments of an indirect draw hold is the caller's to get right. Robust buffer access keeps
+  their vertices inside the buffers; indices past the index buffer, and a first instance where the
+  adapter takes only 0, are not checked.
 - **`DontCare` clears to zero**, as `wgpu` does, so both backends draw one picture.
 - **A read-only depth target, and a stencil nobody asked for, are stored with `NONE`**, which is no write.
 - **A list runs with what was destroyed since it was recorded**, as on `wgpu`, and the resource then
@@ -1669,8 +1677,16 @@ Choices:
 Still open:
 - Pass timestamps, breadcrumbs and loss reports, and the CTS tests that need them (its new area
   `timestamps`), are RHI-12c's.
-- An indirect draw whose arguments go over the adapter's limits is the caller's error, as a dispatch's
-  is. For RHI-12g.
+- An indirect draw whose arguments go over the adapter's limits, name indices past the index buffer or
+  give a first instance without `drawIndirectFirstInstance` is not caught; `wgpu` checks these on the
+  GPU. For RHI-12g, as a dispatch's.
+- A shader that uses `@builtin(sample_mask)` is refused: naga 31.0.1 writes it as SPIR-V that Vulkan does
+  not take. No engine shader uses it. Look again at the next naga.
+- `maxFragmentCombinedOutputResources` is not checked (N3 of the ruling). For RHI-12g.
+- An indexed draw with a strip topology runs here, and `wgpu` refuses it, as `euc_rhi` gives it no strip
+  index format (N4). Either `euc_rhi` gives one or both refuse. For RHI-12g.
+- A draw left out for a clash leaves the uses it added before the clash with the pass, so a later draw may be
+  refused or the pass wait for more than it must, never for less (N5).
 - Carried to VER-23: the same tests on a discrete GPU.
 
 ### RHI-12c Vulkan timestamps, breadcrumbs and loss reports
@@ -1801,8 +1817,10 @@ Before the engine runs on Vulkan (`reviews/rhi11a-safety-ruling.md`,
 `reviews/rhi12a-safety-ruling.md`): every texture the engine imports as `Undefined` but whose contents it
 keeps is checked, and imported in its real state, since this backend discards an `Undefined` one
 (`euc_lighting/src/feature.rs`, `euc_env_render/src/feature.rs`, `euc_renderer/src/renderer.rs`); new buffers and textures read as
-zero; an indirect dispatch over the adapter's limit is caught or shown impossible; and
-`robustImageAccess2` is on where it exists, or the reason it is not is recorded. For the layer's false
+zero; an indirect dispatch over the adapter's limit, and an indirect draw over it, with indices past its
+index buffer or with a first instance the adapter does not take, is caught or shown impossible
+(`reviews/rhi12b-safety-ruling.md`, N1); `maxFragmentCombinedOutputResources` is checked and strips
+with indices are settled (N3, N4); and `robustImageAccess2` is on where it exists, or the reason it is not is recorded. For the layer's false
 hazard on split barriers (T6): `DeviceDesc::split_events`, `true` by default; when `false` the end half
 of a split issues the whole barrier. Engine tests with the layer on set it to `false`; shipping devices
 and this backend's own tests do not. The shortest case is a test with events on, which expects exactly

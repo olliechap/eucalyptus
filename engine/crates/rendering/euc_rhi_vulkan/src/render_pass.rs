@@ -7,8 +7,9 @@
 //! pipeline against the attachments, its groups and buffers, and that nothing the pass writes is
 //! used in another way anywhere in it. A bad draw is reported and left out.
 //!
-//! What the arguments of an indirect draw ask for is the caller's to get right, as a count over
-//! the limits is in `dispatch_indirect`; robust buffer access keeps vertices inside their buffers.
+//! The contents of an indirect draw's arguments are the caller's to get right, as a count over the
+//! limits is in `dispatch_indirect`. Robust buffer access keeps vertices inside their buffers, but
+//! nothing checks indices past the index buffer, nor a first instance where the adapter takes only 0.
 
 use std::sync::Arc;
 
@@ -657,7 +658,10 @@ impl CommandEncoder {
         //   -drawCount-00528, -00540, -drawCount-02718, -02719 below); a count from the GPU needs
         //   `drawIndirectCount`, which `multi_draw_indirect_count` says is on
         //   (VUID-vkCmdDrawIndexedIndirectCount-None-04445, -countBuffer-02715, -02716, -04129,
-        //   -maxDrawCount-03143);
+        //   -maxDrawCount-03143). What they hold is the caller's to get right: nothing here keeps an
+        //   indexed one's indices inside the index buffer
+        //   (VUID-VkDrawIndexedIndirectCommand-robustBufferAccess2-08798) or its first instance at 0
+        //   where `drawIndirectFirstInstance` is off (-firstInstance-00554);
         // - markers are paired inside the pass (`end_marker`, `end_render_pass`).
         unsafe {
             match *op {

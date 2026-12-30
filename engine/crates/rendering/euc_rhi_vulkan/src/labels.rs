@@ -22,6 +22,13 @@ fn with_c_str<R>(text: &str, f: impl FnOnce(&CStr) -> R) -> R {
     })
 }
 
+/// Whether a queue with `stages` takes labels in its command buffers: only a family with graphics or
+/// compute does (VUID-vkCmdBeginDebugUtilsLabelEXT-commandBuffer-cmdpool), and those are the ones
+/// that read indirect arguments.
+pub(crate) fn takes_labels(stages: vk::PipelineStageFlags2) -> bool {
+    stages.contains(vk::PipelineStageFlags2::DRAW_INDIRECT)
+}
+
 /// The device's side of the extension, where the instance has it.
 #[derive(Clone)]
 pub(crate) struct Names(Option<debug_utils::Device>);
@@ -39,8 +46,8 @@ impl Names {
             let info = vk::DebugUtilsObjectNameInfoEXT::default()
                 .object_handle(object)
                 .object_name(name);
-            // SAFETY: the extension is on; the object is a live one of this device that its caller
-            // just made, so no other thread uses it (VUID-vkSetDebugUtilsObjectNameEXT-
+            // SAFETY: the extension is on; the object is a live one of this device that nothing but
+            // its caller has yet, so no other thread uses it (VUID-vkSetDebugUtilsObjectNameEXT-
             // pNameInfo-02587, -02588). A name that could not be kept is no matter.
             let _ = unsafe { debug.set_debug_utils_object_name(&info) };
         });
@@ -49,13 +56,13 @@ impl Names {
     /// Opens a labelled span of `cmd`'s commands.
     ///
     /// # Safety
-    /// `cmd` is recording, and only the caller has it.
+    /// `cmd` is recording, only the caller has it, and its queue takes labels ([`takes_labels`]).
     pub(crate) unsafe fn begin(&self, cmd: vk::CommandBuffer, name: &str) {
         let Some(debug) = &self.0 else { return };
         with_c_str(name, |name| {
             let label = vk::DebugUtilsLabelEXT::default().label_name(name);
             // SAFETY: the extension is on, and the caller's contract
-            // (VUID-vkCmdBeginDebugUtilsLabelEXT-commandBuffer-recording).
+            // (VUID-vkCmdBeginDebugUtilsLabelEXT-commandBuffer-recording, -cmdpool).
             unsafe { debug.cmd_begin_debug_utils_label(cmd, &label) };
         });
     }
@@ -67,7 +74,7 @@ impl Names {
     pub(crate) unsafe fn end(&self, cmd: vk::CommandBuffer) {
         if let Some(debug) = &self.0 {
             // SAFETY: the extension is on, and the caller's contract
-            // (VUID-vkCmdEndDebugUtilsLabelEXT-commandBuffer-01912).
+            // (VUID-vkCmdEndDebugUtilsLabelEXT-commandBuffer-01912, -cmdpool).
             unsafe { debug.cmd_end_debug_utils_label(cmd) };
         }
     }
@@ -83,5 +90,28 @@ impl Names {
             // SAFETY: as in `begin`.
             unsafe { debug.cmd_insert_debug_utils_label(cmd, &label) };
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::takes_labels;
+    use crate::caps::QueueFamily;
+
+    #[test]
+    fn a_queue_that_only_copies_takes_no_labels() {
+        for (graphics, compute) in [(true, true), (true, false), (false, true), (false, false)] {
+            let family = QueueFamily {
+                graphics,
+                compute,
+                transfer: true,
+                count: 1,
+            };
+            assert_eq!(
+                takes_labels(family.stages()),
+                graphics || compute,
+                "{family:?}"
+            );
+        }
     }
 }
