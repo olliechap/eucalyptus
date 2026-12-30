@@ -3333,9 +3333,8 @@ mod tests {
     /// A part is of a commit with nothing on top, and is not written where it would be on top.
     #[test]
     fn a_part_needs_a_clean_commit() {
-        let dir = std::env::temp_dir().join(format!("euc_ws_git_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let scratch = euc_verify_harness::scratch_dir("web_storage_git");
+        let dir = scratch.to_path_buf();
         assert!(clean_head(&dir).unwrap_err().contains("names no commit"));
         let git = |args: &[&str]| {
             let who = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
@@ -3355,14 +3354,13 @@ mod tests {
         let commit = clean_head(&dir).unwrap();
         still_at(&dir, &commit, "it").unwrap();
         parts_dir_is_apart(&dir, Path::new("target/parts")).unwrap();
-        parts_dir_is_apart(&dir, &std::env::temp_dir().join("euc_ws_none")).unwrap();
+        parts_dir_is_apart(&dir, &std::env::temp_dir()).unwrap();
         assert!(parts_dir_is_apart(&dir, Path::new("parts")).is_err());
         std::fs::write(dir.join("new"), "").unwrap();
         assert!(clean_head(&dir).is_err() && still_at(&dir, &commit, "it").is_err());
         git(&["add", "."]);
         git(&["commit", "-q", "-m", "two"]);
         assert!(clean_head(&dir).is_ok() && still_at(&dir, &commit, "it").is_err());
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A crate in memory: `(path under the crate, text)`.

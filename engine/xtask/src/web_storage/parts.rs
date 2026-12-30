@@ -322,7 +322,8 @@ mod tests {
 
     #[test]
     fn parts_joined_end_as_one_run_does() {
-        let dir = std::env::temp_dir().join(format!("euc_ws_parts_{}", std::process::id()));
+        let scratch = euc_verify_harness::scratch_dir("web_storage_parts");
+        let dir = scratch.join("parts");
         let run = a_run();
         let tests = tests_of(&run);
         for part in parts_of(&run) {
@@ -333,7 +334,6 @@ mod tests {
             .map(|package| Part::read(&dir, package).unwrap().unwrap())
             .collect();
         assert_eq!(Part::read(&dir, "c").unwrap(), None);
-        std::fs::remove_dir_all(&dir).unwrap();
         let targets = BTreeSet::from([id("a", "two")]);
         let (results, took) = join(parts, &tests, &targets, "c0", &Args::default()).unwrap();
         assert_eq!(took, Duration::from_secs(4));

@@ -5162,6 +5162,28 @@ commits, a part with a failed test, and a set that leaves out a listed test. A r
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (Web budgets).
 
+### VER-80 A part keeps a failure from a run that was stopped
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | VER-79 | todo |
+
+**Goal.** A `web-storage --full --part` run that is killed in the middle of a crate writes no part, so a test that
+failed in it can pass on the next try and the join says nothing of the first. The same happens when a test's process
+cannot be started, and when a `--native` run takes the place of a part with failures. Filed by the review of VER-79
+(`reviews/p5/env35-42-ruling.md`, sixth addendum). Until then each try keeps its own log, and the logs of stopped
+tries are searched for `FAILED` before the join.
+
+**Read first.** VER-79; `xtask/src/web_storage.rs` (`run_parts`); `xtask/src/web_storage/parts.rs`.
+
+**Change.** Each failure is recorded in the parts directory as it happens, and `--join` reads it as `failed_before`.
+
+**Tests.** A crate stopped after a failure and run again is refused by the join.
+
+**Done when.** The test above passes.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md) (Web budgets).
+
 ### VER-75 A page that times 3D on a real phone
 
 | Milestone | Size | Depends on | Status |
