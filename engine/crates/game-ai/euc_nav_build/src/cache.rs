@@ -12,8 +12,8 @@ use euc_nav::{AgentProfile, NavError, NavLink, NavMesh, NavSettings, NavTile, Na
 
 use crate::raster::{self, Compact};
 use crate::{
-    build_tile, prepare, tile_place, voxelise, AreaVolume, BakeStats, BakedLevel, NavBuildConfig,
-    NavInput, Obstacle,
+    authored_in, build_tile, check_obstacles, cut_out, prepare, tile_place, voxelise, AreaVolume,
+    BakeStats, BakedLevel, NavBuildConfig, NavInput, Obstacle,
 };
 
 /// Handle of a carved obstacle.
@@ -62,6 +62,10 @@ pub struct TileCache {
     config: NavBuildConfig,
     tiles: BTreeMap<(i32, i32), CachedTile>,
     obstacles: BTreeMap<ObstacleId, Obstacle>,
+    /// The obstacles that reach each tile.
+    over: BTreeMap<(i32, i32), BTreeSet<ObstacleId>>,
+    /// How many of the first ids are [`NavInput::obstacles`].
+    baked: u32,
     marks: BTreeMap<AreaMarkId, AreaVolume>,
     next: u32,
     dirty: BTreeSet<(i32, i32)>,
@@ -79,6 +83,9 @@ impl TileCache {
         profile.validate()?;
         config.validate()?;
         let prep = prepare(&input.geometry)?;
+        check_obstacles(&input.obstacles)?;
+        let baked = u32::try_from(input.obstacles.len())
+            .map_err(|_| NavError::TooLarge("more obstacles than there are ids".into()))?;
         let (x0, z0, x1, z1) = prep.tile_range(config.tile_size_m);
         let auto = config.auto_links.any();
         let authored = crate::ladders::authored_links(input, origin, profile);
@@ -87,6 +94,8 @@ impl TileCache {
             config: config.clone(),
             tiles: BTreeMap::new(),
             obstacles: BTreeMap::new(),
+            over: BTreeMap::new(),
+            baked,
             marks: BTreeMap::new(),
             next: 0,
             dirty: BTreeSet::new(),
@@ -101,8 +110,24 @@ impl TileCache {
                     continue;
                 };
                 let (key, tile_origin) = tile_place(origin, tx, tz, profile, config);
+                // The cache keeps the grid from before the carving, so that what falls gives its
+                // ground back, also in a tile that has none now.
+                let carved = (!input.obstacles.is_empty())
+                    .then(|| cut_out(grid.clone(), &input.obstacles, profile, auto));
+                let Some(carved) = carved.as_ref().map_or(Some(&grid), Option::as_ref) else {
+                    cache.tiles.insert(
+                        (tx, tz),
+                        CachedTile {
+                            grid,
+                            key,
+                            origin: tile_origin,
+                            links: authored_in(&authored, tile_origin, config),
+                        },
+                    );
+                    continue;
+                };
                 let (tile, auto_links, stats) = build_tile(
-                    &grid,
+                    carved,
                     key,
                     tile_origin,
                     profile,
@@ -130,7 +155,19 @@ impl TileCache {
         if level.tiles.is_empty() {
             return Err(NavError::EmptyGeometry);
         }
+        for obstacle in &input.obstacles {
+            cache.next += 1;
+            cache.put(ObstacleId(cache.next), *obstacle);
+        }
         Ok((cache, level))
+    }
+
+    /// The id of [`NavInput::obstacles`]`[index]`, to take it out when it falls. `None` past the
+    /// input's end, or once it was removed. The index counts in the input that was built from:
+    /// [`NavInput::gather`] leaves out what is outside its bounds and puts earlier sources first.
+    pub fn baked_obstacle(&self, index: usize) -> Option<ObstacleId> {
+        let id = u32::try_from(index).ok().filter(|i| *i < self.baked)? + 1;
+        (self.obstacles.contains_key(&ObstacleId(id))).then_some(ObstacleId(id))
     }
 
     /// Tiles in the cache.
@@ -149,14 +186,36 @@ impl TileCache {
     }
 
     fn touched(&self, o: &Obstacle) -> Vec<(i32, i32)> {
-        let (lo, hi) = match *o {
-            Obstacle::Cylinder { center, radius, .. } => (
-                (center.x - radius, center.z - radius),
-                (center.x + radius, center.z + radius),
-            ),
-            Obstacle::Box { min, max } => ((min.x, min.z), (max.x, max.z)),
-        };
+        let (lo, hi) = o.extent();
         self.tiles_over(lo, hi)
+    }
+
+    /// Notes an obstacle under every tile it reaches, and gives those tiles.
+    fn put(&mut self, id: ObstacleId, obstacle: Obstacle) -> Vec<(i32, i32)> {
+        let touched = self.touched(&obstacle);
+        for at in &touched {
+            self.over.entry(*at).or_default().insert(id);
+        }
+        self.obstacles.insert(id, obstacle);
+        touched
+    }
+
+    /// Takes an obstacle out of the cache and from every tile it reached, and gives those tiles.
+    fn take(&mut self, id: ObstacleId) -> Result<Vec<(i32, i32)>, NavError> {
+        let o = self
+            .obstacles
+            .remove(&id)
+            .ok_or_else(|| NavError::BadConfig(format!("no obstacle {}", id.0)))?;
+        let touched = self.touched(&o);
+        for at in &touched {
+            if let Some(ids) = self.over.get_mut(at) {
+                ids.remove(&id);
+                if ids.is_empty() {
+                    self.over.remove(at);
+                }
+            }
+        }
+        Ok(touched)
     }
 
     fn tiles_over(&self, lo: (f32, f32), hi: (f32, f32)) -> Vec<(i32, i32)> {
@@ -168,8 +227,17 @@ impl TileCache {
             near
         };
         let size = self.config.tile_size_m;
+        // The rows from one before to one after what the sizes say, and the exact test on those.
+        let first = |v: f32| ((v / size).floor() as i32).saturating_sub(2);
+        let last = |v: f32| ((v / size).floor() as i32).saturating_add(2);
+        let (z0, z1) = (first(lo.1 - pad), last(hi.1 + pad));
+        let (x0, x1) = (first(lo.0 - pad), last(hi.0 + pad));
+        if x0 > x1 || z0 > z1 {
+            return Vec::new();
+        }
         self.tiles
-            .keys()
+            .range((x0, z0)..=(x1, z1))
+            .map(|(at, _)| *at)
             .filter(|(tx, tz)| {
                 let (x0, z0) = (*tx as f32 * size, *tz as f32 * size);
                 lo.0 - pad <= x0 + size
@@ -177,7 +245,6 @@ impl TileCache {
                     && lo.1 - pad <= z0 + size
                     && hi.1 + pad >= z0
             })
-            .copied()
             .collect()
     }
 
@@ -186,19 +253,14 @@ impl TileCache {
     pub fn add_obstacle(&mut self, obstacle: Obstacle) -> ObstacleId {
         self.next += 1;
         let id = ObstacleId(self.next);
-        let touched = self.touched(&obstacle);
+        let touched = self.put(id, obstacle);
         self.dirty.extend(touched);
-        self.obstacles.insert(id, obstacle);
         id
     }
 
     /// Removes an obstacle; its tiles are rebuilt on the next update.
     pub fn remove_obstacle(&mut self, id: ObstacleId) -> Result<(), NavError> {
-        let o = self
-            .obstacles
-            .remove(&id)
-            .ok_or_else(|| NavError::BadConfig(format!("no obstacle {}", id.0)))?;
-        let touched = self.touched(&o);
+        let touched = self.take(id)?;
         self.dirty.extend(touched);
         Ok(())
     }
@@ -206,14 +268,9 @@ impl TileCache {
     /// Moves an obstacle, such as a pushed crate: the tiles it left and the tiles it now
     /// touches are rebuilt on the next update.
     pub fn move_obstacle(&mut self, id: ObstacleId, obstacle: Obstacle) -> Result<(), NavError> {
-        let old = *self
-            .obstacles
-            .get(&id)
-            .ok_or_else(|| NavError::BadConfig(format!("no obstacle {}", id.0)))?;
-        let mut touched = self.touched(&old);
-        touched.extend(self.touched(&obstacle));
+        let mut touched = self.take(id)?;
+        touched.extend(self.put(id, obstacle));
         self.dirty.extend(touched);
-        self.obstacles.insert(id, obstacle);
         Ok(())
     }
 
@@ -284,8 +341,8 @@ impl TileCache {
                 continue;
             };
             let mut grid = cached.grid.clone();
-            for o in self.obstacles.values() {
-                if self.touched(o).contains(at) {
+            for id in self.over.get(at).into_iter().flatten() {
+                if let Some(o) = self.obstacles.get(id) {
                     raster::carve(&mut grid, o, self.profile.radius_m, self.profile.height_m);
                 }
             }

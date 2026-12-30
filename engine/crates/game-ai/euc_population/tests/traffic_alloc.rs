@@ -14,10 +14,10 @@ mod town;
 
 use euc_math::{DVec3, Rng, StreamId, Vec3, WorldPos};
 use euc_memory::CountingAllocator;
-use euc_nav::LaneId;
+use euc_nav::{LaneGraph, LaneId};
 use euc_population::{
     send_member, ActivityRef, AgentId, DensityCurve, DriverParams, Errand, NoHooks, ParkedCars,
-    PopulationProfile, RoadUser, SignalPlan, Traffic, TrafficCar, TrafficVehicles,
+    PopulationProfile, RoadUser, SignalPlan, Traffic, TrafficCar, TrafficFlow, TrafficVehicles,
 };
 use euc_vehicles::{has_path_body, spawn_standing_vehicle, Fidelity};
 use town::{anywhere, everywhere, ground, Town, HATCHBACK};
@@ -33,7 +33,73 @@ fn main() {
     bodies();
     trips(false);
     trips(true);
+    searches();
     kerbs();
+}
+
+/// Twenty cars that are sent where no way leads: a tick in which one's search only goes on, or ends
+/// in vain, allocates nothing.
+fn searches() {
+    let mut r = roads::grid(20, 100.0);
+    let (from, to) = (
+        roads::End::Open(600.0, -200.0),
+        roads::End::Open(1_200.0, -200.0),
+    );
+    r.street(from, to, roads::TWO_WAY);
+    let mut rules = anywhere();
+    rules.distances.minimal_m = 5_000.0;
+    let mut town = Town::new(r.graph(), rules, NoHooks);
+    for id in 0..20 {
+        let place = town::at(
+            450.0 + 100.0 * (id % 10) as f64,
+            1.75 + 100.0 * (id / 10) as f64,
+        );
+        town.add(town::record(id, 1, place, id));
+    }
+    town.sources(everywhere(950.0, 950.0));
+    for _ in 0..10 * town::HZ {
+        town.populate();
+    }
+    for (id, _) in town.live() {
+        let errand = Errand {
+            activity: ActivityRef(2),
+            destination: town::at(900.0, -205.0),
+            dwell_s: 0.0,
+        };
+        send_member(&mut town.world, id, errand, false).unwrap();
+    }
+    town.populate();
+    assert_eq!(town.live().len(), 20);
+    let mut traffic = Traffic::new(town::HZ).unwrap();
+    traffic.flow = town.flow().clone();
+    let mut spent = Vec::with_capacity(40_000);
+    // One that has come over 800 m from there finds a way for the first part, and a plan allocates.
+    let place = town::at(900.0, -205.0);
+    let is_far = |flow: &TrafficFlow, lanes: &LaneGraph| {
+        let pose = |id| flow.pose(lanes, AgentId(id));
+        (0..20).any(|id| pose(id).is_some_and(|p| p.pos.distance(place) > 790.0))
+    };
+    let mut far = 0;
+    while traffic.flow.stats().trips > 0 || spent.is_empty() {
+        let before = GLOBAL.report().allocations;
+        traffic.step(&mut town.lanes);
+        let took = GLOBAL.report().allocations - before;
+        if took > 0 && is_far(&traffic.flow, &town.lanes) {
+            far += 1;
+            spent.push(0);
+        } else {
+            spent.push(took);
+        }
+        assert!(spent.len() < 40_000);
+    }
+    let late = &spent[spent.len() / 3..];
+    let some = late.iter().filter(|n| **n > 0).count();
+    println!(
+        "traffic_alloc: ok, all gave up after {} ticks, {some} of the last {} allocated",
+        spent.len(),
+        late.len()
+    );
+    assert!(some == 0 && spent.len() > 1_000 && far < 10, "{far}");
 }
 
 /// Cars that pull in to the kerb, stand there and pull out allocate no more than cars that change

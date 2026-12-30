@@ -395,37 +395,39 @@ fn a_room_is_baked_with_its_cells() {
         assert!(ok, "{text}{err}");
         (text, listing(&root.join(out)))
     };
-    // Two cells' probes, the first cell's lightmap and the room's.
+    // Two cells' probes, the first cell's lightmap, and the room's probes and lightmap.
     let (text, first) = call("out1", &[]);
     assert!(
-        text.contains("interior 7: 1 lightmaps; 0 of 1 steps cached"),
+        text.contains("interior 7: 1 probe volumes, 1 lightmaps; 0 of 2 steps cached"),
         "{text}"
     );
     let total = text.lines().last().unwrap();
     assert!(
-        total.contains("2 cells, 1 interiors, 4 steps, 0 cached"),
+        total.contains("2 cells, 1 interiors, 5 steps, 0 cached"),
         "{text}"
     );
     assert!(first.contains_key("interior-7.0.lightmap"));
+    let probes = euc_lighting::ProbeVolume::from_bytes(&first["interior-7.0.probes"]).unwrap();
     let payloads = listing(&root.join("out1-payloads"));
     let id = AssetId(0xe0c41157);
     let index = euc_lighting_bake::interior_baked_lighting_asset(id, InteriorId(7));
     let bytes = &payloads[&format!("{:032x}.mblc", index.0)];
     let index = euc_lighting::BakedCellLighting::decode(bytes).unwrap();
-    assert!(index.probes.is_none());
+    let grid = euc_lighting::BakedProbeGrid::of(&probes);
+    assert_eq!(index.probes, Some(grid));
     assert_eq!((index.receivers[0].instance, index.casters), (1, vec![0]));
     let key = euc_lighting_bake::interior_baked_lighting_key_asset(id, InteriorId(7), 0);
     assert!(payloads.contains_key(&format!("{:032x}.mblk", key.0)));
 
     let (text, second) = call("out2", &[]);
     let total = text.lines().last().unwrap();
-    assert!(total.contains("4 steps, 4 cached, 0 baked"), "{text}");
+    assert!(total.contains("5 steps, 5 cached, 0 baked"), "{text}");
     assert_eq!(first, second);
     assert_eq!(payloads, listing(&root.join("out2-payloads")));
 
     // With the cell the room is over, and not with the other.
     let (text, with) = call("out3", &["--cell", "0/9/8/0"]);
-    assert!(text.contains("1 cells, 1 interiors, 2 steps"), "{text}");
+    assert!(text.contains("1 cells, 1 interiors, 3 steps"), "{text}");
     assert!(with.contains_key("interior-7.0.lightmap"));
     let (text, without) = call("out4", &["--cell", "0/8/8/0"]);
     assert!(!text.contains("interior"), "{text}");
@@ -595,7 +597,8 @@ mod light_bake_tool {
         let all = bake(&mut reg, args.clone()).unwrap();
         assert_eq!(all["interiors"][0]["interior"], 7, "{all}");
         assert_eq!(all["interiors"][0]["lightmaps"], 1);
-        assert_eq!((&all["steps"], &all["cache_hits"]), (&json!(4), &json!(0)));
+        assert_eq!(all["interiors"][0]["probe_volumes"], 1);
+        assert_eq!((&all["steps"], &all["cache_hits"]), (&json!(5), &json!(0)));
         assert_eq!(listing(&out), listing(&by_tool.join("baked")));
         // No room over this cell, so none is listed.
         args["cells"] = json!(["0/8/8/0"]);

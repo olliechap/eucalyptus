@@ -160,6 +160,11 @@ impl FoliageColliders {
         Ok(self)
     }
 
+    /// The shape of the type `id`, if it is solid.
+    pub(crate) fn shape(&self, id: u16) -> Option<&FoliageShape> {
+        self.shapes.get(&id).map(|(shape, _)| shape)
+    }
+
     /// The collision layer of all of them: 0 unless set.
     #[must_use]
     pub fn on_layer(mut self, layer: CollisionLayer) -> Self {

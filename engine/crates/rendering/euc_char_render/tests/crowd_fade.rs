@@ -341,9 +341,11 @@ fn a_member_walking_through_the_band_keeps_its_pixels() {
     let background = f.capture(&view, DebugView::Albedo);
     let no_ids = f.capture(&view, DebugView::InstanceIds);
     let slot = f.r.scene().slot(f.crowds.instance(fid).unwrap()).unwrap();
+    // Half a centimetre off the distances where the share changes: on one of them the rounding of
+    // the crowd's screen distance decides, and an optimised build rounds another way.
     let steps: Vec<f32> = (0..=70)
-        .map(|k| 5.6 + 0.02 * k as f32)
-        .chain((0..70).rev().map(|k| 5.6 + 0.02 * k as f32))
+        .chain((0..70).rev())
+        .map(|k| 5.605 + 0.02 * k as f32)
         .collect();
     let (mut last_share, mut last_form, mut flips) = (None::<u32>, None::<CrowdForm>, 0);
     let (mut worst_split, mut printed) = (0.0f32, false);

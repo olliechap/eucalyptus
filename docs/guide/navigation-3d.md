@@ -29,8 +29,14 @@ let navmesh = bake_level(&input, WorldPos::ORIGIN, &AgentProfile::human(), &NavB
 |---|---|
 | Ground that costs more, or is out of bounds (mud, water) | An `AreaId` from `PhysicsSource::tag_areas`, then `QueryFilter::with_area_cost` or `excluding` |
 | Ladders and jumps as part of a path | `PhysicsSource::ladder_tags`; `NavBuildConfig::auto_links` |
-| Things that move and block the way (a parked cart, a shut door) | `TileCache`: `add_obstacle`, `move_obstacle`, `remove_obstacle`, then `update` |
+| Things that move and block the way (a parked cart, a shut door) | `TileCache`: `add_obstacle`, `move_obstacle`, `remove_obstacle`, then `update`. `Obstacle::Turned` for a cart at an angle |
+| What stands still and may fall (trees, rocks, posts) | `NavInput::obstacles`, for every bake. No automatic link crosses them. In a `TileCache`, `baked_obstacle(i)` is the id to remove. For a forest, see [Keep characters off the trees](ground-3d.md#keep-characters-off-the-trees) |
 | A world that streams in cells | `euc_nav_world` |
+
+- With `PhysicsSource`, a tree is solid in physics already: use either that or an obstacle, not both. Only an obstacle
+  can fall.
+- A tile of the default size takes 5 to 12 ms to build again, so give `TileCache::rebuild` jobs, or bake smaller tiles
+  where much falls (NAV-31).
 
 ## Walk one enemy along a path
 
@@ -65,6 +71,9 @@ For a horde that chases one player, which shares one route map, see [Crowds and 
 agent, and `Crowd::teleport` the agent back when the two drift more than about a metre apart (a pawn that
 was pushed or got stuck). `set_target` with a new point plans a new path, so move the target only when the
 goal has gone half a metre or so.
+
+A crowd goes through any gap that the bake lets one agent through, one at a time where it is narrow. Nobody queues or
+gives way, so wider doors are quicker: 200 agents need 100 s for one of 1.6 m, 40 s for 3 m and 23 s for 6 m.
 
 ## Give an enemy a mind
 

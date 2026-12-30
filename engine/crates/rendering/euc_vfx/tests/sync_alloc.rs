@@ -1,6 +1,6 @@
 //! VFX-05: `sync_ecs` runs every frame, so once it has seen the world's `Emitter`s it must
-//! not allocate (VFX invariant 6, "no per-frame CPU allocation"). This file holds one test,
-//! so nothing else in the process allocates while it counts.
+//! not allocate (VFX invariant 6, "no per-frame CPU allocation"). Its own test binary without
+//! libtest's harness, so nothing else allocates on another thread while the counting allocator counts.
 
 use euc_ecs::{World, WorldDesc};
 use euc_math::WorldPos;
@@ -11,7 +11,6 @@ use euc_vfx::{Emitter, VfxSeed, VfxSettings, VfxSystem, VfxWorld};
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator::new();
 
-#[test]
 fn a_warmed_sync_ecs_does_not_allocate() {
     let mut vfx = VfxWorld::new(VfxSettings::default());
     let system = VfxSystem::from_ron(
@@ -58,4 +57,10 @@ fn a_warmed_sync_ecs_does_not_allocate() {
     assert_eq!(vfx.sync_ecs(&world).stopped, 1);
     assert_eq!(vfx.emitter_instance(entities[7]), None);
     assert!(vfx.emitter_instance(entities[8]).is_some());
+}
+
+fn main() {
+    println!("running 1 test (harness = false)");
+    a_warmed_sync_ecs_does_not_allocate();
+    println!("test a_warmed_sync_ecs_does_not_allocate ... ok");
 }

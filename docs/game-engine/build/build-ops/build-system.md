@@ -2646,8 +2646,9 @@ container of 4 cores, 2026-12-29, without incremental builds:
 | `euc_population` | 85 s | not measured |
 | **both** | 68 s (120 s of CPU) | 60 s (215 s of CPU) |
 
-Alone on the machine all of `trips` takes 2 min 4 s, `traffic` 48 s and `congestion` 2 min 30 s; their times in the
-merge check are still to be added. Tests that look at less in an unoptimised
+Alone on the machine all of `trips` takes 2 min 4 s, `traffic` 48 s and `congestion` 2 min 30 s. In the
+merge check, four programs at once, `trips` takes 5.8 min against 27.3 before and `traffic` 2.4 against 19.1; the
+slowest of the crate is `congestion`, 8.3 min. Tests that look at less in an unoptimised
 build still do.
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md) (CI graph).

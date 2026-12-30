@@ -137,6 +137,8 @@ code reads are live. Casters whose material has an alpha-tested shadow pipeline 
 
 **Built (the cluster pass covers the render rectangle, POST-27, done).** The cluster grid still covers the view's allocation (POST-18), but `lighting.clusters` builds only `ClusterGrid::drawn`, the columns and rows over the render rectangle with every slice, the froxels the rectangle's pixels read; `build_clusters` maps its invocations onto the grid's indices. `LightingStats::cluster_froxels` counts them. With dynamic resolution off they are the whole grid.
 
+**Built (a room's own probes, LGT-67, review).** `LightingHandle::set_probe_room`, `set_probe_room_key` and `remove_probe_room` place a room's volume beside the cells': a page of the same buffer, blended between time keys the same way, never with another page. Behind the page table stands, for each leaf cell, the list of the rooms over it (at most 16, the smallest first), which `own_page` in the resolve and `fwd_own_page` in the forward shaders go through before they take the cell's page; both remember what they found, so a surface's light and its shadow channels cost one search. Without rooms the buffer is what it was. `CellBaker::bake_interior` bakes them over the interior's scene and `WorldBakedLighting` streams them with the interior; an index baked before, without probes, still loads. A sealed room at noon is black where it was up to 85 % as bright as a slab in the sun, deferred and forward; 16 rooms over the view cost the resolve 20 % on lavapipe, none cost nothing.
+
 **Built (the `light_bake` agent tool, LGT-35, done).** `LightSurface::with_baker` offers `light_bake` (`asset.write`): `{world, bake, cells?, quality?, out?, payloads?, list?}`, paths relative to the project. `euc_lighting_bake::ProjectBaker` (its `tools` feature), which `euc_engine_mcp` registers, runs `cook_light_bake_at`, the bake `eucalyptus-cook light bake` runs, through the project's cook cache, and returns per cell its probe volumes, lightmaps, captures, steps and cache hits, and per interior its lightmaps, steps and cache hits (WPART-46, review). `quality` is `project` (the default: the project's values and the bake file's, the command's bytes), `preview` (128 rays a probe, 16 samples a lightmap texel, 8 a capture texel), `standard` (1,024, 256, 64) or `high` (4,096, 1,024, 256); a bake without captures keeps none. The gate: one cell of a generated world baked by the tool in one project and by the command in another gives the same files. Unlike the table's row, it runs to the end and returns the report, not a job id: the server has no job queue and the asset pipeline no cook farm yet.
 
 **Built (cooked GI meshes captured through their materials, LGT-50, done).** A scene spawned from cooked content (`Client::spawn_scene` on a package) brings its meshes' cooked fields and cards (`sdf/<mesh>`, `cards/<mesh>`, read by `Content::mesh_sub_assets`) into the lighting feature as GI meshes, with `GiMeshDesc::gpu` naming the mesh and each part's material when every part has one, so cooked content is captured through its materials on the GPU with no game code; each node gets a GI instance that moves and goes with the scene (none for an uneven scale). Scenes from a content folder have no GI meshes. The capture's copy of the mesh was a second upload of its geometry until LGT-52 (below).
@@ -334,8 +336,21 @@ per 2–8 m adaptive) and optional lightmaps for static geometry, per cell and p
 (not by default) use these. Bakes are deterministic and cached in the derived-data cache.
 
 World partition's interiors are in the bake (WPART-46, review): their static meshes shade every scene
-within the margin, the leaf cells' probes cover them, and an interior's lightmapped meshes get an atlas
-of their own that streams with it. An interior has no probes of its own until LGT-67.
+within the margin, and an interior gets an atlas for its lightmapped meshes and probes of its own (LGT-67,
+review), which stream with it. The probes stand 1 m apart by default, half of `r.gi.bake_probe_min_spacing_m`,
+or as many times doubled as keeps a room to 4,096, all in its bounds; a buried one takes the light of its nearest
+neighbour. Whatever is in the bounds is lit by the room's probes and not by its cells', whose neighbours are
+outside of the walls. On a wall's face the normal says which side it is: a point is in the room if it is 5 cm
+or more in the bounds, or if the point 10 cm along its normal is in them. Where rooms are nested the smallest
+is read. The limits:
+
+- Light steps where the bounds end at an open door: by 52 % at a door that faces the noon sun and by 72 % at one
+  in the shade, where there is less of it. LGT-69 blends it.
+- In one interior probes still see through its inner walls.
+- Leaf cells' probes that stand in a room darken what is outside, close to its wall, as before.
+- A cell of the fog or of the lighting volume that reaches through a wall mixes both sides.
+- More than 16 rooms over one leaf cell: there the largest read the leaf cell's probes
+  (`ProbePageStats::rooms_left_out`).
 
 A project lights a world with commands (LGT-66, review), in this order: `eucalyptus-cook world hlod --out
 DIR`, `eucalyptus-cook terrain shelter`, `eucalyptus-cook light bake --world DIR --list`. The world cook
@@ -711,7 +726,7 @@ city at hard limits.
 | Energy | White furnace test with all GI methods | Radiance within 2% of expected |
 | Temporal | Static camera 300 frames: per-pixel luminance variance after convergence | ≤ 1% (no shimmering); measured on `forest` and `city_block_night_rain` |
 | Response | Light toggle / door open in interior scene | 90% converged ≤ 4 frames (target), 8 (hard) |
-| Leaking | Tunnel and interior scenes: luminance in sealed rooms with sun at noon | ≤ 0.5% of exterior luminance |
+| Leaking | Tunnel and interior scenes: luminance in sealed rooms with sun at noon (baked method: `a_sealed_room_is_dark_at_noon`, LGT-67) | ≤ 0.5% of exterior luminance |
 | Large world | Run reference at 90 km from origin vs at origin | FLIP ≤ 0.01 between them |
 | Perf | Benchmarks in Performance budgets | Hard limits block merge; > 5% regression blocks unless approved |
 | Soak | 1-hour drive loop at 300 km/h through city day→night cycle | No hitches attributable to lighting; GPU memory growth ≤ 1% |

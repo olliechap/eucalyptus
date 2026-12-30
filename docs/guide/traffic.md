@@ -144,6 +144,8 @@ impl MemberHooks for Streets {
   you mean to send it on from there.
 - **Choose a place within 50 m of a lane**, or it is never reached. One in a part of the map that is not loaded is driven
   towards in a straight line, 800 m at a time; across a river that may be the wrong bank.
+- **A place that no way leads to** costs no hitch, but the car drives on for up to a few minutes until `GaveUp`, as it
+  tries again from six streets. While it searches nobody else plans, so do not send a crowd to an island.
 - **It may take a while.** A car changes lanes for a turn only where there is a gap; if there is none it drives round. In
   full streets it may give up near its place: 12 % did in our fullest test town. The hook says so; send it again if it
   matters.

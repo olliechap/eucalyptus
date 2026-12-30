@@ -5,7 +5,7 @@
 use euc_math::{Aabb, Vec3};
 use euc_nav::AreaId;
 
-use crate::{AreaVolume, NavGeometry, NavInput, NavLadder};
+use crate::{AreaVolume, NavGeometry, NavInput, NavLadder, Obstacle};
 
 /// Feeds a bake. Bounds and output are in the level-local metres the bake uses.
 pub trait NavGeometrySource {
@@ -17,6 +17,9 @@ pub trait NavGeometrySource {
 
     /// Appends the ladders that touch `bounds`. Sources without ladders add none.
     fn ladders(&self, _bounds: Aabb, _out: &mut Vec<NavLadder>) {}
+
+    /// Appends the obstacles that touch `bounds`. Sources without any add none.
+    fn obstacles(&self, _bounds: Aabb, _out: &mut Vec<Obstacle>) {}
 }
 
 fn touches(bounds: Aabb, min: Vec3, max: Vec3) -> bool {
@@ -87,6 +90,27 @@ impl NavGeometrySource for NavInput {
                 .filter(|l| touches(bounds, l.min, l.max)),
         );
     }
+
+    fn obstacles(&self, bounds: Aabb, out: &mut Vec<Obstacle>) {
+        self.obstacles.obstacles(bounds, out);
+    }
+}
+
+/// Obstacles alone: a cell's trees and rocks, beside the ground they stand on.
+impl NavGeometrySource for Vec<Obstacle> {
+    fn triangles(&self, _bounds: Aabb, _out: &mut NavGeometry) {}
+
+    fn areas(&self, _bounds: Aabb, _out: &mut Vec<AreaVolume>) {}
+
+    fn obstacles(&self, bounds: Aabb, out: &mut Vec<Obstacle>) {
+        out.extend(self.iter().filter(|o| {
+            let ((x0, z0), (x1, z1)) = o.extent();
+            let (base, top) = o.upright();
+            // One that is not a number is kept, for the bake to refuse.
+            o.problem().is_some()
+                || touches(bounds, Vec3::new(x0, base, z0), Vec3::new(x1, top, z1))
+        }));
+    }
 }
 
 impl NavInput {
@@ -98,6 +122,7 @@ impl NavInput {
             source.triangles(bounds, &mut input.geometry);
             source.areas(bounds, &mut input.volumes);
             source.ladders(bounds, &mut input.ladders);
+            source.obstacles(bounds, &mut input.obstacles);
         }
         input
     }

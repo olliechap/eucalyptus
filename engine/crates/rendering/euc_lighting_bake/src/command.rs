@@ -212,7 +212,7 @@ pub struct LightBakeReport {
 }
 
 impl LightBakeReport {
-    /// Short lines for a terminal: one a cell, one an interior with a lightmap, one for what was
+    /// Short lines for a terminal: one a cell, one an interior that baked anything, one for what was
     /// listed, then the totals.
     pub fn lines(&self) -> Vec<String> {
         let mut out = Vec::with_capacity(self.cells.len() + 1);
@@ -238,8 +238,9 @@ impl LightBakeReport {
             hits += room.cache_hits();
             bad += room.mismatches();
             out.push(format!(
-                "interior {}: {} lightmaps; {} of {} steps cached",
+                "interior {}: {} probe volumes, {} lightmaps; {} of {} steps cached",
                 room.interior.0,
+                room.probes.len(),
                 room.lightmaps.len(),
                 room.cache_hits(),
                 room.steps()
@@ -267,7 +268,7 @@ impl LightBakeReport {
 /// project at `project`, whose content is at `content`, with `bake_file`'s keys and materials.
 /// With `out`, writes each result there: `<cell bits, 16 hex>.<key>.probes` (`MPRB`),
 /// `.<key>.lightmap` (the cooked lightmap) and `.<n>.capture` (`MRCP`), and for an interior
-/// `interior-<id>.<key>.lightmap`. `payloads` says where each cell's and interior's streamed
+/// `interior-<id>.<key>.probes` and `.lightmap`. `payloads` says where each cell's and interior's streamed
 /// payloads go (LGT-37): `<asset id, 32 hex>.mblc` and `.mblk`, and streamed reflection captures
 /// (LGT-27): `.mrci` (the index) and `.mrcp` (each part). A bake that fails before it writes its
 /// payloads changes nothing in `world_dir`; one that fails while it writes them is repaired by
@@ -473,6 +474,10 @@ pub fn cook_light_bake_at(
             }
         }
         for room in &interiors {
+            for (k, probes) in room.probes.iter().enumerate() {
+                let name = format!("interior-{}.{k}.probes", room.interior.0);
+                write(name, &probes.bytes)?;
+            }
             for (k, lightmap) in room.lightmaps.iter().enumerate() {
                 let name = format!("interior-{}.{k}.lightmap", room.interior.0);
                 write(name, &lightmap.bytes)?;

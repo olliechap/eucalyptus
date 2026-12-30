@@ -114,6 +114,10 @@ const FLAG_PROBE_PAGED: u32 = 131072u;
 const PAGE_HEADER: u32 = 3u;
 const PAGE_SEAMS: u32 = 1u;
 const NO_PAGE: u32 = 0xffffffffu;
+const ROOMS_PER_CELL: u32 = 16u;
+// How far a room's box is drawn in, and how far in front of a surface the box is looked for.
+const ROOM_INSET_M: f32 = 0.05;
+const ROOM_FRONT_M: f32 = 0.1;
 
 // Light kinds (`dir_kind.w`) and area light flags (`color.w`), as `lights.rs` packs them.
 const KIND_SPOT: u32 = 1u;
@@ -405,6 +409,15 @@ fn sh_basis(d: vec3<f32>) -> array<f32, 9> {
 // spacing; the bits of its dims and flags; the bits of what each shadow channel holds), then its
 // probes. The renderer's fwd_paged_sh and fwd_paged_visibility are the same reads, and its
 // forward_light::twin is their CPU copy.
+
+// The normal of the surface that is lit, for own_page; zero where nothing has one.
+var<private> probe_normal: vec3<f32>;
+// What own_page found last, and for what.
+var<private> own_known: bool;
+var<private> own_q: vec3<f32>;
+var<private> own_normal: vec3<f32>;
+var<private> own_found: u32;
+
 fn page_at(q: vec3<f32>) -> u32 {
     let cell = lighting.probe_origin.w;
     let t = floor(q.xz / cell);
@@ -417,6 +430,50 @@ fn page_at(q: vec3<f32>) -> u32 {
         return NO_PAGE;
     }
     return bitcast<u32>(probes[i].x);
+}
+// The page that a read at q (relative to the table's corner) begins with (LGT-67): the first room
+// of its leaf cell's list that holds it, else the cell's own. A room holds what is in its box drawn
+// in a little, and what stands on a surface that faces into the box: a wall's face may lie in the
+// box's side, and the position alone does not tell its two sides apart.
+fn find_own_page(q: vec3<f32>) -> u32 {
+    let t = floor(q.xz / lighting.probe_origin.w);
+    let dims = lighting.probe_dims;
+    if (t.x < 0.0 || t.y < 0.0 || t.x >= f32(dims.x) || t.y >= f32(dims.z)) {
+        return NO_PAGE;
+    }
+    let i = u32(t.y) * dims.x + u32(t.x);
+    if (i >= arrayLength(&probes)) {
+        return NO_PAGE;
+    }
+    let entry = bitcast<vec4<u32>>(probes[i]);
+    let faces = any(probe_normal != vec3<f32>(0.0));
+    let front = q + probe_normal * ROOM_FRONT_M;
+    for (var k = 0u; k < min(entry.z, ROOMS_PER_CELL); k = k + 1u) {
+        let at = entry.y + 2u * k;
+        if (at + 2u > arrayLength(&probes)) {
+            break;
+        }
+        let lo = probes[at];
+        let hi = probes[at + 1u].xyz;
+        let inset = vec3<f32>(ROOM_INSET_M);
+        let holds = all(q >= lo.xyz + inset) && all(q <= hi - inset);
+        if (holds || (faces && all(front >= lo.xyz) && all(front <= hi))) {
+            return bitcast<u32>(lo.w);
+        }
+    }
+    return entry.x;
+}
+
+// find_own_page, looked up once for a point and its normal: a surface is read for its light and
+// for the shadow of each light that the probes hold.
+fn own_page(q: vec3<f32>) -> u32 {
+    if (!own_known || any(own_q != q) || any(own_normal != probe_normal)) {
+        own_found = find_own_page(q);
+        own_q = q;
+        own_normal = probe_normal;
+        own_known = true;
+    }
+    return own_found;
 }
 fn page_dims(page: u32) -> vec3<u32> {
     return bitcast<vec4<u32>>(probes[page + 1u]).xyz;
@@ -500,7 +557,7 @@ fn page_sh(page: u32, q: vec3<f32>) -> array<vec4<f32>, 9> {
 fn paged_sh(p: vec3<f32>) -> array<vec4<f32>, 9> {
     var total: array<vec4<f32>, 9>;
     let q = p - lighting.probe_origin.xyz;
-    let own = page_at(q);
+    let own = own_page(q);
     if (own == NO_PAGE) {
         return total;
     }
@@ -541,7 +598,7 @@ fn paged_sh(p: vec3<f32>) -> array<vec4<f32>, 9> {
 // without a channel for it or without a valid probe near p, and where no page covers p.
 fn paged_visibility(p: vec3<f32>, code: u32) -> f32 {
     let q = p - lighting.probe_origin.xyz;
-    let own = page_at(q);
+    let own = own_page(q);
     if (own == NO_PAGE || code == 0u) {
         return 1.0;
     }
@@ -591,7 +648,7 @@ fn probe_shadow_lights(p: vec3<f32>) -> vec4<u32> {
     if ((lighting.counts.w & FLAG_PROBE_PAGED) == 0u) {
         return lighting.probe_lights;
     }
-    let own = page_at(p - lighting.probe_origin.xyz);
+    let own = own_page(p - lighting.probe_origin.xyz);
     if (own == NO_PAGE) {
         return vec4<u32>(0u);
     }
@@ -1582,6 +1639,7 @@ fn fs_ssgi(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         return vec4<f32>(0.0);
     }
     let n = oct_decode(textureLoad(normal_tex, pixel, 0).xy);
+    probe_normal = n;
     let pv = view_pos(pos.xy, d);
     let pw = view_to_world(pv);
     let nv = dir_to_view(n);
@@ -1710,6 +1768,7 @@ fn fs_ssr(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     }
     let nm = textureLoad(normal_tex, pixel, 0);
     let n = oct_decode(nm.xy);
+    probe_normal = n;
     let roughness = clamp(nm.z, 0.045, 1.0);
     let max_roughness = lighting.frame.z;
     let pv = view_pos(pos.xy, d);
@@ -2612,6 +2671,7 @@ fn fs_resolve(@builtin(position) pos: vec4<f32>) -> ResolveOut {
     let base = albedo.rgb;
     let nm = textureLoad(normal_tex, pixel, 0);
     let n = oct_decode(nm.xy);
+    probe_normal = n;
     let roughness = clamp(nm.z, 0.045, 1.0);
     let e = textureLoad(emissive_tex, pixel, 0);
     let model = gb_model_id(e);

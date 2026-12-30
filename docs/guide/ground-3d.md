@@ -32,7 +32,7 @@ The `PhysicsWorld` must be in the world before a cell loads, or the cell fails a
 ## Trees and rocks
 
 A cell's list says where each tree is, and of which type. The game says how a type is drawn, and what is solid of it.
-Changing a shape cooks nothing again.
+Changing a shape cooks nothing again, but bake the navmesh again if characters walk one.
 
 ```rust
 let trees = FoliageColliders::new()
@@ -52,6 +52,54 @@ let ground = ground.with_foliage(trees);        // before the call that register
 - **Call `check`** in a test or at the start. A solid type without a shape is one that players walk through, and nothing
   else tells you. It also refuses a shape for a bush: `CollisionClass::Soft` does not slow anybody yet.
 - `on_layer` and `with_user_tag` set the collision layer and the tag of all of them.
+
+## Keep characters off the trees
+
+Whoever walks a navmesh knows of trees only if its bake does. `footprints` says what each solid instance blocks, from
+the shapes above, and the bake cuts that out. Terrain and navigation do not know each other, so your cook has the few
+lines between them. For one cell, `layout` being the world's `NavCellLayout`:
+
+```rust
+let agent = AgentProfile::human();
+let who = FoliageNavAgent { step_m: agent.max_step_m, height_m: agent.height_m };
+let origin = layout.cell_origin(cell);
+// The bake reads a little past the cell's edges, so everything here is of the cell and its eight neighbours.
+let mut floors = Vec::new();
+let mut blocked: Vec<Obstacle> = Vec::new();
+for from in cell_and_neighbours {
+    let nav = terrain.nav_grid(from, &TerrainNavConfig::default())?;
+    let areas = nav.quads.iter().map(|q| q.area().map_or(AreaId::NULL, |_| AreaId::WALKABLE)).collect();
+    let corner = nav.origin.relative_to(origin);
+    floors.push(HeightGrid::new(corner, nav.spacing_m, u32::from(nav.resolution), nav.heights, areas)?);
+
+    let list = &lists[&from];                   // FoliageCellData::decode of its cooked list
+    for print in trees.footprints(&grid, from, (0..).zip(&list.instances), &who) {
+        let (center, height) = (print.base.relative_to(origin), print.height_m);
+        blocked.push(match print.outline {
+            FootprintOutline::Round { radius_m } => Obstacle::Cylinder { center, radius: radius_m, height },
+            FootprintOutline::Box { half_x_m, half_z_m, yaw_rad } => {
+                Obstacle::Turned { center, half_x: half_x_m, half_z: half_z_m, yaw_rad, height }
+            }
+        });
+    }
+}
+let floors: Vec<&dyn NavGeometrySource> = floors.iter().map(|f| f as _).collect();
+let mut input = NavInput::gather(&floors, layout.bake_bounds(config.border_m(&agent)));
+input.obstacles = blocked;
+let side = layout.tiles_per_cell();
+let tiles = bake_block(&input, origin, layout.key_base(cell), (side, side), &agent, &config)?;
+```
+
+- `trees` is the `FoliageColliders` from above. `with_foliage` takes it, so clone it for this.
+- What the agent steps over blocks nothing, and neither does a type without a shape. Another size of agent has another
+  bake, with footprints of its own.
+- Nobody walks on a boulder: a hull blocks the box around it, and so does a hill made of one. For a hill, use a mesh
+  collider and `PhysicsSource`.
+- **When one falls** in a level with a `TileCache`, take it out by its place in `input.obstacles`:
+  `cache.baked_obstacle(place)` gives the id for `cache.remove_obstacle`; then `cache.update`. So set the obstacles after
+  `gather`, as here, since `gather` leaves out what is outside its bounds; and keep the tree's cell and `print.index`
+  for each place. `FoliageInstances::live(cell)` gives `footprints` what still stands in a running game.
+- A data layer with trees of its own needs nav tiles of its own.
 
 ## Cut a tree down
 
@@ -83,7 +131,7 @@ topples is the game's: make a body from `tree`'s offset, turn and scale. The who
   colliders as they were.
 - A crash into a tree sends no `CollisionEvent`, since those need an entity on both sides. Cast a ray or a shape, or
   look at the vehicle's change of speed.
-- Characters that walk a navmesh do not know of trees, and walk up to them (TERR-45).
+- In a world that streams, a felled tree leaves its hole in the navmesh: characters go round where it stood (NAV-29).
 - Traffic cars follow their lanes and meet nothing. Keep trees off the road in the scatter rules.
 - Give every player's game and the server the same shapes. The engine does not compare them.
 - `PhysicsWorld::restore` of a whole world, from before a cell came or a tree fell, leaves the lists and the colliders
@@ -93,5 +141,5 @@ topples is the game's: make a body from `tree`'s offset, turn and scale. The who
 
 ## Not built yet
 
-- Trees and rocks in the navmesh (TERR-45).
+- Streamed nav tiles that change while the game runs (NAV-29).
 - Bushes that slow what goes through them.

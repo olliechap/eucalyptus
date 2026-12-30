@@ -644,7 +644,7 @@ allocate. Gate: P5 city soak. Flow fields and the crowd on jobs moved to NAV-24.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | NAV-05, DEST-08 | todo |
+| P5 | M | NAV-05, DEST-08, NAV-29 | todo |
 
 **Scope.** Rebuild tiles from destruction's `GeometryChanged`. Gate: the destruction integration test.
 
@@ -1838,8 +1838,222 @@ without trips are those from before; the benches are as said; the usual gate pas
 - Each change by hand makes its test fail. The hashes of towns without trips are those from before.
 
 Measured in the town of 14,784 lanes, one core of the build container: 30 m behind the start 0.019 ms, worst 0.05 (6.1
-ms before, to find none); to a place that no way leads to 6.3 ms, worst 7.6. That one is in POP-33. `bench_lane_route` is
-as before.
+ms before, to find none); to a place that no way leads to 6.3 ms, worst 7.6. Cars search in parts since POP-33.
+`bench_lane_route` is as before.
+
+### NAV-29 Streamed tiles rebuilt while the game runs
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | NAV-07, TERR-45 | todo |
+
+**Scope.** Outline, filed by `reviews/terr45-ruling.md`; expand before starting. A streamed cell's nav tiles are as
+they were cooked, so where a tree fell or a rock broke the hole stays. Bake the tiles around a change again on a job,
+from what stands now, and swap them into `StreamedNavMesh`. NAV-10 then only has to say what destruction changed. To
+settle: whether a tile comes from a cooked grid (`.mnavc`) or from terrain, colliders and `FoliageInstances::live`
+again; how a cell that comes back, or a save, gets its changes in; what a data layer's swap does to a rebuilt tile;
+and the budget for one tick.
+
+### NAV-30 Crowds through narrow gaps
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | NAV-24 | review |
+
+**Goal.** An agent of a `Crowd` walks through every gap that a path leads through, near its full speed. Walls beside
+the way do not hold it. A wall ahead still brakes it.
+
+**Read first.** `reviews/nav30-ruling.md`. In `euc_nav`: `src/crowd.rs` (the wall lines in `update_with`, `lp1` to
+`lp3`, `steer`, `integrate`), `src/path.rs` (`corners`, `merge_start`, `optimise_visibility`), `walls_near` in
+`src/query.rs`. `euc_nav_build/tests/dynamic.rs` and `tests/flow.rs`. The measurement in
+`euc_terrain_cook/tests/foliage_nav.rs`.
+
+**Change.**
+
+| File | What |
+|---|---|
+| `euc_nav/src/crowd.rs` | The line of a wall, in a function of its own; the slack |
+| `euc_nav/src/path.rs`, or `steer` in `crowd.rs` | What the 12 ticks show |
+| `euc_nav_build/tests/narrow.rs` (new) | Gaps, walls in pieces, corners |
+| `euc_nav_build/tests/flow.rs` | The second half of one test, if the count allows it |
+| Module spec, `docs/guide/navigation-3d.md`, `progress.md` | See The rest |
+
+**API.** None changes.
+
+**Steps.**
+
+1. **The faults first, on the old code:** `every_gap_with_a_way_is_walked` red, and the count over 20 starts (the
+   ruling, "The two old tests").
+2. **The line of a wall.** One function takes the wall, the wanted velocity, the horizon and the agent's other walls,
+   and gives a line or none. Three lines keep clear of the wall: not up to it within the horizon, or past either end.
+   The one that costs the wanted velocity least is taken. The first when they are equal.
+3. **Ends that are none.** An end cannot be passed where another wall of the agent's list has an end within 0.02 m of
+   it and leads to the other side of the line of sight to it. Such an end's line is taken only if the wanted velocity
+   keeps it already by 0.01 m/s; else the wall has the lines that are left. Look for the other wall only when the end
+   would be chosen: most walls are beside the way and never ask.
+4. **The slack.** An agent may go at 0.1 m/s towards a wall that it is next to, or past the side of one. The comment
+   says why: the mesh stops it there, and without it the walls of a gap leave no velocity that a float can hold.
+5. **The corner that comes back.** Print the 12 ticks of `corridor_repairs_after_swap`, find the cause, mend it there.
+   Steering goes on to the next corner only when the straight line to it is clear. The cause goes into **Built**.
+6. **The old test,** by the count.
+7. **Measurement, benches, texts, the wider checks.**
+
+**Tests.** In `euc_nav_build/tests/narrow.rs` unless said.
+
+| Test | What must hold | By hand, must fail |
+|---|---|---|
+| `every_gap_with_a_way_is_walked` | A wall with one gap, 0.9 to 1.6 m wide in steps of 0.05, at 0, 20 and 45 degrees to the voxels. Where `find_path` finds a way through: one agent is past it in at most 1.3 times the ticks of the open floor, and 20 agents all get past. At least 20 of the gaps have a way | The old line; the slack at 0 |
+| `a_wall_in_pieces_brakes_as_one` | A `Direct` target 5 m behind a long wall, straight at the seam of two of its pieces, and at an inner corner. In the last half second before the wall the speed is within 0.2 m/s of that at the middle of one piece | Leave out step 3 |
+| `a_post_is_passed` | A post 0.5 m wide in the way of a `Direct` target: the agent goes round it. Before, it stood there. If it already did not, say so | The old line |
+| `off_a_wall_again` | Agents 0.0001, 0.001 and 0.02 m from a wall, long and short, each side: away from it at full speed after the time that their acceleration needs | Turn the end lines round |
+| `a_corner_is_left_behind` | Corners at a tile's edge, in a tile and at the edge of a carved hole; 1.5, 3.5 and 7 m/s; 30 and 60 ticks a second: what is left of the way never grows by more than 0.02 m from tick to tick | Undo step 5 |
+| `corridor_repairs_after_swap` (there) | As it is. At most 2 ticks | - |
+| `a_goal_off_the_mesh_is_waited_for_where_it_left` (there) | By the count | Let a held goal be arrived at |
+| `the_crowd_steps_the_same_at_any_worker_count` (there) | As it is | - |
+
+**Measurement.** `measure_trees_in_the_navmesh` on the finished code, all five cells, beside the old figures: 95 %
+arrive in at most twice the ticks of the empty cell, and 0 times inside. Two figures more for each cell: the share of
+agents and ticks in which two agents overlap by more than 5 % of their radii, and the deepest overlap. On the old code
+too. The share must not be more than 1.1 times the old one where the old crowd arrived (empty, forest, thick); in the
+other two it is written down.
+
+**Benches.** `bench_crowd_1000`, its three runs, before and after in turn, medians of at least 5: at most 5 % more.
+The measurement's median step, which went from 0.45 to 0.51 ms in the full-size cell with the try, is written down. If
+step 3 costs more than that, say what it costs without.
+
+**Settings, goldens.** None. A golden with a crowd in it that moves is a stop: say which.
+
+**The rest.** The module spec, "Crowds and local avoidance", point 3: a wall is a cone with three sides, and what an
+end is. Implementation status, `progress.md`. In `docs/guide/navigation-3d.md`, "Many at once": a crowd goes through
+any gap that the bake lets it through, one at a time where it is narrow; wider doors are quicker.
+
+**Limits.**
+- Two streams that meet in a gap for one still have to sort it out. Nobody gives way on purpose.
+- An agent walks along a wall with nothing to spare: the mesh has its radius in it already.
+- `SeparationOnly` and `None` look at no walls, as before.
+
+**Not in it.** Queues and priority at doors. The packing around a goal. The cost of a rebuilt tile (NAV-31). Flyers.
+New settings.
+
+**Done when.** The tests hold and every control by hand has failed once; the measurement and the benches are inside
+their limits and in **Built**; the cause of step 5 is written down;
+`cargo run -p xtask -- ci --affected --test-jobs 4` passes.
+
+**Review.** To the Decision Maker, with the count over 20 starts, the 12 ticks, the figures and what is different from
+this text.
+
+**If it grows past an M.** Step 5 with its test goes to a package of its own if its cause is in the baked mesh or in
+`repair`. Then stop and tell me, since the old test must not be red on a branch that merges.
+
+**Built, and what differs.** `wall_line` in `crowd.rs` is the line of one wall, with steps 2 to 4 as written.
+
+- **A wall seen end on gives no line.** It is added to the text: the next piece of a wall that an agent walks along has
+  both ends in one line of sight and no breadth to walk into. Without this rule step 3 braked everybody at each seam,
+  and the thicker wood took 8,359 ticks in place of 3,430.
+- **The corner that comes back had two causes, both in `path.rs`.** An agent passed the corner at a tile's edge 1.4 mm
+  on the wrong side, into a polygon that its way touches only later. The corridor put the way back to its old polygon in
+  front, and led round the corner again for 12 ticks. `PathCorridor::cut_across` now leaves that detour out where the
+  polygon borders a later one of the way. By the review it cuts only over ground no dearer than what it leaves out
+  (agents walked through mud that their way went round), and measures both ways to the goal or the next link (measured
+  to the next polygon only, 5 of 300 ways through the yard grew). And an agent exactly on a tile's edge got a wrong
+  next corner for one tick; the funnel now leaves out portals that the agent stands on.
+- **`a_post_beside_the_way_does_not_brake` in place of `a_post_is_passed`.** An agent with a `Direct` target squarely
+  behind a post stands before it, before and after: neither end is better than standing until it has begun to go round.
+  A post beside the way no longer holds anybody.
+- **Found on the way.** `FlowField::reach` counted a polygon twice when a tile had been swapped under a search that went
+  on: a panic in a debug build, a spent budget in a release one. `settle_next` now says itself whether a polygon is new.
+- **The old test.** In a press of 40 round a goal, one arrives within 60 and 600 ticks in 10 and 18 of 20 starts before,
+  15 and 20 after. By the ruling's count the second half has agents with `CrowdLod::None` now, and over 30 arrive.
+- **The controls** have all failed by hand: the old line, no slack, step 3 left out, the corridor's cut and the funnel's
+  mend each left out, a cut over any ground, a held goal that can be arrived at (`a_goal_off_the_mesh...`). With the
+  end lines turned round five tests fail, the gaps and the post among them, but not `off_a_wall_again`: nobody who
+  walks away asks for an end. That one fails with the wall's own line turned round.
+
+`measure_trees_in_the_navmesh`, before and after. The step is the median of one with 200 agents.
+
+| Cell | 95 % there, ticks | Agents and ticks that overlap | Deepest | A step, ms |
+|---|---|---|---|---|
+| Empty | 2,169, 2,169 | 0, 0 | 0, 0 | 0.40, 0.43 |
+| Forest | 2,868, 2,586 | 0.00 %, 0.01 % | 0.15 m, 0.15 m | 0.39, 0.40 |
+| Thick | 4,000, 2,590 | 0.01 %, 0.22 % | 0.08 m, 0.35 m | 0.43, 0.47 |
+| Thicker | never, 3,430 | 0.00 %, 0.50 % | 0.28 m, 0.30 m | 0.50, 0.60 |
+| Thick, full size | never, 3,125 | 0.01 %, 0.49 % | 0.13 m, 0.22 m | 0.44, 0.52 |
+
+Nobody was inside a tree. **The limit on overlaps is missed** in the forest and the thick cell. `reviews/nav30-review.md` accepts that:
+the limit was 1.1 times next to nothing, from a crowd that hardly pressed. Two causes show in a model of a door, not
+measured in the engine: avoidance picks a velocity that the acceleration cannot reach in the tick, and the side of a
+wall is chosen before the neighbours are looked at. Both are for NAV-32. An overlap lasts 7 ticks (median, 25 at most).
+200 agents at a door show the same. Both tables are single runs, which vary by a third:
+
+| Door, m wide | 95 % through, ticks | Overlap | Deepest |
+|---|---|---|---|
+| 1.6 | never, 6,017 | 0.015 %, 0.098 % | 0.13 m, 0.23 m |
+| 2 | never, 3,937 | 0.005 %, 0.175 % | 0.09 m, 0.22 m |
+| 3 | 4,078, 2,309 | 0.162 %, 0.257 % | 0.16 m, 0.17 m |
+| 4 | 2,164, 1,783 | 0.038 %, 0.151 % | 0.11 m, 0.17 m |
+| 6 | 1,477, 1,384 | 0.000 %, 0.027 % | 0.03 m, 0.10 m |
+
+`bench_crowd_1000`, medians of 11 in turn, before and after: 1.46 and 1.43 ms with 3 workers, 2.67 and 2.73 ms on one
+thread, 3.59 and 3.56 ms with paths of their own. With the review's changes in, those are 3.29 and 3.32 ms (9 in turn).
+
+### NAV-31 What a rebuilt tile costs
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | NAV-05, TERR-45 | todo |
+
+**Scope.** Outline, filed by `reviews/nav30-ruling.md`; expand before starting. At the default 32 m and 0.15 m voxels
+a `TileCache` tile takes 5 to 12 ms to build again, on the build container. `TILE_REBUILD_COST_MS` says 1, so
+`nav.rebuild_budget_ms` lets through about ten times what it promises, and `bench_tilecache_carve` measures tiles with
+a seventh of the cells. Let the budget count cells, or what the last tiles took to build in work and not in time,
+since a clock may not decide in a shared crate; give the bench the default bake; then see what of a rebuild is spent
+where. To settle: what a tile over the whole budget does, and whether a rebuild without jobs should be split over
+ticks.
+
+### NAV-32 Agents that press do not run into each other
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | NAV-30 | todo |
+
+**Scope.** Outline, filed by `reviews/nav30-review.md`; expand before starting. In a crowd that presses through a door
+or a wood, up to 0.5 % of agents and ticks overlap by over 5 % of their radii, 0.35 m at the deepest. A model of a
+door names two causes. Avoidance picks a velocity that the agent's acceleration cannot reach in the tick; and
+`wall_line` chooses the side of a wall by the wanted velocity alone, so that at times no way is left that keeps clear
+of the neighbours too. First measure both in the engine, over 20 starts for each door of 2 to 6 m and in the woods of
+`measure_trees_in_the_navmesh`. Then: choose the sides again, by what the neighbours alone leave, when the first
+choice leaves no way; and let avoidance know what can be reached, or let an agent brake harder than it speeds up. To
+settle: which of the two, what it does to how a walk looks, and a limit on the mean of 20 starts. Not dearer than 5 %
+in `bench_crowd_1000`.
+
+### NAV-33 Short cuts keep off dear ground
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | NAV-30 | todo |
+
+**Scope.** Outline, filed by `reviews/nav30-review.md`; expand before starting. `PathCorridor::optimise_visibility`
+takes a straight line when nothing blocks it, and does not look at what the ground on it costs. So an agent of a
+`Crowd` with a path of its own can walk through mud that its search went round. Found by reading: show it in a test
+first. A short cut then counts only if it does not cost more than the way it replaces, as `cut_across` does since
+NAV-30. To settle: whether the followers of a flow field do the same when they see their goal.
+
+### NAV-34 No floor inside a solid
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | NAV-05 | todo |
+
+**Why.** A closed solid whose underside is below the ground, baked as triangles, leaves walkable floor inside it when it
+is wider than the erosion takes away. A path never gets there, but "the nearest point on the mesh" can.
+
+**What.** Decide with a ruling between two ways: the space inside a closed solid is marked solid when `PhysicsSource`
+gives its triangles, or islands that no start point reaches are left out of the bake.
+
+**Tests.** A box of 1 to 4 m a side, 3 m high, with its underside at 0, −0.05, −0.3 and −0.6 m: no polygon inside. A
+room with a door and a cellar with stairs keep their floors. No golden moves, or each one that does is named.
+
+**Not in it.** Obstacles: they are cut out whatever the ground does.
 
 ## Module rules for implementers
 

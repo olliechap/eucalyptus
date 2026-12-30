@@ -452,6 +452,79 @@ fn xz(v: Vec3) -> Vec2 {
 
 const RVO_EPS: f32 = 1e-5;
 
+/// How fast an agent may go at a wall that it is next to, in m/s. The mesh stops it there, and
+/// without this the walls on both sides of a narrow gap leave no velocity through it that a float
+/// can hold.
+const SLACK_MPS: f32 = 0.1;
+/// Two walls whose ends are this near are one wall with a bend.
+const JOINED_M: f32 = 0.02;
+
+/// The half-plane of velocities that keep an agent wanting `pref` clear of `walls[at]` for
+/// `horizon_s`; none for a wall it cannot reach by then.
+///
+/// Three half-planes do: not up to the wall in that time, or past either of its ends. The one that
+/// costs `pref` least is taken, or else what stands beside the way would brake the agent as what
+/// stands on it does. The mesh is already shrunk by the agent's radius, so its edges bound the
+/// agent's centre.
+fn wall_line(
+    walls: &[(Vec3, Vec3)],
+    at: usize,
+    pref: Vec2,
+    max_speed_mps: f32,
+    horizon_s: f32,
+) -> Option<Line> {
+    let line = |point: Vec2, n: Vec2| Line {
+        point,
+        dir: Vec2::new(n.y, -n.x),
+    };
+    let (a, b) = walls[at];
+    let (c, _) = closest_on_segment(a, b, Vec3::ZERO);
+    let d = Vec2::new(-c.x, -c.z);
+    let dist = d.length();
+    if dist < 1e-5 || dist > max_speed_mps * horizon_s + 0.1 {
+        return None;
+    }
+    let (a, b) = (xz(a), xz(b));
+    // A wall seen end on, as the next piece of one that the agent walks along, has no breadth to
+    // walk into.
+    let farther = a.length().max(b.length());
+    if a.dot(b) > 0.0 && det(a, b).abs() <= JOINED_M * farther {
+        return None;
+    }
+    let n = d * (1.0 / dist);
+    // A small margin, so that nobody scrapes along.
+    let speed = ((dist - 0.02) / horizon_s).max(SLACK_MPS);
+    let mut cost = -speed - n.dot(pref);
+    let mut best = line(n * -speed, n);
+    for (end, other) in [(a, b), (b, a)] {
+        let long = end.length();
+        if cost <= 0.0 || long < 1e-4 {
+            continue;
+        }
+        // Square to the line of sight to this end, and away from the wall.
+        let mut n = Vec2::new(end.y, -end.x) * (1.0 / long);
+        if n.dot(other) > 0.0 {
+            n *= -1.0;
+        }
+        let keeps = n.dot(pref);
+        if -keeps >= cost {
+            continue;
+        }
+        // Where another wall goes on past the end, nobody can pass there.
+        let goes_on = keeps < 0.01
+            && walls.iter().enumerate().any(|(i, w)| {
+                let (u, v) = (xz(w.0), xz(w.1));
+                let near = |p: Vec2| (p - end).length() <= JOINED_M;
+                i != at && ((near(u) && n.dot(v) > 1e-3) || (near(v) && n.dot(u) > 1e-3))
+            });
+        if !goes_on {
+            cost = -keeps;
+            best = line(n * -SLACK_MPS, n);
+        }
+    }
+    Some(best)
+}
+
 fn lp1(lines: &[Line], n: usize, radius: f32, opt: Vec2, dir_opt: bool, result: &mut Vec2) -> bool {
     let line = lines[n];
     let dot = line.point.dot(line.dir);
@@ -1000,21 +1073,8 @@ impl Crowd {
                 }
                 lines.clear();
                 let tau_o = config.obstacle_horizon_s.max(0.05);
-                for &(a, b) in &agent.walls {
-                    let (c, _) = closest_on_segment(a, b, Vec3::ZERO);
-                    // The mesh is already shrunk by the agent radius, so its edges bound the
-                    // agent's centre: keep a small margin rather than the radius.
-                    let d = Vec2::new(-c.x, -c.z);
-                    let dist = d.length();
-                    if dist < 1e-5 || dist > p.max_speed_mps * tau_o + 0.1 {
-                        continue;
-                    }
-                    let n = d * (1.0 / dist);
-                    let k = -(dist - 0.02).max(0.0) / tau_o;
-                    lines.push(Line {
-                        point: n * k,
-                        dir: Vec2::new(n.y, -n.x),
-                    });
+                for wall in 0..agent.walls.len() {
+                    lines.extend(wall_line(&agent.walls, wall, pref, p.max_speed_mps, tau_o));
                 }
                 let obstacles = lines.len();
                 let inv_tau = 1.0 / config.time_horizon_s.max(0.05);
