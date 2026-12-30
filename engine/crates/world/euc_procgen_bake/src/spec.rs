@@ -61,6 +61,10 @@ pub struct RoadStyle {
     pub lane_width_m: f32,
     /// Width of a sidewalk outside the lanes on each side, metres; 0 for none.
     pub sidewalk_width_m: f32,
+    /// Width of a parking lane between the outer lane and the sidewalk on each side of a road,
+    /// metres; 0 for none, else 2 to 3. The spline's width must hold it (PROC-32).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub parking_width_m: f32,
     /// The terrain layer painted under the road.
     pub surface_layer: u16,
     /// The terrain layer painted beside it, fading out over the falloff.
@@ -96,6 +100,14 @@ pub struct StyleProfilePoint {
     pub u: f32,
 }
 
+/// The parking lanes a style may ask for, metres. In a narrower one most cars do not fit, and
+/// cars stand along the road, so a wider one is wasted (`euc_population`'s spots).
+const PARKING_M: std::ops::RangeInclusive<f32> = 2.0..=3.0;
+
+fn is_zero(value: &f32) -> bool {
+    *value == 0.0
+}
+
 /// The widest a lane, sidewalk or falloff may be, metres: terrain's `MAX_SPLINE_WIDTH_M`.
 const MAX_STYLE_M: f32 = 256.0;
 /// The steepest superelevation a style may ask for.
@@ -116,6 +128,11 @@ impl RoadStyle {
         if !within(self.sidewalk_width_m, 0.0, MAX_STYLE_M) {
             return Err(format!(
                 "style `{tag}`: the sidewalk width is not 0 to 256 m"
+            ));
+        }
+        if !(self.parking_width_m == 0.0 || PARKING_M.contains(&self.parking_width_m)) {
+            return Err(format!(
+                "style `{tag}`: the parking width is not 0, or 2 to 3 m"
             ));
         }
         if !within(self.flatten_falloff_m, 0.0, MAX_STYLE_M) {
@@ -409,6 +426,7 @@ mod tests {
             tag: tag.into(),
             lane_width_m: 3.5,
             sidewalk_width_m: 0.0,
+            parking_width_m: 0.0,
             surface_layer: 1,
             shoulder_layer: Some(2),
             flatten_falloff_m: 8.0,
@@ -417,6 +435,45 @@ mod tests {
             profile: vec![],
             v_length_m: 8.0,
             max_superelevation: 0.08,
+        }
+    }
+
+    #[test]
+    fn a_style_without_parking_writes_nothing_of_it() {
+        let text = |parking_width_m: f32| {
+            let styles = vec![RoadStyle {
+                parking_width_m,
+                ..style("street")
+            }];
+            let mut spec = spec();
+            spec.outputs
+                .push(output("roads", 6, TerrainTarget::Splines { styles }));
+            let text = spec.to_ron();
+            assert_eq!(BakeSpec::from_ron(&text).expect("reads"), spec);
+            text
+        };
+        assert!(!text(0.0).contains("parking"));
+        assert!(text(2.3).contains("parking_width_m: 2.3"));
+    }
+
+    #[test]
+    fn a_parking_lane_is_2_to_3_m_wide() {
+        for (width, good) in [
+            (0.0, true),
+            (2.0, true),
+            (2.3, true),
+            (3.0, true),
+            (-1.0, false),
+            (1.9, false),
+            (3.1, false),
+            (f32::NAN, false),
+            (f32::INFINITY, false),
+        ] {
+            let style = RoadStyle {
+                parking_width_m: width,
+                ..style("street")
+            };
+            assert_eq!(style.check().is_ok(), good, "{width} m");
         }
     }
 

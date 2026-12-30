@@ -59,6 +59,11 @@ euc_world_cook = { workspace = true }
 # lane cook copies them; dev only, so procgen and navigation have no crate edge.
 euc_nav = { workspace = true }
 euc_nav_build = { workspace = true, default-features = false }
+# Cars park and pull in along a baked road (PROC-32, reviews/proc32-ruling.md); dev only, so not
+# layer edges.
+euc_population = { workspace = true }
+euc_physics = { workspace = true }
+euc_vehicles = { workspace = true }
 # The fuzz targets (VER-07).
 euc_verify_harness = { workspace = true }
 euc_memory = { workspace = true }

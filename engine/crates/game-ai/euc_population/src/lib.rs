@@ -31,7 +31,7 @@
 //! brings members of the game's table alive on the streets and moves their vehicles.
 //!
 //! POP-17 is [`ParkedCars`]: cars that stand in the parking lanes, a list a game draws, those near a
-//! source as vehicles.
+//! source as vehicles. POP-31 lets some of them drive off, as cars of the traffic.
 //!
 //! POP-27 lets the traffic see what is in the road: vehicles that are not traffic by itself, and
 //! [`RoadUsers`] that the game names.
@@ -43,14 +43,17 @@ mod agent;
 #[cfg(feature = "tools")]
 mod agent_surface;
 mod capacity;
+mod congestion;
 mod crashes;
 mod density;
 mod district;
 mod ids;
 mod junctions;
+mod kerb;
 mod kinds;
 mod lane_change;
 mod lane_router;
+mod leaving;
 mod map;
 mod member;
 mod parked_cars;
@@ -110,7 +113,7 @@ pub use profile::{
 };
 pub use road_users::{RoadUser, RoadUsers};
 pub use route::{CoarsePoint, CoarseRouter, NoRouter, RouteCache, RoutePart};
-pub use signals::{ArmSet, SignalPhase, SignalPlan, TrafficController};
+pub use signals::{wave_offset_s, ArmSet, SignalPhase, SignalPlan, TrafficController};
 pub use store::VirtualAgentStore;
 pub use tiers::{
     tier_for, LiveView, TierChange, TierDistances, TierPlan, TierPlanner, TierRules, TierSource,
@@ -164,4 +167,19 @@ pub enum PopulationError {
     /// A car put where it, the car ahead or one behind would have to brake too hard.
     #[error("there is no room for car {0:?} there")]
     NoRoom(AgentId),
+}
+
+#[cfg(test)]
+mod tests {
+    /// This crate is optimised in debug builds too (BUILD-54), and overflow still panics in them.
+    #[test]
+    fn a_debug_build_keeps_its_checks() {
+        let exe = std::env::current_exe().unwrap();
+        if !exe.components().any(|part| part.as_os_str() == "debug") {
+            return;
+        }
+        assert!(std::hint::black_box(cfg!(debug_assertions)));
+        let adds = || std::hint::black_box(u8::MAX) + std::hint::black_box(1);
+        assert!(std::panic::catch_unwind(adds).is_err());
+    }
 }

@@ -19,7 +19,8 @@ use crate::parked_cars::{ground_m, BODIES_PER_TICK, BODY_GOES_M, BODY_M, NEARER_
 use crate::road_users::{RoadUser, RoadUsers, Vehicles};
 use crate::tiers::unseen;
 use crate::traffic::{
-    check_tick_hz, stopping_speed, to_change_m, wanted_mps, way_out, Road, RoadKey, CAR_WIDTH_M,
+    check_tick_hz, stopping_speed, to_change_m, wanted_mps, way_out, FromKerb, Road, RoadKey,
+    CAR_WIDTH_M,
 };
 use crate::trips::Order;
 use crate::{
@@ -240,6 +241,16 @@ impl TrafficVehicles {
         &mut self.traffic.signals
     }
 
+    /// [`TrafficFlow::measure_congestion`].
+    pub fn measure_congestion(&mut self, on: bool) {
+        self.traffic.flow.measure_congestion(on);
+    }
+
+    /// [`TrafficFlow::set_delay`].
+    pub fn set_delay(&mut self, lane: LaneId, seconds: f32) {
+        self.traffic.flow.set_delay(lane, seconds);
+    }
+
     /// How many cars have a body now.
     pub fn bodies(&self) -> u32 {
         self.bodies
@@ -256,9 +267,10 @@ impl TrafficVehicles {
         self.find_road_users(world);
         self.find_crashes(world, live);
         self.keep_wrecks(world, live);
-        self.read_errands(world);
+        self.read_errands(world, lanes);
         self.traffic.flow.set_road_users(&self.users);
         self.traffic.step(lanes);
+        self.find_kerbs(world, lanes);
         let Self {
             traffic,
             runs,
@@ -277,7 +289,7 @@ impl TrafficVehicles {
             if run.lost {
                 stand(world, entity);
             }
-            if (run.lost || run.leaves || traffic.flow.at_end().binary_search(id).is_ok())
+            if (run.lost || run.leaves || is_done(&traffic.flow, *id))
                 && let Some(path) = world.get::<KinematicPath>(entity)
             {
                 run.rear = back_along(path, run.length_m - run.overhang_m).unwrap_or(run.rear);
@@ -290,8 +302,23 @@ impl TrafficVehicles {
         }
     }
 
+    /// One car a tick that is to stop near looks for a place at the kerb.
+    fn find_kerbs(&mut self, world: &World, lanes: &LaneGraph) {
+        let flow = &mut self.traffic.flow;
+        let Some(parked) = world.resource::<ParkedCars>() else {
+            flow.set_kerbs(&[]);
+            return;
+        };
+        flow.set_kerbs(parked.kerbs());
+        if let Some((id, looks)) = flow.looks_for_kerb(lanes)
+            && let Some(place) = parked.place_at_kerb(lanes, &looks, &self.users, flow)
+        {
+            flow.comes_to(id, place);
+        }
+    }
+
     /// Sends the cars whose records were sent somewhere since the last look.
-    fn read_errands(&mut self, world: &World) {
+    fn read_errands(&mut self, world: &World, lanes: &LaneGraph) {
         let Some(store) = world.resource::<VirtualAgentStore>() else {
             return;
         };
@@ -304,7 +331,9 @@ impl TrafficVehicles {
             if let Some(agent) = store.get(*id).filter(|agent| agent.cursor != run.errand) {
                 run.errand = agent.cursor;
                 run.leaves = false;
-                self.traffic.flow.set_trip(*id, order_of(&agent, tick_hz));
+                self.traffic
+                    .flow
+                    .set_trip(lanes, *id, order_of(&agent, tick_hz));
             }
         }
     }
@@ -578,11 +607,11 @@ impl TrafficVehicles {
 
     /// The cars that are to go as soon as nobody sees either end of them, ascending, each with
     /// where its tail is: those at the end of the road, those whose road went, those that are too
-    /// many, and those that crashed a while ago or fell.
+    /// many, those shut in half way to or from the kerb, and those that crashed a while ago or fell.
     pub(crate) fn leaving(&self) -> Vec<(AgentId, WorldPos)> {
-        let at_end = self.traffic.flow.at_end();
         let leaves = |(id, run): (&AgentId, &Run)| {
-            (run.lost || run.leaves || at_end.binary_search(id).is_ok()).then_some((*id, run.rear))
+            let goes = run.lost || run.leaves || is_done(&self.traffic.flow, *id);
+            goes.then_some((*id, run.rear))
         };
         let mut leaving: Vec<_> = self.runs.iter().filter_map(leaves).collect();
         let is_old =
@@ -666,7 +695,7 @@ impl TrafficVehicles {
         if let Some(run) = self.runs.get_mut(&agent.id) {
             run.errand = agent.cursor;
         }
-        self.traffic.flow.set_trip(agent.id, order);
+        self.traffic.flow.set_trip(lanes, agent.id, order);
         Some(new)
     }
 
@@ -724,6 +753,35 @@ impl TrafficVehicles {
             flow.insert(lanes, car.clone()).ok()?;
         }
 
+        let path = self.begins(lanes, &desc, agent.id, [front, rear], forward)?;
+        // `vehicles.follow` puts it on its path this tick; until then it is about there.
+        let middle = front.offset(forward * -half_length + Vec3::Y * half_height);
+        let mut spawn = VehicleSpawn {
+            rotation: Quat::from_axis_angle(Vec3::Y, det::atan2(-forward.x, -forward.z))
+                .normalize_or_identity(),
+            fidelity: Fidelity::Kinematic,
+            ..VehicleSpawn::at(model.vehicle, middle)
+        };
+        spawn.velocity.linear = forward * car.speed_mps;
+        Some(NewCar {
+            spawn,
+            path,
+            pos: front,
+        })
+    }
+
+    /// The path of a car the flow has just taken, with its front and its rear here. None if there is none: then the
+    /// flow does not have it any more.
+    fn begins(
+        &mut self,
+        lanes: &LaneGraph,
+        desc: &VehicleDesc,
+        id: AgentId,
+        [front, rear]: [WorldPos; 2],
+        forward: Vec3,
+    ) -> Option<KinematicPath> {
+        let half_length = desc.chassis.half_extents_m[2];
+        let length_m = 2.0 * half_length;
         let axle_m = desc.axles.first().map_or(-half_length, |a| a.position[2]);
         let mut run = Run {
             key: RoadKey::default(),
@@ -739,32 +797,51 @@ impl TrafficVehicles {
             leaves: false,
             errand: 0,
         };
-        let Some(path) = path_of(
-            &mut run,
-            &self.traffic,
-            lanes,
-            agent.id,
-            &mut self.road,
-            self.dt,
-        ) else {
-            self.traffic.flow.remove(agent.id);
-            return None;
-        };
-        self.runs.insert(agent.id, run);
-        // `vehicles.follow` puts it on its path this tick; until then it is about there.
-        let middle = front.offset(forward * -half_length + Vec3::Y * half_height);
-        let mut spawn = VehicleSpawn {
-            rotation: Quat::from_axis_angle(Vec3::Y, det::atan2(-forward.x, -forward.z))
-                .normalize_or_identity(),
-            fidelity: Fidelity::Kinematic,
-            ..VehicleSpawn::at(model.vehicle, middle)
-        };
-        spawn.velocity.linear = forward * car.speed_mps;
-        Some(NewCar {
-            spawn,
-            path,
-            pos: front,
-        })
+        let path = path_of(&mut run, &self.traffic, lanes, id, &mut self.road, self.dt);
+        if path.is_some() {
+            self.runs.insert(id, run);
+        } else {
+            self.traffic.flow.remove(id);
+        }
+        path
+    }
+
+    /// Which vehicle members of this archetype drive, and how.
+    pub(crate) fn model(&self, archetype: ArchetypeId) -> Option<&TrafficModel> {
+        self.models.get(&archetype)
+    }
+
+    /// Who is in the streets in this tick beside the traffic's own cars and the parked ones.
+    pub(crate) fn road_users(&self) -> &[RoadUser] {
+        &self.users
+    }
+
+    /// Whether one more car may have a body.
+    pub(crate) fn has_room_for_a_body(&self) -> bool {
+        self.bodies < self.max_bodies
+    }
+
+    /// Takes a parked car in that pulls out from this tick on, with its front and its rear
+    /// here, and gives its path. None if there is none: then nothing has changed.
+    pub(crate) fn joins(
+        &mut self,
+        lanes: &LaneGraph,
+        desc: &VehicleDesc,
+        car: FromKerb,
+        ends: [WorldPos; 2],
+        forward: Vec3,
+    ) -> Option<KinematicPath> {
+        let id = car.id();
+        self.traffic.flow.joins(car);
+        self.begins(lanes, desc, id, ends, forward)
+    }
+
+    /// The vehicle of a car that has just joined has a body that its path moves already.
+    pub(crate) fn note_body(&mut self, id: AgentId) {
+        if let Some(run) = self.runs.get_mut(&id).filter(|run| !run.has_body) {
+            run.has_body = true;
+            self.bodies += 1;
+        }
     }
 
     /// The description of a model a car can have, or a warning, once.
@@ -799,6 +876,12 @@ fn order_of(agent: &VirtualAgent, tick_hz: f32) -> Option<Order> {
         to,
         stands_s: stops.then_some(dwell_ticks as f32 / tick_hz),
     })
+}
+
+/// Whether a car stands at the end of the road, or somebody has long kept it from getting over to
+/// the kerb or from it.
+fn is_done(flow: &TrafficFlow, id: AgentId) -> bool {
+    flow.at_end().binary_search(&id).is_ok() || flow.shut_in().binary_search(&id).is_ok()
 }
 
 /// Whether a car can drive on from a lane: from its end, or by the lane beside it.

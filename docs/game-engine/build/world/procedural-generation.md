@@ -2158,7 +2158,8 @@ builds on, and TERR-07's `SplineRoad`. Choices made here, for a person to confir
 - **Style by tag, per output.** A tag with no style is reported (`UnknownTag`) and left out, as
   PROC-21 does with foliage templates; a road `validate` or `RoadCurve::new` refuses is
   reported (`Invalid`), not an error. The spline's own widths are kept (the node set them);
-  lanes are laid centred on it, `lane_width_m` each, and are not checked against the width.
+  lanes are laid centred on it, `lane_width_m` each, and are not checked against the width
+  (PROC-32 checks it for a style with parking).
   Lane kinds follow the class (car, rail, sidewalk for a path; none for a river); sidewalks
   are `Both` ways with speed 0.
 - **Bank.** `atan(min(v²/(g·r), e))` at each interior control point, `r` the circle through it
@@ -3223,9 +3224,10 @@ centre) and spacings. A tensor field from the district bases blended by distance
 directions; major and minor streamlines at `arterial_spacing_m` (400) and `local_spacing_m` (100),
 clipped to the district and to `avoid`, ends extended onto a road within a snap distance, short dead
 ends dropped, noded through PROC-13's planar graph. Output `Road` splines tagged `arterial` and
-`local`. Gate: streets inside their district and off `avoid`; no crossing without a vertex; no short
-dead end; same-family spacing held; two runs identical; one district's change leaves the others'
-streets unchanged; `city.layout@1` over the result passes PROC-13's lot checks. Ruling:
+`local`; their widths include parking where the style has it (PROC-32), and the node's help says so.
+Gate: streets inside their district and off `avoid`; no crossing without a vertex; no short dead
+end; same-family spacing held; two runs identical; one district's change leaves the others' streets
+unchanged; `city.layout@1` over the result passes PROC-13's lot checks. Ruling:
 `reviews/p5/proc13-ruling.md` item 9.
 
 ### PROC-28 City layouts in the bake
@@ -3247,8 +3249,8 @@ to procgen. Ruling: `reviews/p5/proc13-ruling.md` item 9.
 | P5 | M | PROC-27, PROC-28 | todo |
 
 **Scope.** Engine test content naming no game: terrain, highways, streets and layout over 2 km²,
-baked with road styles for `arterial` and `local`, written into terrain, cooked and streamed with
-golden hashes like PROC-11. Ruling: `reviews/p5/proc13-ruling.md` item 9.
+baked with road styles for `arterial` and `local` that have parking (PROC-32), written into terrain,
+cooked and streamed with golden hashes like PROC-11. Ruling: `reviews/p5/proc13-ruling.md` item 9.
 
 ### PROC-30 Straight-skeleton subdivision
 
@@ -3275,11 +3277,89 @@ source, and road centrelines from the same source as a `SplineSet` (module spec 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | PROC-20 | todo |
+| P5 | S | PROC-20, POP-25 | review |
 
-**Scope.** Outline, filed by `reviews/pop17-ruling.md`; expand before starting. `RoadStyle` gets `parking_width_m`, 0 by
-default and left out of the file when 0, so no bake changes. `road_of` puts a `Parking` lane between the outer lane and
-the sidewalk on each side. To settle: the road's width and its lots must leave the room.
+**Goal.** A road that a bake writes into terrain has a parking lane on both sides if its style says so. Cars park there
+and pull in there with nothing else to set up. A bake without the new value stays the same, to the byte.
+
+**Read first.** `reviews/proc32-ruling.md`; PROC-20 above; `euc_population`'s `parking.rs` (`spots_of`) and
+`parked_cars.rs` (`is_beside`).
+
+**Change.** `euc_procgen_bake`: `src/spec.rs`, `src/terrain.rs`, `Cargo.toml` (dev-dependencies `euc_population`,
+`euc_physics`, `euc_vehicles`), `tests/roads.rs`, `tests/parking.rs` (new). `docs/guide/traffic.md`, the module spec,
+`progress.md`.
+
+**API.**
+
+    pub struct RoadStyle {
+        // ... after sidewalk_width_m:
+        /// Width of a parking lane between the outer lane and the sidewalk on each side of a road, metres;
+        /// 0 for none, else 2 to 3. The spline's width must hold it.
+        #[serde(default, skip_serializing_if = ...)]   // left out when 0
+        pub parking_width_m: f32,
+    }
+    pub enum SplineIssue {
+        // ...
+        /// The road is written, but without the parking lanes of its style: with them it needs `needs_m`, and
+        /// is `has_m` wide where it is narrowest.
+        NoRoomToPark { element: ElementId, needs_m: f32, has_m: f32 },
+    }
+
+**Rules.**
+1. `RoadStyle::check` takes 0, or 2.0 to 3.0 m, and refuses anything else, not a number too.
+2. A `Road` with `lanes_each_way` of 1 or more, in a style with parking, needs
+   `2 * (lanes_each_way * lane_width_m + 0.1 + parking_width_m)`. If the least `width_m` of its points is less by more
+   than 1 cm, it gets no parking lane on either side, its other lanes are as without, and `NoRoomToPark` is reported.
+3. Else the lanes are, left to right: sidewalk, parking `Backward`, the car lanes as before, parking `Forward`,
+   sidewalk. The parking lane begins 0.1 m outside the outer car lane; the sidewalk begins where it ends. The 0.1 m is a
+   constant with its reason: edge to edge a spot on the outside of a bend would reach into the car lane.
+4. The speed is the road's, the kind `Parking`.
+5. Rails, paths, rivers and roads without lanes get none and report nothing.
+6. A road that terrain refuses is `Invalid` only, not both.
+7. The width of the points, the mesh, the paint and the bank do not change.
+
+**Tests.**
+- `src/spec.rs`: a style without parking writes no `parking` in its text, and a text without it reads as 0; one with 2.3
+  comes back the same; -1, 1.9, 3.1 and not a number are refused, 2.0 and 3.0 are not.
+- `tests/roads.rs`, `parking_lanes_lie_between_the_lanes_and_the_sidewalks`: the test graph's lines with lanes of 3.0 m,
+  a sidewalk of 2.0 m and parking of 2.3 m. At 10.8 m wide: offsets -6.4, -4.25, -1.5, 1.5, 4.25, 6.4, with widths,
+  ways, kinds and speeds; the river has none, and there is no issue. At 10.7 m: the lanes of
+  `lanes_and_style_come_from_the_tag_and_unknown_tags_are_reported`, and one issue with 10.8 and 10.7.
+- `tests/parking.rs`, `cars_park_along_a_baked_road`: `road.highway@3` between the four towns of `tests/roads.rs`, one
+  lane each way, 13.9 m/s, 11.8 m wide, baked, written, through `find_junctions` and `cook_road_data` (default
+  parameters) into lane chunks and a `LaneGraph`. In it a town of `euc_population` with every spot taken, and no bodies
+  (`max_bodies` 0):
+  - each piece of parking lane more than 40 m from a junction has at most three cars fewer than it has whole 6 m;
+  - some of these pieces lie on the outside of a bend of less than 400 m, or the test says nothing: assert it;
+  - each parked car points the way of the car lane beside it, and stands to the right of it.
+- The same file, `a_car_pulls_in_on_a_baked_road`: the same road with no spot taken. A car on it is sent to stop
+  150 m on and is at the kerb within a minute (`TrafficStats::at_kerb`), once on each side of the road.
+- As before, without a changed assertion: `tests/roads.rs`, `tests/reference.rs` (its golden not blessed),
+  `tests/city.rs`, `tests/terrain.rs`, `tests/cook.rs`.
+
+By hand, each must make a test fail: 0 m instead of 0.1 m; `Both` as the way; the parking lanes changed over; the width
+not checked; the field written when it is 0.
+
+**Settings.** None. It is part of a style in the bake file.
+
+**Done when.** `cargo test -p euc_procgen_bake`, `xtask check-deps`, `check-server`, `plan` and the affected gate pass,
+the reference golden is untouched, and a person has marked it.
+
+**Limits.**
+- Both sides or none, the same along the whole road; one narrow point takes the parking from all of it.
+- The graph must make its roads wide enough. No node asks for parking: set `width_m`.
+- In a bend tighter than about 50 m there are no spots on the inside, as there the 6 m of a spot are too short.
+- Parking lanes stop at a junction's mouth, and population keeps 5 m clear of it.
+- Turning parking on moves the numbers of a road's lanes, as a sidewalk does. Whatever names a lane by number has to be
+  made anew.
+- Generated streets come with PROC-27; until then only highways and a game's own nodes make roads.
+
+**Built.** As above. The tests of the bake go from the graph to parked cars and to a car at the kerb in 0.1 s
+(optimised), so no gate grows for them. In the test's three roads 42 pieces of parking lane have 1,390 m on the outside
+of bends of less than 400 m, and none is more than three cars short of its length; edge to edge 126 m of kerb had no
+spot. Each change of "By hand" made a test fail. The body of a car that pulls in and out on the outside and on the
+inside of a bend of 250 m was measured: a hatchback of 3.9 m stays inside the parking lane, an SUV of 4.8 m goes 0.05 m
+over its outer edge, and both keep 0.5 m from the middle of the road. Review: `reviews/proc32-review.md`.
 
 ## Module rules for implementers
 

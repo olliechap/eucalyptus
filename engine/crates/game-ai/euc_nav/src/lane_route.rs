@@ -18,7 +18,7 @@ const NO_WAY: u32 = u32::MAX;
 const TO_GOAL: u32 = u32::MAX - 1;
 const CHANGE: u32 = u32::MAX - 2;
 
-/// A lane, entered at its beginning or by a change of lanes, or the goal.
+/// A lane, entered at its beginning or by a change of lanes, or the goal, or the start.
 #[derive(Clone, Copy, Debug)]
 struct Node {
     /// Seconds from the start.
@@ -46,6 +46,7 @@ const NEW: Node = Node {
 struct Search {
     revision: u64,
     slots: usize,
+    start: usize,
     settings: LaneSettings,
     cost: LaneCost,
     goal: usize,
@@ -59,7 +60,8 @@ struct Search {
 /// for each lane slot of the graph, and up to twice that while the graph grows.
 #[derive(Clone, Debug, Default)]
 pub struct LanePlanner {
-    /// Two for each lane slot (entered at its beginning, and by a change), and the goal.
+    /// Two for each lane slot (entered at its beginning, and by a change), the goal, and the start: a
+    /// route may come round to the beginning of the lane that it starts on (NAV-28).
     nodes: Vec<Node>,
     open: BinaryHeap<Open>,
     /// The number of the last search. Always even.
@@ -118,8 +120,8 @@ impl LanePlanner {
         let start_m = from.1.clamp(0.0, start_lane.length_m());
         let goal_m = to.1.clamp(0.0, goal_lane.length_m());
         let slots = graph.slot_count();
-        if self.nodes.len() < slots * 2 + 1 {
-            self.nodes.resize(slots * 2 + 1, NEW);
+        if self.nodes.len() < slots * 2 + 2 {
+            self.nodes.resize(slots * 2 + 2, NEW);
         }
         self.number = self.number.wrapping_add(2);
         if self.number == 0 {
@@ -130,6 +132,7 @@ impl LanePlanner {
         let search = Search {
             revision: graph.revision(),
             slots,
+            start,
             settings: *graph.settings(),
             cost: *cost,
             goal,
@@ -137,7 +140,7 @@ impl LanePlanner {
             goal_pos: goal_lane.point_at(goal_m),
             max_speed: f64::from(graph.max_speed_mps().max(MIN_ROUTE_SPEED_MPS)),
         };
-        let node = start * 2;
+        let node = search.start_node();
         self.nodes[node] = Node {
             cost_s: 0.0,
             entry_m: start_m,
@@ -182,7 +185,7 @@ impl LanePlanner {
         search: &Search,
         nodes: &mut u32,
     ) -> Option<Result<LaneRoute, NavError>> {
-        let goal_node = search.slots * 2;
+        let goal_node = search.goal_node();
         let closed = self.number + 1;
         loop {
             if self.open.is_empty() {
@@ -210,8 +213,7 @@ impl LanePlanner {
     /// Looks at every way out of a node's lane, and at the lanes beside it.
     fn look_round(&mut self, graph: &LaneGraph, search: &Search, node: usize) -> Option<()> {
         let cost = &search.cost;
-        let s = node / 2;
-        let changed = node % 2 == 1;
+        let (s, changed) = search.lane_of(node);
         let (_, lane) = graph.in_slot(s)?;
         let e = self.nodes[node].entry_m;
         let len = lane.length_m();
@@ -219,7 +221,7 @@ impl LanePlanner {
         let jam = f64::from(cost.congestion_weight * graph.jam_in(s));
         if s == search.goal && e <= search.goal_m + 0.01 {
             let t = f64::from((search.goal_m - e).max(0.0) / v) + jam;
-            self.relax(node, search.slots * 2, 0.0, t, TO_GOAL, || 0.0);
+            self.relax(node, search.goal_node(), 0.0, t, TO_GOAL, || 0.0);
         }
         let run = f64::from((len - e).max(0.0) / v) + jam;
         for (way, c) in graph.ways_out(s).iter().enumerate() {
@@ -295,7 +297,7 @@ impl LanePlanner {
 
     /// The route, from the goal back. Each node is one step.
     fn finish(&mut self, graph: &LaneGraph, search: &Search) -> Result<LaneRoute, NavError> {
-        let goal_node = search.slots * 2;
+        let goal_node = search.goal_node();
         self.chain.clear();
         let mut at = goal_node;
         while self.nodes[at].way != NO_WAY {
@@ -307,7 +309,7 @@ impl LanePlanner {
         for to in self.chain.iter().rev() {
             let Node { parent, way, .. } = self.nodes[*to as usize];
             let from_m = self.nodes[parent as usize].entry_m;
-            let slot = parent as usize / 2;
+            let (slot, _) = search.lane_of(parent as usize);
             let (id, lane) = graph.in_slot(slot).ok_or(NavError::LanesChanged)?;
             let (to_m, next) = match way {
                 TO_GOAL => (search.goal_m, (RouteVia::Start, None)),
@@ -339,6 +341,23 @@ impl LanePlanner {
 }
 
 impl Search {
+    fn goal_node(&self) -> usize {
+        self.slots * 2
+    }
+
+    fn start_node(&self) -> usize {
+        self.slots * 2 + 1
+    }
+
+    /// The slot of a node's lane, and whether it was entered by a change. Not for the goal.
+    fn lane_of(&self, node: usize) -> (usize, bool) {
+        if node == self.start_node() {
+            (self.start, false)
+        } else {
+            (node / 2, node % 2 == 1)
+        }
+    }
+
     /// The least time from a place on a lane to the goal.
     fn left_s(&self, lane: &Lane, at_m: f32) -> f64 {
         lane.point_at(at_m).distance(self.goal_pos) / self.max_speed

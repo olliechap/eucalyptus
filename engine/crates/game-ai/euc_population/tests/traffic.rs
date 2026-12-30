@@ -242,6 +242,7 @@ fn phase(arms: &[u8], green_s: f32) -> SignalPhase {
 fn plan(phases: &[SignalPhase]) -> SignalPlan {
     SignalPlan {
         phases: phases.to_vec(),
+        ..SignalPlan::none()
     }
 }
 

@@ -10,9 +10,9 @@ use euc_physics::{
 };
 use euc_vehicles::{
     can_follow_path, damage_vehicle, examples, give_path_body, has_path_body, leave_path,
-    spawn_standing_vehicle, spawn_vehicle, take_path_body, DamageComponentId, ExternalVehicle,
-    Fidelity, KinematicPath, Vehicle, VehicleError, VehicleInput, VehicleModel, VehicleModels,
-    VehicleSpawn, VehiclesPlugin, Wheels,
+    spawn_standing_vehicle, spawn_vehicle, take_path, take_path_body, DamageComponentId,
+    ExternalVehicle, Fidelity, KinematicPath, Vehicle, VehicleError, VehicleInput, VehicleModel,
+    VehicleModels, VehicleSpawn, VehiclesPlugin, Wheels,
 };
 
 const HATCHBACK: AssetId = AssetId(1);
@@ -569,4 +569,187 @@ fn a_vehicle_leaves_its_path() {
     assert!(can_follow_path(&world, flies));
     damage_vehicle(&mut world, flies, part("tyre_front_left"), 1.0e4, None).unwrap();
     assert!(!can_follow_path(&world, flies));
+}
+
+/// The way over the ground between two places, and what is left of it up and down.
+fn step_m(from: &WorldTransform, to: &WorldTransform) -> f32 {
+    to.position.relative_to(from.position).length()
+}
+
+#[test]
+fn a_standing_vehicle_takes_a_path() {
+    for (model, fidelity, waits) in [
+        (HATCHBACK, Fidelity::Reduced, 300),
+        (HATCHBACK, Fidelity::Reduced, 30),
+        (HATCHBACK, Fidelity::Reduced, 31),
+        (TRUCK, Fidelity::Reduced, 300),
+        (HATCHBACK, Fidelity::Full, 300),
+    ] {
+        let mut world = world();
+        ground(&mut world);
+        let mut recorder = TickRecorder::new();
+        publish_tick_alpha(&mut world, 1.0, 1, 1);
+        let yaw = 0.8f32.to_radians();
+        let place = at(0.04, 0.0, 100.0);
+        world.run_schedule();
+        let car = spawn_standing_vehicle(&mut world, model, place, yaw, fidelity).unwrap();
+        world.insert(car, brakes()).unwrap();
+        for _ in 0..waits {
+            recorder.record(&mut world);
+            world.run_schedule();
+        }
+        let mut before = pose(&world, car);
+        let mut drawn = before;
+        let path = KinematicPath::new(&straight(), 0.0).unwrap();
+        take_path(&mut world, car, path).unwrap();
+        assert!(has_path_body(&world, car));
+        let mut most = 0.0f32;
+        for tick in 0..600 {
+            recorder.record(&mut world);
+            world.run_schedule();
+            for half in 0..2 {
+                publish_tick_alpha(&mut world, half as f32 / 2.0, u32::from(half == 0), 0);
+                let now = drawn_transform(&world, car).unwrap();
+                most = most.max(step_m(&drawn, &now));
+                drawn = now;
+            }
+            let now = pose(&world, car);
+            let (_, kind) = body(&world, car).unwrap();
+            assert_eq!(kind, BodyKind::Kinematic, "tick {tick}");
+            assert!(world.get::<Wheels>(car).is_none());
+            most = most.max(step_m(&before, &now));
+            before = now;
+        }
+        println!("{model:?} {fidelity:?} after {waits} ticks: {most} m in a tick at most");
+        assert!(most < 0.001, "{most} m");
+        // Where one that was always on the path stands.
+        let along = world.get::<KinematicPath>(car).unwrap().travelled_m();
+        take_path_body(&mut world, car);
+        let always = on(&mut world, model, &straight(), along, 0.0);
+        world.run_schedule();
+        let (now, there) = (pose(&world, car), pose(&world, always));
+        let off_m = step_m(&now, &there);
+        assert!(off_m < 0.001, "{off_m} m off its path");
+        assert!(now.rotation.dot(there.rotation).abs() > 1.0 - 1.0e-6);
+        // And it drives.
+        world.get_mut::<KinematicPath>(car).unwrap().speed_mps = 5.0;
+        for _ in 0..180 {
+            world.run_schedule();
+        }
+        let went = before.position.0.z - pose(&world, car).position.0.z;
+        assert!((10.0..15.1).contains(&went), "{went} m in 3 s");
+    }
+}
+
+#[test]
+fn a_rolling_vehicle_takes_a_path() {
+    let mut world = world();
+    ground(&mut world);
+    let car = on(&mut world, HATCHBACK, &straight(), 5.0, 10.0);
+    world.run_schedule();
+    leave_path(&mut world, car, VehicleInput::default()).unwrap();
+    for _ in 0..90 {
+        world.run_schedule();
+    }
+    let path = KinematicPath::new(&straight(), 9.0).unwrap();
+    let refused = (0..3)
+        .take_while(|_| {
+            let took = take_path(&mut world, car, path.clone());
+            if took.is_err() {
+                world.run_schedule();
+            }
+            took.is_err()
+        })
+        .count();
+    assert!(refused <= 1, "{refused}");
+    let (mut last, mut mps) = (pose(&world, car), velocity(&world, car).linear);
+    for tick in 0..120 {
+        world.run_schedule();
+        let (now, new) = (pose(&world, car), velocity(&world, car).linear);
+        // The velocity that physics tells of a body is 0 in the tick in which it becomes another kind.
+        if tick > 1 {
+            assert!((new - mps).length() < 0.1, "tick {tick}: {mps:?} {new:?}");
+        }
+        assert!(step_m(&last, &now) < 0.18, "tick {tick}");
+        (last, mps) = (now, new);
+    }
+    assert!((mps.length() - 9.0).abs() < 0.05, "{mps:?}");
+}
+
+#[test]
+fn who_takes_no_path() {
+    let mut world = world();
+    ground(&mut world);
+    let path = |x: f32| {
+        let points = [at(x, 0.0, 50.0), at(x, 0.0, -50.0)];
+        KinematicPath::new(&points, 0.0).unwrap()
+    };
+    world.run_schedule();
+    let stands = |world: &mut World, x: f32| {
+        let place = at(x, 0.0, 0.0);
+        spawn_standing_vehicle(world, HATCHBACK, place, 0.0, Fidelity::Reduced).unwrap()
+    };
+    let xs = [0.0, 10.0, 20.0, 30.0, 40.0, 50.0, 60.0];
+    let cars = xs.map(|x| stands(&mut world, x));
+    let [networked, broken, flying, on_a_raft, beside, crowded, free] = cars;
+    let raft = Vec3::new(3.0, 0.1, 5.0);
+    let raft = fixed(&mut world, at(30.0, 0.1, 0.0), Quat::IDENTITY, raft);
+    world.insert(raft, RigidBody::dynamic()).unwrap();
+    world
+        .get_mut::<WorldTransform>(on_a_raft)
+        .unwrap()
+        .position
+        .0
+        .y += 0.2;
+    for _ in 0..120 {
+        world.run_schedule();
+    }
+    world.insert(networked, ExternalVehicle::Followed).unwrap();
+    let desc = examples::hatchback().unwrap();
+    let tyre = |c: &euc_vehicles::DamageComponentDesc| c.name == "tyre_front_left";
+    let tyre = desc.damage.components.iter().position(tyre).unwrap();
+    damage_vehicle(
+        &mut world,
+        broken,
+        DamageComponentId(tyre as u8),
+        1.0e4,
+        None,
+    )
+    .unwrap();
+    let physics = world.resource_mut::<PhysicsWorld>().unwrap();
+    let up = physics.body_of(flying).unwrap();
+    physics
+        .set_velocity(up, Vec3::new(0.0, 5.0, 0.0), Vec3::ZERO)
+        .unwrap();
+    for _ in 0..12 {
+        world.run_schedule();
+    }
+    let somebody = fixed(&mut world, at(50.0, 0.9, 1.0), Quat::IDENTITY, Vec3::ONE);
+    let capsule = Collider::new(ShapeRef::capsule(0.55, 0.35));
+    world.insert(somebody, capsule).unwrap();
+    world.insert(somebody, RigidBody::kinematic()).unwrap();
+    world.run_schedule();
+    for (car, x) in [
+        (networked, 0.0),
+        (broken, 10.0),
+        (flying, 20.0),
+        (on_a_raft, 30.0),
+        (beside, 43.1),
+        (crowded, 50.0),
+    ] {
+        let had = (pose(&world, car), world.get::<Wheels>(car).copied());
+        let why = take_path(&mut world, car, path(x));
+        println!("{x}: {why:?}");
+        assert!(matches!(why, Err(VehicleError::CannotPlace(e, _)) if e == car));
+        assert_eq!(
+            world.get::<Vehicle>(car).unwrap().fidelity,
+            Fidelity::Reduced
+        );
+        assert!(world.get::<KinematicPath>(car).is_none() && !has_path_body(&world, car));
+        assert_eq!(had, (pose(&world, car), world.get::<Wheels>(car).copied()));
+    }
+    take_path(&mut world, free, path(60.0)).unwrap();
+    assert!(take_path(&mut world, free, path(60.0)).is_err());
+    let nothing = world.spawn();
+    assert!(take_path(&mut world, nothing, path(0.0)).is_err());
 }

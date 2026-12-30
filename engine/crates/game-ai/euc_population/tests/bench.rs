@@ -18,14 +18,14 @@ use std::time::Instant;
 
 use euc_ecs::{Component, Entity, World};
 use euc_math::{DVec3, Quat, Rng, StreamId, Vec3, WorldPos};
-use euc_nav::{LaneGraph, SignalState};
+use euc_nav::{LaneGraph, LaneKind, SignalState};
 use euc_physics::{Velocity, WorldTransform};
 use euc_population::{
     population_tick_on_lanes, send_member, ActivityRef, AgentId, AgentKind, ArchetypeId,
     DensityCurve, DriverParams, Errand, LaneRouter, LaneRoutes, MemberHooks, NoHooks, ParkedCars,
-    ParkedStats, PopulationMember, PopulationProfile, RoadUser, TierRules, TierSource, Traffic,
-    TrafficCar, TrafficFlow, TrafficVehicles, TripEnd, ViewCone, VirtualAgent, VirtualAgentStore,
-    VirtualPlanner, VirtualSim, VirtualSimConfig,
+    ParkedStats, PopulationMember, PopulationProfile, PopulationTiers, RoadUser, RoadUsers,
+    TierRules, TierSource, Traffic, TrafficCar, TrafficFlow, TrafficVehicles, TripEnd, ViewCone,
+    VirtualAgent, VirtualAgentStore, VirtualPlanner, VirtualSim, VirtualSimConfig,
 };
 use euc_reflect::Reflect;
 use euc_vehicles::{has_path_body, spawn_vehicle, Fidelity, KinematicPath, Vehicle, VehicleSpawn};
@@ -677,6 +677,106 @@ fn bench_trips() {
         worst[0],
         worst[1],
     );
+    print_congestion(tours);
+    print_kerbs();
+}
+
+/// What it costs to measure how full the lanes are (POP-20): the town of the bench beside itself.
+/// The ways that the cars take change with it. Not a budget.
+fn print_congestion(tours: Tours) {
+    const TICKS: usize = 1_800;
+    let [plain, _] = tours.towns;
+    let flows = [false, true].map(|on| {
+        let mut traffic = Traffic::new(HZ).unwrap();
+        traffic.flow = plain.flow().clone();
+        traffic.flow.measure_congestion(on);
+        (traffic, plain.lanes.clone(), Vec::with_capacity(TICKS))
+    });
+    let mut flows = flows;
+    for _ in 0..TICKS {
+        for (traffic, lanes, took) in &mut flows {
+            let start = Instant::now();
+            traffic.step(lanes);
+            took.push(start.elapsed().as_secs_f64() * 1_000.0);
+        }
+    }
+    let [off, on] = flows.map(|(_, _, mut took)| {
+        took.sort_unstable_by(f64::total_cmp);
+        let mean = took.iter().sum::<f64>() / took.len() as f64;
+        (took[took.len() / 2], mean)
+    });
+    println!(
+        "congestion measured: median tick {:.4} ms against {:.4}, mean {:.4} against {:.4}",
+        on.0, off.0, on.1, off.1
+    );
+}
+
+/// What cars at the kerb cost (POP-25): 150 cars in a town with parking lanes, with some that
+/// drive from one stop to the next and without. Not a budget.
+fn print_kerbs() {
+    const STOPPING: u64 = 70;
+    let mut towns = [(); 2].map(|()| {
+        let lanes = roads::parked_grid(12, 12, 100.0).graph();
+        let mut town = Town::new(lanes, town::anywhere(), NoHooks);
+        town.dense(town::profile("empty", 0.0, town::MIX), Vec::new(), 1);
+        let vehicles = town::models().into_iter().map(|(a, m)| (a, m.vehicle));
+        let parked = ParkedCars::new(5, vehicles.collect());
+        town.world.insert_resource(parked);
+        town.fill(150, 40.0, 1);
+        let near = [150.0, 550.0, 950.0];
+        let near = near.iter().flat_map(|x| near.map(|z| (*x, z)));
+        let all = near.flat_map(|(x, z)| town::everywhere(x, z));
+        town.sources(all.collect());
+        town
+    });
+    let mut rng = Rng::stream(1, StreamId(2));
+    let (mut spent, mut worst, mut stood, mut ticks) = ([0.0f64; 2], [0.0f64; 2], 0, 0);
+    for tick in 0..150 * HZ {
+        if tick % 10 == 0 {
+            let town = &mut towns[0];
+            let traffic = town.world.resource::<TrafficVehicles>().unwrap();
+            let is_free = |id: &AgentId| traffic.trip(*id).is_none();
+            let idle: Vec<AgentId> = (0..STOPPING).map(AgentId).filter(is_free).collect();
+            for id in idle {
+                let Some(entity) = town.entity(id.0) else {
+                    continue;
+                };
+                // Up to 100 m each way, beside a street.
+                let (x, z) = town.slab(entity).middle;
+                let to = (x + 200.0 * f64::from(rng.f32()) - 100.0).clamp(0.0, 1_100.0);
+                let errand = Errand {
+                    activity: ActivityRef(2),
+                    destination: town::at(to, (z / 100.0).round() * 100.0 + 6.0),
+                    dwell_s: 30.0,
+                };
+                send_member(&mut town.world, id, errand, true).unwrap();
+            }
+        }
+        for (i, town) in towns.iter_mut().enumerate() {
+            let start = Instant::now();
+            town.populate();
+            let ms = start.elapsed().as_secs_f64() * 1_000.0;
+            town.world.run_schedule();
+            if tick >= 60 * HZ {
+                spent[i] += ms;
+                worst[i] = worst[i].max(ms);
+            }
+        }
+        if tick >= 60 * HZ {
+            let stats = towns[0].flow().stats();
+            stood += stats.at_kerb + stats.pulling;
+            ticks += 1;
+        }
+    }
+    println!(
+        "{} cars, {:.1} at the kerb: {:.4} ms a tick against {:.4}, worst {:.4} against {:.4}",
+        towns[0].flow().stats().cars,
+        f64::from(stood) / f64::from(ticks),
+        spent[0] / f64::from(ticks),
+        spent[1] / f64::from(ticks),
+        worst[0],
+        worst[1],
+    );
 }
 
 #[test]
@@ -905,6 +1005,73 @@ fn bench_parked_cars() {
         "after a chunk went {:.4} ms, after it came {:.4} ms",
         after[0], after[1]
     );
+
+    let [[none, none_worst], [four, four_worst]] = wishes_refused();
+    println!(
+        "a town that stands still: nobody wishes to leave {none:.4} ms, worst {none_worst:.4}; four wish and are refused {four:.4} ms, worst {four_worst:.4}"
+    );
+}
+
+/// What a tick takes, and the slowest, in a town in which no parked car wishes to drive off, and in one
+/// in which four do all the time and are refused at the last question: somebody stands in every lane
+/// (POP-31).
+fn wishes_refused() -> [[f64; 2]; 2] {
+    let mut towns = [0.0, 12.0].map(|per_h| {
+        let mut town = Town::new(
+            roads::parked_grid(21, 13, 100.0).graph(),
+            TierRules::default(),
+            NoHooks,
+        );
+        town::ground(&mut town.world, 2_500.0);
+        let models = town::models().into_iter();
+        let vehicles = models.map(|(a, m)| (a, m.vehicle)).collect();
+        town.world.insert_resource(ParkedCars::new(5, vehicles));
+        let tiers = town.world.resource_mut::<PopulationTiers>().unwrap();
+        tiers.rules.min_spawn_m = 0.0;
+        town.sources(town::everywhere(500.0, 601.75));
+        // More than the hour wants later, so that the street keeps its cars.
+        for (share, s) in [(0.5, 10), (0.4, 60)] {
+            let profile = PopulationProfile {
+                parked: DensityCurve::flat(share),
+                parked_leave_per_h: per_h,
+                ..town::profile("town", if share < 0.5 { 20.0 } else { 0.0 }, town::MIX)
+            };
+            town.dense(profile, Vec::new(), 1);
+            if share < 0.5 {
+                let mut people = Vec::new();
+                for (_, lane) in town.lanes.lanes().filter(|l| l.1.kind() == LaneKind::Car) {
+                    let steps = (0..60).map(|k| 1.0 + 3.0 * k as f32);
+                    for s_m in steps.take_while(|s_m| *s_m < lane.length_m()) {
+                        let pos = lane.point_at(s_m);
+                        if pos.relative_to(town::at(500.0, 601.75)).length() < 330.0 {
+                            people.push(RoadUser::person(pos, Vec3::ZERO));
+                        }
+                    }
+                }
+                town.world.insert_resource(RoadUsers(people));
+                let tiers = town.world.resource_mut::<PopulationTiers>().unwrap();
+                tiers.rules.min_spawn_m = 1.0e6;
+            }
+            for _ in 0..s * HZ {
+                town.tick();
+            }
+        }
+        town
+    });
+    let mut spent = [[0.0f64; 2]; 2];
+    for _ in 0..TICKS {
+        for (town, spent) in towns.iter_mut().zip(&mut spent) {
+            let start = Instant::now();
+            town.populate();
+            let ms = start.elapsed().as_secs_f64() * 1_000.0;
+            *spent = [spent[0] + ms / f64::from(TICKS), spent[1].max(ms)];
+        }
+    }
+    for town in &towns {
+        let stats = town.world.resource::<ParkedCars>().unwrap().stats();
+        assert!(stats.shown > 500 && stats.drove_off == 0, "{stats:?}");
+    }
+    spent
 }
 
 /// The town of [`town`] with 64 road users: 8 that drive in the lanes, 16 that cross and 40 on the

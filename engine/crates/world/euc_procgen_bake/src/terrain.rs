@@ -71,13 +71,20 @@ pub enum FoliageIssue {
     Scale { element: ElementId, scale: f32 },
 }
 
-/// Why a baked spline did not become a terrain road (PROC-20).
+/// Why a baked spline did not become a terrain road (PROC-20), or not all of one (PROC-32).
 #[derive(Clone, PartialEq, Debug)]
 pub enum SplineIssue {
     /// No road style in the output is for the spline's tag.
     UnknownTag { element: ElementId, tag: String },
     /// Terrain cannot use the road it makes (`SplineRoad::validate` or `RoadCurve::new`).
     Invalid { element: ElementId, reason: String },
+    /// The road is written, but without the parking lanes of its style: with them it needs
+    /// `needs_m`, and is `has_m` wide where it is narrowest.
+    NoRoomToPark {
+        element: ElementId,
+        needs_m: f32,
+        has_m: f32,
+    },
 }
 
 /// What writing a bake into terrain made.
@@ -137,8 +144,36 @@ pub fn superelevation(points: &[[f64; 3]], speed_mps: f32, max_superelevation: f
     banks
 }
 
+/// What stays free between the outer lane and the parking lane beside it, metres. A parked car
+/// needs a straight 6 m, so on the outside of a bend a lane edge to edge with the traffic would
+/// have no spots.
+const PARKING_GAP_M: f32 = 0.1;
+/// A road this much too narrow still holds its parking lanes, metres.
+const PARKING_SLACK_M: f32 = 0.01;
+
+/// Whether the road gets its style's parking lanes, or what it needs for them and what it has.
+/// A lane runs the whole length, so the narrowest point counts.
+fn parking_room(spline: &BakedSpline, style: &RoadStyle) -> Result<bool, (f32, f32)> {
+    let drives = spline.class == BakedSplineClass::Road && spline.lanes_each_way > 0;
+    if !drives || style.parking_width_m == 0.0 {
+        return Ok(false);
+    }
+    let lanes = f32::from(spline.lanes_each_way) * style.lane_width_m;
+    let needs = 2.0 * (lanes + PARKING_GAP_M + style.parking_width_m);
+    let has = spline
+        .points
+        .iter()
+        .map(|p| p.width_m)
+        .fold(f32::INFINITY, f32::min);
+    if has + PARKING_SLACK_M >= needs {
+        Ok(true)
+    } else {
+        Err((needs, has))
+    }
+}
+
 /// The terrain road a baked spline makes in `style`, its id 0 (the writer assigns ids).
-fn road_of(spline: &BakedSpline, style: &RoadStyle) -> SplineRoad {
+fn road_of(spline: &BakedSpline, style: &RoadStyle, parking: bool) -> SplineRoad {
     let (kind, lane_kind) = match spline.class {
         BakedSplineClass::Road => (SplineKind::Road, Some(LaneKind::Car)),
         BakedSplineClass::Rail => (SplineKind::Rail, Some(LaneKind::Rail)),
@@ -155,6 +190,13 @@ fn road_of(spline: &BakedSpline, style: &RoadStyle) -> SplineRoad {
         let (w, sw) = (style.lane_width_m, style.sidewalk_width_m);
         let n = spline.lanes_each_way;
         let half = f32::from(n) * w;
+        // Where the parking lane begins and ends; without one the sidewalk is at the lanes.
+        let pw = style.parking_width_m;
+        let (park, edge) = if parking {
+            (half + PARKING_GAP_M, half + PARKING_GAP_M + pw)
+        } else {
+            (half, half)
+        };
         let lane = |offset_m: f32, width_m: f32, direction, speed_limit_mps, kind| LaneDesc {
             offset_m,
             width_m,
@@ -164,7 +206,11 @@ fn road_of(spline: &BakedSpline, style: &RoadStyle) -> SplineRoad {
         };
         let sidewalk = |offset_m| lane(offset_m, sw, LaneDirection::Both, 0.0, LaneKind::Sidewalk);
         if sw > 0.0 {
-            lanes.push(sidewalk(-(half + sw * 0.5)));
+            lanes.push(sidewalk(-(edge + sw * 0.5)));
+        }
+        if parking {
+            let (offset, way) = (-(park + pw * 0.5), LaneDirection::Backward);
+            lanes.push(lane(offset, pw, way, speed, LaneKind::Parking));
         }
         for i in (0..n).rev() {
             let offset = -(f32::from(i) + 0.5) * w;
@@ -174,8 +220,12 @@ fn road_of(spline: &BakedSpline, style: &RoadStyle) -> SplineRoad {
             let offset = (f32::from(i) + 0.5) * w;
             lanes.push(lane(offset, w, LaneDirection::Forward, speed, lane_kind));
         }
+        if parking {
+            let (offset, way) = (park + pw * 0.5, LaneDirection::Forward);
+            lanes.push(lane(offset, pw, way, speed, LaneKind::Parking));
+        }
         if sw > 0.0 {
-            lanes.push(sidewalk(half + sw * 0.5));
+            lanes.push(sidewalk(edge + sw * 0.5));
         }
     }
     let banks = if style.max_superelevation > 0.0 {
@@ -410,7 +460,8 @@ impl BakeResult {
                             });
                             continue;
                         };
-                        let road = road_of(spline, style);
+                        let parking = parking_room(spline, style);
+                        let road = road_of(spline, style, parking == Ok(true));
                         let usable = road.validate().map_err(|e| e.to_string()).and_then(|()| {
                             RoadCurve::new(road.clone())
                                 .map(|_| ())
@@ -422,6 +473,13 @@ impl BakeResult {
                                 reason,
                             });
                             continue;
+                        }
+                        if let Err((needs_m, has_m)) = parking {
+                            spline_issues.push(SplineIssue::NoRoomToPark {
+                                element: spline.id,
+                                needs_m,
+                                has_m,
+                            });
                         }
                         let key = format!("{}/{}", output.name, spline.id);
                         w = w.spline(&key, road).map_err(terrain_err)?;

@@ -114,6 +114,17 @@ impl Watch {
         out
     }
 
+    /// The first car that overlaps a box on the ground that does not move: its middle, the way it
+    /// points and its half length. It is as wide as the cars.
+    pub fn touches(&self, flow: &TrafficFlow, mid: P, dir: P, half: f64) -> Option<AgentId> {
+        let fixed = Slab { mid, dir, half };
+        flow.ids().find(|id| {
+            let front = self.trails[id][0];
+            (front.0 - mid.0).hypot(front.1 - mid.1) < half + self.length(*id) + CAR_WIDTH_M
+                && (self.body(*id).iter()).any(|p| overlap(p, &fixed, CAR_WIDTH_M + self.wider_m))
+        })
+    }
+
     /// The first pair of cars that overlap.
     pub fn touching(&self, flow: &TrafficFlow) -> Option<(AgentId, AgentId)> {
         let mut near: Vec<(f64, AgentId)> =

@@ -167,7 +167,7 @@ impl Follow {
     }
 
     /// Takes a vehicle that had a body over where it is and as it moves.
-    fn taking_over(
+    pub(crate) fn taking_over(
         stance: &Stance,
         path: &mut KinematicPath,
         at: &WorldTransform,
