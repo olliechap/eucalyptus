@@ -13,9 +13,10 @@
 //! block of points at a time (ENV-20). [`WaterWorld::ocean_surface`] hands a renderer the sea it
 //! evaluates (ENV-07), and [`WaterWorld::still_surfaces`] its lakes and pools (ENV-38) and
 //! [`WaterWorld::river_surfaces`] its rivers (ENV-08). A lake, pool or river moves up and down at
-//! the game's call ([`WaterWorld::set_level`], [`WaterWorld::set_rise`], ENV-37). Drawing the
-//! water is `euc_env_render`'s (ENV-07, ENV-38, ENV-08), and a CPU FFT cascade for the wind sea
-//! is ENV-33's.
+//! the game's call ([`WaterWorld::set_level`], [`WaterWorld::set_rise`], ENV-37), and a river's
+//! current goes round the rocks the game names ([`WaterWorld::set_rocks`], ENV-41). A sea
+//! may give its short waves to a cascade, a grid of heights a tick ([`OceanCascade`], ENV-33;
+//! [`WaterWorld::prepare`]). Drawing the water is `euc_env_render`'s (ENV-07, ENV-38, ENV-08).
 //!
 //! Axes are the world's: Y is up; a body's outline and a wave's direction are on the ground
 //! plane, `x` along world X and the second coordinate along world Z.
@@ -28,7 +29,9 @@
 #![forbid(unsafe_code)]
 
 mod body;
+mod cascade;
 mod kernel;
+mod rocks;
 mod trig;
 mod waves;
 mod world;
@@ -38,9 +41,14 @@ pub use body::{
     WaterShape, MAX_OUTLINE_POINTS, MAX_RISE_KEYS, MAX_RISE_M, MAX_RIVER_POINTS, MAX_RIVER_WIDTH_M,
     RIVER_STEP_M,
 };
+pub use cascade::{CascadeTable, OceanCascade, CASCADE_LONGEST_M, CASCADE_TILE_M};
+pub use rocks::{
+    PlacedRock, RiverRock, MAX_RIVER_ROCKS, MAX_ROCKS_IN_REACH, MAX_ROCK_RADIUS_M,
+    MIN_ROCK_RADIUS_M, ROCK_REACH, ROCK_SLACK,
+};
 pub use waves::{
-    GerstnerWave, OceanSettings, OceanWaves, OceanWind, WaveSpectrum, DEFAULT_WAVE_COUNT, GRAVITY,
-    MAX_CHOPPINESS, MAX_WAVES, NEWTON_STEPS,
+    GerstnerWave, OceanSettings, OceanWaves, OceanWind, WaveSpectrum, WindSea, DEFAULT_WAVE_COUNT,
+    GRAVITY, MAX_CHOPPINESS, MAX_WAVES, NEWTON_STEPS,
 };
 pub use world::{OceanSurface, OceanWaveState, RiverSurface, StillSurface, WaterWorld};
 
@@ -175,6 +183,10 @@ pub enum WaterError {
     UnknownBody(WaterBodyId),
     #[error("water body {0:?} cannot be moved that way: the ocean has no rise, a river no level")]
     CannotMove(WaterBodyId),
+    #[error("water body {0:?} is not a river, and only a river's current goes round rocks")]
+    NotARiver(WaterBodyId),
+    #[error("bad river rocks: {0}")]
+    BadRocks(&'static str),
     #[error("a rise is not a number within 1,000 km, or its ticks are out of order or too many")]
     BadRise,
     #[error("the tick rate is zero")]

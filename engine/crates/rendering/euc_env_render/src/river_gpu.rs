@@ -2,14 +2,16 @@
 //!
 //! A river is shaded as a lake is ([`crate::water_gpu`]); this file is its surface alone: the
 //! strip over its sections, the parabola of the current across it, the ripples the current
-//! carries, the edge where a fallen river is dry, and the mouth, where it turns into the water it
-//! runs into. `river.rs` has the numbers it takes and says why they are what they are.
+//! carries, its white water (ENV-40), the edge where a fallen river is dry, and the mouth, where it
+//! turns into the water it runs into. `river.rs` has the numbers it takes and says why they are what they are.
 
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use euc_env_water::{RiverSection, RiverSurface, WaterBodyId, WaterBodyKind};
+use euc_env_water::{
+    PlacedRock, RiverSection, RiverSurface, WaterBodyId, WaterBodyKind, ROCK_SLACK,
+};
 use euc_renderer::{PrepareContext, RenderError, View, ViewId};
 use euc_rhi::{
     Buffer, BufferUsage, Device, PipelineHandle, VertexAttribute, VertexBufferLayout, VertexFormat,
@@ -19,14 +21,17 @@ use euc_rhi::{
 use euc_math::WorldPos;
 
 use crate::river::{
-    join, river_uniform, About, Lakes, Meetings, Mouth, Placed, RiverShape, Sea,
+    join, river_uniform, About, Lakes, Meetings, Mouth, Placed, RiverShape, Sea, MAX_ROCKS,
     RIVER_UNIFORM_BYTES, VERTEX_FLOATS,
 };
+use crate::sea_mask::Basin;
 use crate::settings::WaterQuality;
-use crate::water::{Overlaps, WaterLook, MAX_BODIES, RIPPLES};
+use crate::water::{
+    seen_box, view_head, Foot, Overlaps, WaterLook, MAX_BODIES, MAX_FALLS, RIPPLES,
+};
 use crate::water_gpu::{
-    filled_buffer, surface_wgsl, view_buffer, SurfaceMesh, SurfacePart, WaterShared, WATER_PASS,
-    WATER_SIN_COS_WGSL,
+    filled_buffer, surface_wgsl, view_buffer, SurfaceMesh, SurfacePart, WaterShared,
+    WATER_FALLS_WGSL, WATER_PASS, WATER_SIN_COS_WGSL,
 };
 
 /// The uniform, the current and the ripples it carries.
@@ -51,12 +56,20 @@ struct RiverBody {
     into_flow: vec4<f32>,
     // The two copies of the ripples: weight, seconds carried, and where each was put back to.
     copies: array<vec4<f32>, 2>,
+    // How much of its white water it shows; the first of its rocks and the one past the last.
+    white: vec4<f32>,
     // The ripples of each copy, then the other water's, as a lake's.
     waves: array<vec4<f32>, 48>,
 };
 struct StillView {
-    // The sky the water mirrors (`SKY_FROM_*`), and the bits of the scene origin's height.
+    // The sky the water mirrors (`SKY_FROM_*`), the bits of the scene origin's height, the falls.
     counts: vec4<u32>,
+    // The anchor on the foam's pattern, and seconds on its clock.
+    foam: vec4<f32>,
+    // Each fall's place from the anchor, radius and strength; then the body it is in.
+    falls: array<vec4<f32>, 32>,
+    // Each rock's place from the anchor, its radius, and the way its slack lies as an angle from x to z.
+    rocks: array<vec4<f32>, 64>,
     bodies: array<RiverBody, 64>,
 };
 @group(1) @binding(0) var<uniform> still: StillView;
@@ -124,6 +137,48 @@ fn river_ripples(body: u32, q: vec2<f32>, flow: vec2<f32>, fall: f32, look: f32,
     }
     return out;
 }
+
+// The share of the surface that is white where the water runs at `speed` over `depth` metres and
+// falls by `fall` a metre: it breaks as its Froude number comes to 1, and where it is steep.
+fn river_foam_amount(speed: f32, depth: f32, fall: f32) -> f32 {
+    let froude = speed / sqrt(9.81 * max(depth, 1e-3));
+    let steep = smoothstep(0.2, 0.6, fall) * smoothstep(0.5, 1.5, speed);
+    return 1.0 - (1.0 - smoothstep(0.7, 1.3, froude)) * (1.0 - steep);
+}
+
+// The share that is white for the river's rocks, where it runs at `speed`: before each, at its
+// shoulders and down its slack.
+fn river_rock_foam(body: u32, q: vec2<f32>, speed: f32) -> f32 {
+    let list = still.bodies[body].white.yz;
+    var most = 0.0;
+    for (var i = u32(list.x); i < min(u32(list.y), 64u); i = i + 1u) {
+        let rock = still.rocks[i];
+        let off = (q - rock.xy) / rock.z;
+        if (dot(off, off) >= 37.0) {
+            continue;
+        }
+        let turn = water_sin_cos(rock.w);
+        let along = dot(off, turn.yx);
+        let across = off.x * turn.x - off.y * turn.y;
+        let r = length(off);
+        let collar = (1.0 - smoothstep(1.0, 1.4, r)) * (1.0 - smoothstep(-0.3, 0.3, along / max(r, 1e-3)));
+        let side = max(1.0 - across * across, 0.0);
+        let left = max(1.0 - along / 6.0, 0.0);
+        most = max(most, max(collar, smoothstep(0.0, 1.0, along) * left * left * side * side));
+    }
+    return most * smoothstep(0.4, 1.6, speed);
+}
+
+// How much of a pixel `wide` metres wide is foam where a share `amount` of the water about it is:
+// the pattern goes with the current, as the ripples do.
+fn river_foam(body: u32, q: vec2<f32>, flow: vec2<f32>, amount: f32, wide: f32) -> f32 {
+    var out = 0.0;
+    for (var i = 0u; i < 2u; i = i + 1u) {
+        let copy = still.bodies[body].copies[i];
+        out = out + copy.x * copy.x * water_foam(q - flow * copy.y + copy.zw + still.foam.xy, amount, wide);
+    }
+    return out;
+}
 "#;
 
 const RIVER_DRAW_WGSL: &str = r#"
@@ -180,6 +235,24 @@ fn fs_river(in: RiverVertex, @builtin(front_facing) front: bool) -> WaterOut {
     medium.sky_from = still.counts.x;
     // Level where it is that water, so that what the two mirror meets.
     let fall = in.runs.zw * (1.0 - mouth.y);
+    let white = still.bodies[body].white.x;
+    if (white > 0.0) {
+        // The current and the depth fall off alike toward the banks, so a bank is no whiter. A
+        // risen river is deeper.
+        let profile = max(1.0 - across * across, 0.0);
+        let depth = max(in.rest.z + rise, 0.0) * profile;
+        let speed = length(in.runs.xy) * profile;
+        var quick = river_foam_amount(speed, depth, length(in.runs.zw));
+        let rocks = river_rock_foam(body, q, speed);
+        if (rocks > 0.0) {
+            quick = 1.0 - (1.0 - quick) * (1.0 - rocks);
+        }
+        let foot = water_foot(body, q).x;
+        let amount = white * (1.0 - (1.0 - quick * (1.0 - mouth.y)) * (1.0 - foot));
+        if (amount > 0.0) {
+            medium.foam = river_foam(body, q, flow, amount, max(length(sa), length(sb)));
+        }
+    }
     let up = normalize(vec3<f32>(r.slope.x - fall.x, 1.0, r.slope.y - fall.y));
     return water_shade(in.at.xyz, up, r.lost, front, in.clip, in.cur_clip, in.prev_clip);
 }
@@ -221,6 +294,9 @@ struct Drawn {
     drop_m: f64,
     look: WaterLook,
     mouth: Option<Mouth>,
+    foot: Option<Foot>,
+    rocks: Arc<[PlacedRock]>,
+    priority: i16,
 }
 
 /// The feature's rivers: a mesh a river, and a uniform a view.
@@ -309,6 +385,9 @@ impl Rivers {
                 drop_m: meetings.drop_m(i),
                 look: placed[i].look,
                 mouth: meetings.mouth(i, &about),
+                foot: meetings.fall(i, &about),
+                rocks: rivers[i].0.rocks.clone(),
+                priority: placed[i].priority,
             })
             .collect();
         Ok(Some(meetings.levels()))
@@ -324,10 +403,14 @@ impl Rivers {
         water: &WaterShared,
         quality: WaterQuality,
     ) -> Result<(), RenderError> {
-        const _: () = assert!(RIPPLES == 16 && MAX_BODIES == 64, "StillView");
+        const _: () = assert!(
+            RIPPLES == 16 && MAX_BODIES == 64 && MAX_FALLS == 16 && MAX_ROCKS == 64,
+            "StillView"
+        );
         const _: () = assert!(VERTEX_FLOATS == 10, "vs_river");
         if self.pipeline.is_none_or(|(made, _)| made != quality) {
-            let surface = format!("{WATER_SIN_COS_WGSL}{RIVER_WGSL}{RIVER_DRAW_WGSL}");
+            let surface =
+                format!("{WATER_SIN_COS_WGSL}{RIVER_WGSL}{WATER_FALLS_WGSL}{RIVER_DRAW_WGSL}");
             let source = surface_wgsl(&surface, quality, true);
             let attribute = |location, offset, format| VertexAttribute {
                 location,
@@ -350,8 +433,43 @@ impl Rivers {
         Ok(())
     }
 
+    /// Where the frame's rivers fall into other water: the nearest the eye first, and no more than a
+    /// view draws. `drawn` says whether a view shows the water a fall is in.
+    pub fn feet(&self, eye: WorldPos, drawn: impl Fn(Option<WaterBodyId>) -> bool) -> Vec<Foot> {
+        let feet = self.frame.iter().filter_map(|d| d.foot);
+        let mut feet: Vec<Foot> = feet.filter(|foot| drawn(foot.into)).collect();
+        let far = |foot: &Foot| (foot.at[0] - eye.0.x).hypot(foot.at[1] - eye.0.z);
+        feet.sort_by(|a, b| far(a).total_cmp(&far(b)));
+        feet.truncate(MAX_FALLS);
+        feet
+    }
+
     fn drawn(&self) -> impl Iterator<Item = (&Drawn, &RiverMesh)> {
         (self.frame.iter()).filter_map(|d| Some((d, self.meshes.get(&d.id)?)))
+    }
+
+    /// The rivers that a query prefers to a sea of this priority and that stand lower anywhere than
+    /// `highest_m`, but for those that run out into it (ENV-42).
+    pub fn basins(&self, priority: i16, highest_m: f64) -> impl Iterator<Item = Basin> + '_ {
+        self.drawn()
+            .filter(move |(drawn, mesh)| {
+                let runs_out = drawn.mouth.as_ref().is_some_and(Mouth::is_the_seas);
+                drawn.priority > priority
+                    && !runs_out
+                    && mesh.shape.stands_m(drawn.rise_m - drawn.drop_m)[0] < highest_m
+            })
+            .map(|(drawn, mesh)| {
+                let plan = &mesh.shape.plan;
+                Basin {
+                    low: plan.low,
+                    high: plan.high,
+                    origin: plan.origin,
+                    points: mesh.points,
+                    river_rise_m: Some(drawn.rise_m),
+                    indices: mesh.indices,
+                    count: plan.indices.len() as u32,
+                }
+            })
     }
 
     /// The rivers in `view` and how far from the eye each is, in no order.
@@ -364,21 +482,66 @@ impl Rivers {
         seen.collect()
     }
 
+    /// The rocks in `view` in the rivers `seen`, by river: the nearest the eye, and no more than a
+    /// view draws.
+    fn rocks(&self, view: &View, seen: &[WaterBodyId]) -> Vec<(WaterBodyId, PlacedRock)> {
+        let mut near = Vec::new();
+        for (drawn, mesh) in self.drawn().filter(|(d, _)| seen.contains(&d.id)) {
+            // As low and high as the river stands anywhere.
+            let stands = mesh.shape.stands_m(drawn.rise_m - drawn.drop_m);
+            for placed in drawn.rocks.iter() {
+                let (rock, reach) = (placed.rock, ROCK_SLACK * f64::from(placed.rock.radius_m));
+                let low = [rock.x - reach, stands[0], rock.z - reach];
+                let high = [rock.x + reach, stands[1], rock.z + reach];
+                if seen_box(view, low, high).is_some() {
+                    let eye = view.position.0;
+                    let far = (rock.x - eye.x).hypot(rock.z - eye.z);
+                    near.push((far, drawn.id, *placed));
+                }
+            }
+        }
+        near.sort_by(|a, b| a.0.total_cmp(&b.0));
+        near.truncate(MAX_ROCKS);
+        near.sort_by_key(|(_, id, _)| *id);
+        near.into_iter()
+            .map(|(_, id, placed)| (id, placed))
+            .collect()
+    }
+
     /// What the pass draws for the rivers `seen`, at most 64, and the part of the picture they
-    /// cover.
+    /// cover. `feet` are the view's.
+    #[allow(clippy::too_many_arguments)]
     pub fn part(
         &mut self,
         device: &Device,
         view: &View,
         seen: &[WaterBodyId],
-        head: [f32; 4],
+        sky: u32,
+        feet: &[Foot],
         anchor: [f64; 2],
         origin: WorldPos,
     ) -> Option<(SurfacePart, Option<[u32; 4]>)> {
         let (_, pipeline) = self.pipeline.filter(|_| !seen.is_empty())?;
         let label = "env.river_view";
         let buffer = view_buffer(&mut self.views, device, view.id, label, RIVER_UNIFORM_BYTES)?;
-        let mut lanes = vec![head];
+        let order: Vec<WaterBodyId> = (self.drawn().map(|(d, _)| d.id))
+            .filter(|id| seen.contains(id))
+            .collect();
+        let place = |id| order.iter().position(|o| *o == id);
+        let mut lanes = view_head(sky, origin, anchor, self.time_s, feet, place);
+        let rocks = self.rocks(view, seen);
+        lanes.extend((0..MAX_ROCKS).map(|i| {
+            rocks.get(i).map_or([0.0; 4], |(_, placed)| {
+                let (rock, [dx, dz]) = (placed.rock, placed.downstream);
+                let turn = dz.atan2(dx) as f32;
+                let [x, z] = [rock.x - anchor[0], rock.z - anchor[1]].map(|v| v as f32);
+                [x, z, rock.radius_m, turn]
+            })
+        }));
+        let of = |id| {
+            let first = rocks.partition_point(|(river, _)| *river < id);
+            first..rocks.partition_point(|(river, _)| *river <= id)
+        };
         let mut meshes = Vec::with_capacity(seen.len());
         let mut covers: Option<[u32; 4]> = None;
         for (drawn, mesh) in self.drawn().filter(|(d, _)| seen.contains(&d.id)) {
@@ -392,6 +555,7 @@ impl Rivers {
                 self.time_s,
                 anchor,
                 origin,
+                of(drawn.id),
             ));
             meshes.push(SurfaceMesh {
                 points: Some(mesh.points),
@@ -435,8 +599,126 @@ mod tests {
 
     use super::*;
     use crate::river::{twin, Sea};
-    use crate::water::Shape;
-    use crate::water_gpu::probe;
+    use crate::water::{Shape, VIEW_HEAD_BYTES};
+    use crate::water_gpu::{probe, WATER_FOAM_WGSL};
+
+    /// The shader's share of white water is the twin's, and the pattern covers that share of the
+    /// surface, by the millimetre and by the metre.
+    #[test]
+    fn foam_covers_its_share() {
+        let Some(device) = Device::headless_for_test() else {
+            return;
+        };
+        const MAIN: &str = "
+            @compute @workgroup_size(64)
+            fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+                if (id.x < arrayLength(&probe_in)) {
+                    let a = probe_in[id.x];
+                    var out = vec4<f32>(0.0);
+                    if (a.w < 0.0) {
+                        out.x = river_foam_amount(a.x, a.y, a.z);
+                    } else {
+                        out = vec4<f32>(water_foam(a.xy, a.z, a.w), water_foam(a.xy + vec2<f32>(64.0, -128.0), a.z, a.w), 0.0, 0.0);
+                    }
+                    probe_out[id.x] = out;
+                }
+            }";
+        let source = format!("{WATER_SIN_COS_WGSL}{WATER_FOAM_WGSL}{RIVER_WGSL}{MAIN}");
+        let uniform = vec![0u8; RIVER_UNIFORM_BYTES as usize];
+        let ask = |points: &[[f32; 4]]| {
+            let bytes = points.iter().flatten().flat_map(|v| v.to_le_bytes());
+            probe(
+                &device,
+                &source,
+                &uniform,
+                None,
+                &bytes.collect::<Vec<u8>>(),
+            )
+        };
+        let mut rng = Rng::stream(40, StreamId::from_name("env40.foam"));
+        let water: Vec<[f32; 4]> = (0..4_096)
+            .map(|_| [5.0 * rng.f32(), 3.0 * rng.f32(), rng.f32(), -1.0])
+            .collect();
+        for ([speed, depth, fall, _], got) in water.iter().zip(ask(&water)) {
+            let want = twin::foam_amount(*speed, *depth, *fall);
+            assert!(
+                (got[0] - want).abs() <= 1e-4,
+                "{speed} {depth} {fall}: {got:?}"
+            );
+        }
+        for wide in [0.001, 0.2, 1.0] {
+            for amount in [0.0, 0.1, 0.3, 0.5, 0.7, 0.9, 1.0] {
+                let points: Vec<_> = (0..16_384)
+                    .map(|_| [64.0 * rng.f32(), 64.0 * rng.f32(), amount, wide])
+                    .collect();
+                let got = ask(&points);
+                let cover = got.iter().map(|g| g[0]).sum::<f32>() / got.len() as f32;
+                println!("{amount} of the water, {wide} m a pixel: {cover:.3} covered");
+                assert!((cover - amount).abs() <= 0.06, "{cover} for {amount}");
+                let round = got.iter().map(|g| (g[0] - g[1]).abs()).fold(0.0, f32::max);
+                assert!(round <= 1e-2, "{round}");
+            }
+        }
+        assert_eq!(device.take_validation_errors(), Vec::new());
+    }
+
+    /// The shader's white water about a rock is the twin's: most before it and at its shoulders, none
+    /// past its slack.
+    #[test]
+    fn a_rocks_foam_is_the_twins() {
+        let Some(device) = Device::headless_for_test() else {
+            return;
+        };
+        const MAIN: &str = "
+            @compute @workgroup_size(64)
+            fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+                if (id.x < arrayLength(&probe_in)) {
+                    let a = probe_in[id.x];
+                    probe_out[id.x] = vec4<f32>(river_rock_foam(0u, a.xy, a.z), 0.0, 0.0, 0.0);
+                }
+            }";
+        let rock = [12.0f32, -7.0, 1.5, 2.2];
+        let mut uniform = vec![0u8; RIVER_UNIFORM_BYTES as usize];
+        let mut put = |vec4: usize, lanes: [f32; 4]| {
+            let bytes: Vec<u8> = lanes.iter().flat_map(|v| v.to_le_bytes()).collect();
+            uniform[16 * vec4..16 * vec4 + 16].copy_from_slice(&bytes);
+        };
+        // The second of the view's rocks and the first body's only one.
+        put(VIEW_HEAD_BYTES as usize / 16 + 1, rock);
+        put(
+            VIEW_HEAD_BYTES as usize / 16 + MAX_ROCKS + 10,
+            [1.0, 1.0, 2.0, 0.0],
+        );
+        let mut rng = Rng::stream(41, StreamId::from_name("env41.foam"));
+        let points: Vec<[f32; 4]> = (0..8_192)
+            .map(|_| {
+                let [x, z] = [0, 1].map(|k| rock[k] + 24.0 * rng.f32() - 12.0);
+                [x, z, 2.5 * rng.f32(), 0.0]
+            })
+            .collect();
+        let source = format!("{WATER_SIN_COS_WGSL}{WATER_FOAM_WGSL}{RIVER_WGSL}{MAIN}");
+        let bytes: Vec<u8> = points
+            .iter()
+            .flatten()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        let mut white = 0;
+        for (p, got) in points
+            .iter()
+            .zip(probe(&device, &source, &uniform, None, &bytes))
+        {
+            let off = [p[0] - rock[0], p[1] - rock[1]];
+            let want = twin::rock_foam(rock, off, p[2]);
+            assert!((got[0] - want).abs() <= 1e-3, "{p:?}: {got:?} for {want}");
+            assert!(off[0].hypot(off[1]) < 6.1 * rock[2] || got[0] == 0.0);
+            white += u32::from(want > 0.3);
+        }
+        assert!(white > 50, "{white}");
+        let ahead = |r: f32| [-r * rock[3].cos(), -r * rock[3].sin()].map(|v| v * rock[2]);
+        assert_eq!(twin::rock_foam(rock, ahead(1.0), 1.6), 1.0);
+        assert_eq!(twin::rock_foam(rock, ahead(1.4), 1.6), 0.0);
+        assert_eq!(device.take_validation_errors(), Vec::new());
+    }
 
     /// The current and the ripples of a river that runs into a sea, another river and nothing, by
     /// the shader and by the twin.
@@ -500,6 +782,7 @@ mod tests {
             .collect();
         let pond = Shape::new(&[[110.0, -9.0], [130.0, -9.0], [130.0, 9.0], [110.0, 9.0]]).unwrap();
         let sea = Sea {
+            priority: 0,
             level_m: 0.0,
             highest_m: 0.2,
             look: WaterLook::pool(),
@@ -549,16 +832,19 @@ mod tests {
                 1_234.5,
                 [40.0, 70.0],
                 WorldPos(DVec3::new(0.0, 0.0, 0.0)),
+                0..0,
             );
             // The second river of the block, the first left empty.
-            let mut uniform = vec![0u8; 16 + 16 * body.len()];
+            let mut uniform =
+                vec![0u8; VIEW_HEAD_BYTES as usize + 16 * MAX_ROCKS + 16 * body.len()];
             uniform.extend(bytes(&mut body.iter()));
             uniform.resize(RIVER_UNIFORM_BYTES as usize, 0);
-            let source = format!("{WATER_SIN_COS_WGSL}{RIVER_WGSL}{MAIN}");
+            let source = format!("{WATER_SIN_COS_WGSL}{WATER_FOAM_WGSL}{RIVER_WGSL}{MAIN}");
             let got = probe(
                 &device,
                 &source,
                 &uniform,
+                None,
                 &bytes(&mut points.iter().flatten()),
             );
             let mut worst = [0.0f32; 2];

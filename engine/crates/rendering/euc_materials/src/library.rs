@@ -7,6 +7,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use euc_renderer::MaterialWeather;
+
 use crate::compile::{
     switch_permutations, CompileOptions, CompiledGraph, ShaderCost, ShaderDiagnostic,
 };
@@ -35,6 +37,7 @@ pub struct ResolvedInstance {
     pub keep_normal: bool,
     pub light_through: f32,
     pub fog: f32,
+    pub weather: MaterialWeather,
     /// Every parameter of the material, with the chain's overrides over the defaults.
     pub values: ParameterBlock,
     /// Overrides that did not apply when resolving leniently.
@@ -77,6 +80,7 @@ pub fn resolve_chain<'a>(
     let mut keep_normal = material.keep_normal;
     let mut light_through = material.light_through;
     let mut fog = material.fog;
+    let mut weather = material.weather;
     let mut warnings = Vec::new();
     for link in chain.iter().rev() {
         for (name, on) in &link.static_switches {
@@ -99,6 +103,7 @@ pub fn resolve_chain<'a>(
         keep_normal = link.keep_normal.unwrap_or(keep_normal);
         light_through = link.light_through.unwrap_or(light_through);
         fog = link.fog.unwrap_or(fog);
+        weather = link.weather.unwrap_or(weather);
     }
     Ok(ResolvedInstance {
         material: material.name.clone(),
@@ -107,6 +112,7 @@ pub fn resolve_chain<'a>(
         keep_normal,
         light_through,
         fog,
+        weather,
         values,
         warnings,
     })

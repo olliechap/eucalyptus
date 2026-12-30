@@ -27,6 +27,10 @@ thiserror = { workspace = true }
 euc_verify_harness = { workspace = true }
 euc_world = { workspace = true }
 
+# The browser build's tests, run by `xtask wasm-test` (BUILD-33).
+[target.'cfg(target_family = "wasm")'.dev-dependencies]
+wasm-bindgen-test = { workspace = true }
+
 [lints.rust]
 unsafe_code = "forbid"
 

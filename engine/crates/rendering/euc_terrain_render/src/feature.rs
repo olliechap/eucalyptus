@@ -836,7 +836,8 @@ impl TerrainFeature {
     /// The layer table as the shader reads it: three rows of four floats a layer. The
     /// second row ends with where the window's anchor is in the layer's tiling, in repeats,
     /// taken in the world's precision so the layer's maps stay put as the window moves; the
-    /// third starts with the layer's maps, as bits: which it has, then their array layer.
+    /// third starts with the layer's maps, as bits: which it has, whether it refuses water (bit 3)
+    /// or snow (bit 4), then the maps' array layer.
     fn layer_bytes(&self, corner: [f64; 2]) -> [u8; LAYER_BYTES as usize] {
         let mut out = [0u8; LAYER_BYTES as usize];
         let surface = self.surface.state();
@@ -856,7 +857,10 @@ impl TerrainFeature {
                 layer.tiling_m,
                 place[0],
                 place[1],
-                f32::from_bits(maps),
+                f32::from_bits(
+                    maps | u32::from(!layer.accepts_wetness) << 3
+                        | u32::from(!layer.accepts_snow) << 4,
+                ),
             ];
             for (chunk, value) in rows.as_chunks_mut::<4>().0.iter_mut().zip(values) {
                 *chunk = value.to_le_bytes();

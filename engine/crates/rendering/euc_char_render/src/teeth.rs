@@ -12,7 +12,7 @@
 //! specular of a dielectric over it. The mouth's own darkening comes from the scene's shadows
 //! and ambient occlusion, not from the model.
 
-use euc_renderer::{MaterialParams, ShadingModelDesc};
+use euc_renderer::{MaterialParams, ModelWeather, ShadingModelDesc};
 
 /// The teeth model's id in the model word.
 pub const TEETH_MODEL_ID: u8 = 3;
@@ -38,6 +38,7 @@ pub fn teeth_shading_model() -> ShadingModelDesc {
         uses_metallic_slot: false,
         param_bits: TEETH_PARAM_BITS,
         lit_from_behind: false,
+        weather: ModelWeather::DRY,
         extra_gbuffer_bytes: 0,
         wgsl: TEETH_WGSL.into(),
         direct_entry: "teeth_direct".into(),

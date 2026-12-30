@@ -90,18 +90,19 @@ fn fs_terrain_vt_albedo(in: ComposeVsOut) -> @location(0) vec4<f32> {
     return vec4<f32>(s.base_color, s.height);
 }
 
-// The blend's tangent-space normal, before normalising, at 0.5 + 0.5 v.
+// The blend's tangent-space normal, before normalising, at 0.5 + 0.5 v, and the share of the
+// water the ground takes in alpha (ENV-35).
 @fragment
 fn fs_terrain_vt_normal(in: ComposeVsOut) -> @location(0) vec4<f32> {
     let s = compose_surface(in);
-    return vec4<f32>(clamp(s.normal * 0.5 + 0.5, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+    return vec4<f32>(clamp(s.normal * 0.5 + 0.5, vec3<f32>(0.0), vec3<f32>(1.0)), ground_takes().x);
 }
 
-// Occlusion, roughness and metallic.
+// Occlusion, roughness and metallic, and the share of the snow the ground takes in alpha.
 @fragment
 fn fs_terrain_vt_orm(in: ComposeVsOut) -> @location(0) vec4<f32> {
     let s = compose_surface(in);
-    return vec4<f32>(s.occlusion, s.roughness, s.metallic, 1.0);
+    return vec4<f32>(s.occlusion, s.roughness, s.metallic, ground_takes().y);
 }
 "#;
 
@@ -131,6 +132,9 @@ const VT_EDGE: f32 = 0.03125;
 @group(1) @binding(17) var vt_atlas_srgb: texture_2d<f32>;
 @group(1) @binding(18) var vt_atlas_linear: texture_2d<f32>;
 
+// What the ground takes of water and snow, as `vt_surface` read it.
+var<private> vt_takes: vec2<f32>;
+
 // The surface the virtual textures hold at `uv`, and this frame's feedback for pixel `px`.
 fn vt_surface(uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>, px: vec2<u32>) -> MatTerrainSurface {
     let f = vt_footprint(vt_albedo_p, ddx, ddy);
@@ -153,6 +157,7 @@ fn vt_surface(uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>, px: vec2<u32>) -> M
     out.occlusion = orm.r;
     out.roughness = orm.g;
     out.metallic = orm.b;
+    vt_takes = vec2<f32>(nm.a, orm.a);
     return out;
 }
 
@@ -176,9 +181,11 @@ fn fs_terrain_vt(in: TerrainVsOut) -> MatTerrainOut {
     }
     let n = tile_normal(texel);
     var surface: MatTerrainSurface;
+    var takes: vec2<f32>;
     let inside = all(vt_rel > vec2<f32>(VT_EDGE)) && all(vt_rel < vec2<f32>(1.0 - VT_EDGE));
     if (u_terrain.info.w == 1u && inside) {
         surface = vt_surface(vt_uv, vt_dx, vt_dy, vec2<u32>(in.clip.xy));
+        takes = vt_takes;
     } else {
         ground.s.uv = u_terrain.ground.xy + ground.at;
         ground.s.uv1 = ground.s.uv;
@@ -196,12 +203,15 @@ fn fs_terrain_vt(in: TerrainVsOut) -> MatTerrainOut {
         ground.s.particle = vec4<f32>(0.0);
         ground.s.frame_size = vec2<f32>(1.0);
         surface = blend_ground(texel, ground);
+        takes = ground_takes();
     }
     if (u_terrain.info.z == 1u) {
         surface.base_color = level_colour(in.level);
     } else if (u_terrain.info.z == 2u) {
         surface.base_color = plane_weights(tile_weights_a, texel).rgb;
     }
-    return mat_terrain_gbuffer(surface, mat_terrain_normal(n, surface.normal), in.cur_clip, in.prev_clip);
+    var out = mat_terrain_gbuffer(surface, mat_terrain_normal(n, surface.normal), in.cur_clip, in.prev_clip);
+    out.emissive.a = ground_word(takes);
+    return out;
 }
 "#;

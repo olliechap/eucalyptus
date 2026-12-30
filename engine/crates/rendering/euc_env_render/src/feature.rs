@@ -2815,6 +2815,8 @@ impl EnvironmentFeature {
                 in_world: water.in_world.clone(),
                 time_s: water.time_s,
                 quality: shared.settings.water_quality,
+                ocean_layers: shared.settings.ocean_cascades,
+                show_layers: shared.settings.debug_view == EnvDebugView::OceanCascades,
             }
         };
         let undrawn = self.water.prepare(ctx, frame)?;
@@ -3849,8 +3851,8 @@ impl RenderFeature for EnvironmentFeature {
         let debug_view = match settings.debug_view {
             EnvDebugView::AtmosphereLuts if !in_atmosphere => EnvDebugView::Off,
             EnvDebugView::CloudDensity if !in_atmosphere || !clouds_drawn => EnvDebugView::Off,
-            // Drawn over the lit image by a pass of its own (ENV-09).
-            EnvDebugView::Wetness => EnvDebugView::Off,
+            // Drawn over the lit image by a pass of its own (ENV-09), and by the sea itself (ENV-32).
+            EnvDebugView::Wetness | EnvDebugView::OceanCascades => EnvDebugView::Off,
             view => view,
         };
         self.active = sky_on

@@ -17,8 +17,8 @@ use euc_materials::{
 };
 use euc_math::{DVec3, Vec3, WorldPos};
 use euc_renderer::{
-    FrameInput, GeometryId, InstanceDesc, MaterialId, MaterialParams, MeshData, Renderer,
-    RendererDesc, View, ViewId,
+    FrameInput, GeometryId, InstanceDesc, MaterialId, MaterialParams, MaterialWeather, MeshData,
+    Renderer, RendererDesc, View, ViewId,
 };
 use euc_rhi::Device;
 
@@ -215,6 +215,48 @@ fn a_materials_fog_reaches_the_scene_and_an_instance_overrides_it() {
     let own = MaterialInstance::new("own", "half_fog");
     rt.add_instance(s.r.scene_mut(), own).unwrap();
     assert!(s.r.scene().has_material_fog(), "the material takes half");
+}
+
+/// `Material::weather` and an instance's own reach the scene (ENV-35), where the environment's
+/// surface pass looks, beside the material's flags and without touching them.
+#[test]
+fn a_materials_weather_reaches_the_scene_and_an_instance_overrides_it() {
+    let Some(mut s) = Scene::new() else {
+        return;
+    };
+    let runtime = s.runtime.clone();
+    let mut rt = runtime.lock().unwrap();
+    let shiny = MaterialWeather {
+        porosity: Some(0.0),
+        puddles: Some(false),
+        ..MaterialWeather::default()
+    };
+    let mut glazed = standard_material(MaterialDomain::Surface);
+    glazed.name = "glazed".into();
+    glazed.weather = shiny;
+    rt.add_material(glazed).unwrap();
+    let own = MaterialInstance::new("own", "glazed");
+    let own = rt.add_instance(s.r.scene_mut(), own).unwrap();
+    assert_eq!(s.r.scene().material_weather(own), Some(shiny));
+    assert_eq!(s.r.scene().material_flags(own) >> 16, 0);
+
+    let indoors = MaterialWeather {
+        wets: false,
+        snow: Some(false),
+        ..MaterialWeather::default()
+    };
+    let mut dry = MaterialInstance::new("dry", "own");
+    dry.weather = Some(indoors);
+    let dry = rt.add_instance(s.r.scene_mut(), dry).unwrap();
+    assert_eq!(s.r.scene().material_weather(dry), Some(indoors));
+
+    // From an imported material: written only where it says something, and refused if odd.
+    let mut data = PbrMaterialData::default();
+    assert_eq!(data.to_instance().unwrap().weather, None);
+    data.weather = indoors;
+    assert_eq!(data.to_instance().unwrap().weather, Some(indoors));
+    data.weather.porosity = Some(f32::NAN);
+    assert!(data.to_instance().is_err());
 }
 
 /// Lit luminance of one leaf 3 m up, seen from above and from below, with the sun above it.

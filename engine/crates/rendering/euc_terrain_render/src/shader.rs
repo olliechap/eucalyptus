@@ -226,7 +226,8 @@ fn fs_terrain_depth(in: TerrainVsOut) {
 pub const TERRAIN_LAYERS_WGSL: &str = r#"
 // Three rows a world layer: (colour, roughness); (blend contrast, tiling in metres, the
 // window anchor's place in the layer's tiling, in repeats); (as bits: which maps the layer
-// has in bits 0 to 2 and their array layer in bits 8 to 15, -, -, -).
+// has in bits 0 to 2, bit 3 where it refuses water and bit 4 snow, and the maps' array layer in
+// bits 8 to 15, -, -, -).
 struct LayerTable {
     rows: array<vec4<f32>, 48>,
 };
@@ -312,6 +313,23 @@ struct TerrainGround {
     at_dy: vec2<f32>,
 };
 
+// The shares gathered by `shade_layers`: the layers that refuse water, those that refuse snow,
+// and all of them (ENV-35).
+var<private> terrain_refused: vec3<f32>;
+
+// The shares of water and snow the last blended ground takes, 0 to 1. Exactly 1 where no layer
+// refuses any, and on unpainted ground.
+fn ground_takes() -> vec2<f32> {
+    return 1.0 - terrain_refused.xy / max(terrain_refused.z, 1e-6);
+}
+
+// The standard model's word for ground that takes these shares: what it refuses, in sevenths
+// (euc_renderer's `refusal_param`).
+fn ground_word(takes: vec2<f32>) -> f32 {
+    let r = vec2<u32>(round((1.0 - clamp(takes, vec2<f32>(0.0), vec2<f32>(1.0))) * 7.0));
+    return gb_model_word(0u, r.x | (r.y << 3u));
+}
+
 // Shades four layer slots and adds them to `blend`. `ids` holds the slots' world layers, a
 // byte each, 255 for none.
 fn shade_layers(weights: vec4<f32>, ids: u32, ground: TerrainGround, blend: ptr<function, MatTerrainBlend>) {
@@ -333,7 +351,10 @@ fn shade_layers(weights: vec4<f32>, ids: u32, ground: TerrainGround, blend: ptr<
         layer.uv_dx = ground.at_dx * per_metre;
         layer.uv_dy = ground.at_dy * per_metre;
         let shaded = mat_terrain_layer(ground.s, layer);
-        mat_terrain_add(blend, shaded, mat_terrain_share(weight, placing.x, shaded.height));
+        let share = mat_terrain_share(weight, placing.x, shaded.height);
+        mat_terrain_add(blend, shaded, share);
+        let info = bitcast<u32>(u_layers.rows[id * 3u + 2u].x);
+        terrain_refused = terrain_refused + share * vec3<f32>(f32((info >> 3u) & 1u), f32((info >> 4u) & 1u), 1.0);
     }
 }
 
@@ -344,6 +365,7 @@ fn blend_ground(texel: TileTexel, ground: TerrainGround) -> MatTerrainSurface {
     let ids_a = bitcast<u32>(params.z);
     let ids_b = bitcast<u32>(params.w);
     var blend: MatTerrainBlend;
+    terrain_refused = vec3<f32>(0.0);
     shade_layers(plane_weights(tile_weights_a, texel), ids_a, ground, &blend);
     // Most tiles have four layers or fewer: the second plane is read only when used.
     if (ids_b != 0xffffffffu) {
@@ -391,7 +413,9 @@ fn fs_terrain(in: TerrainVsOut) -> MatTerrainOut {
     } else if (u_terrain.info.z == 2u) {
         surface.base_color = plane_weights(tile_weights_a, texel).rgb;
     }
-    return mat_terrain_gbuffer(surface, mat_terrain_normal(n, surface.normal), in.cur_clip, in.prev_clip);
+    var out = mat_terrain_gbuffer(surface, mat_terrain_normal(n, surface.normal), in.cur_clip, in.prev_clip);
+    out.emissive.a = ground_word(ground_takes());
+    return out;
 }
 "#;
 

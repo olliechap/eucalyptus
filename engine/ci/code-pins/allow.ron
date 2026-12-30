@@ -711,6 +711,8 @@
         (file: "crates/rendering/euc_env_render/src/capture.rs", item: "fn prefilter_sky", class: "call-only", reason: "called during the call; nothing kept"),
         (file: "crates/rendering/euc_env_render/src/clouds.rs", item: "CloudCoverage::from_fn", class: "call-only", reason: "called during the call; nothing kept"),
         (file: "crates/rendering/euc_env_render/src/fog.rs", item: "fn medium_at_with", class: "pending: SCRIPT-32b", reason: "may keep the closure it is given; to confirm or pin"),
+        (file: "crates/rendering/euc_env_render/src/river_gpu.rs", item: "Rivers::feet", class: "call-only", reason: "called during the call; nothing kept"),
+        (file: "crates/rendering/euc_env_render/src/water.rs", item: "fn view_head", class: "call-only", reason: "called during the call; nothing kept"),
         (file: "crates/rendering/euc_geometry/src/instancing.rs", item: "Batcher::register", class: "call-only", reason: "called during the call; nothing kept"),
         (file: "crates/rendering/euc_iso/src/bake.rs", item: "ChunkCache::update", class: "call-only", reason: "called during the call; nothing kept"),
         (file: "crates/rendering/euc_iso/src/bake.rs", item: "ChunkCache::update_with_ground", class: "call-only", reason: "called during the call; nothing kept"),

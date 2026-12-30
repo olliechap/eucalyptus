@@ -20,7 +20,7 @@
 //! the thread, are CHAR-49. Area lights, the sky and bounced light shade a fabric as the
 //! standard dielectric (CHAR-50).
 
-use euc_renderer::ShadingModelDesc;
+use euc_renderer::{ModelWeather, ShadingModelDesc};
 use serde::{Deserialize, Serialize};
 
 /// The cloth model's id in the model word. Characters hold 1 to 3 and `euc_materials`' leaves 4.
@@ -76,6 +76,11 @@ pub fn cloth_shading_model() -> ShadingModelDesc {
         uses_metallic_slot: true,
         param_bits: CLOTH_PARAM_BITS,
         lit_from_behind: false,
+        weather: ModelWeather {
+            darkens: 60,
+            smooths: 40,
+            snow: false,
+        },
         extra_gbuffer_bytes: 0,
         wgsl: CLOTH_WGSL.into(),
         direct_entry: "cloth_direct".into(),

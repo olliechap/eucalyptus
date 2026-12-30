@@ -46,6 +46,7 @@ use euc_rhi::{
     BindingResource, BindingType, Buffer, BufferDesc, BufferUsage, Device, PipelineHandle,
     ShaderStages,
 };
+use serde::{Deserialize, Serialize};
 
 use crate::deferred::BinPipelines;
 use crate::forward_light::{ForwardBindings, ForwardLight};
@@ -56,6 +57,7 @@ use crate::static_instance::{
     cell_entry, StaticInstance, MAX_STATIC_CELLS, NO_CELL, STATIC_CELL_STRIDE,
     STATIC_INSTANCE_BYTES,
 };
+use crate::surface_weather::SurfaceTakes;
 use crate::RenderError;
 
 /// Instance flag: drawn into shadow views.
@@ -78,6 +80,9 @@ pub const FLAG_USER_0: u32 = 512;
 pub const FLAG_USER_1: u32 = 1024;
 /// The third and last instance flag kept for the game: see [`FLAG_USER_0`].
 pub const FLAG_USER_2: u32 = 2048;
+/// Instance flag: it moves as a skinned thing does, though the scene holds no joints for it, as a
+/// crowd's member. Puddles and snow lie on it only where its material says so (ENV-35).
+pub const FLAG_MOVES: u32 = 64;
 /// Every flag kept for the game.
 pub const FLAG_USER_ALL: u32 = FLAG_USER_0 | FLAG_USER_1 | FLAG_USER_2;
 /// Bytes per material entry.
@@ -96,12 +101,95 @@ pub const MATERIAL_FLAG_TWO_SIDED: u32 = 4;
 pub const MATERIAL_FLAG_NO_DECALS: u32 = 8;
 /// Material flag: decals may mark these surfaces but never write their normal (MAT-07).
 pub const MATERIAL_FLAG_NO_DECAL_NORMALS: u32 = 16;
+/// The bits of the flag word that hold a material's [`MaterialWeather`]. They are put in at upload
+/// and are never part of `MATERIAL_FLAG_*`.
+const MATERIAL_WEATHER_BITS: u32 = 0x01ff_0000;
 /// Material flag: the material's surfaces are translucent (REND-07). The renderer's G-buffer,
 /// depth-only and shadow pipelines skip its instances, so they never write the G-buffer or depth
 /// and cast no shadows; visibility-buffer id rasters (REND-06) must skip them too. The
 /// translucency feature draws them with the material's [`TranslucentDraw`], or with the default
 /// translucent pipeline from this entry's parameters (base colour alpha is the opacity).
 pub const MATERIAL_FLAG_TRANSLUCENT: u32 = 32;
+
+/// What the surfaces drawn with a material take of the weather (ENV-35): water, puddles and snow,
+/// as the environment lays them over the finished G-buffer. The default takes all of it, but no
+/// puddles and no snow on what is skinned or a crowd's member.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MaterialWeather {
+    /// How much water the surface soaks up: 0 none, so it only shines, to 1, so it is a fifth as
+    /// bright when soaked. `None` is a guess from the roughness. Metal soaks up none either way.
+    /// Kept in steps of a fourteenth.
+    pub porosity: Option<f32>,
+    /// Water wets it, and puddles lie on it. False keeps it dry; snow still lies on it.
+    pub wets: bool,
+    /// Whether puddles lie on it. `None` is yes for a thing that stands, no for a skinned one.
+    pub puddles: Option<bool>,
+    /// Whether snow lies on it. `None` as for `puddles`.
+    pub snow: Option<bool>,
+}
+
+impl Default for MaterialWeather {
+    fn default() -> Self {
+        Self {
+            porosity: None,
+            wets: true,
+            puddles: None,
+            snow: None,
+        }
+    }
+}
+
+impl MaterialWeather {
+    /// Bits 16 to 24 of the material's flag word: 16 to 19 the porosity (0 for none given, else
+    /// one more than its fourteenths), 20 no water, 21 no puddles, 22 no snow, 23 and 24 puddles
+    /// and snow though skinned. `env_takes_material` reads them.
+    pub fn bits(self) -> u32 {
+        // A NaN is no porosity.
+        let porosity = self
+            .porosity
+            .filter(|p| !p.is_nan())
+            .map_or(0, |p| (p.clamp(0.0, 1.0) * 14.0).round() as u32 + 1);
+        let choice = |v: Option<bool>, no: u32, yes: u32| match v {
+            None => 0,
+            Some(false) => 1 << no,
+            Some(true) => 1 << yes,
+        };
+        porosity << 16
+            | u32::from(!self.wets) << 20
+            | choice(self.puddles, 21, 23)
+            | choice(self.snow, 22, 24)
+    }
+
+    /// What the bits say; the porosity comes back within 1/28.
+    pub fn from_bits(bits: u32) -> Self {
+        let porosity = bits >> 16 & 15;
+        let choice = |no: u32, yes: u32| match (bits >> no & 1, bits >> yes & 1) {
+            (0, 0) => None,
+            (no, _) => Some(no == 0),
+        };
+        Self {
+            porosity: (porosity > 0).then(|| (porosity - 1) as f32 / 14.0),
+            wets: bits >> 20 & 1 == 0,
+            puddles: choice(21, 23),
+            snow: choice(22, 24),
+        }
+    }
+
+    /// What a surface of the material takes, as the shader reads it back: the twin of
+    /// `env_takes_material`. `moves` is true for a skinned instance or one with [`FLAG_MOVES`].
+    pub fn takes(self, moves: bool) -> SurfaceTakes {
+        let read = Self::from_bits(self.bits());
+        let share = |v: Option<bool>| if v.unwrap_or(!moves) { 1.0 } else { 0.0 };
+        SurfaceTakes {
+            porosity: read.porosity,
+            water: if read.wets { 1.0 } else { 0.0 },
+            puddles: share(read.puddles),
+            snow: share(read.snow),
+        }
+    }
+}
+
 /// An alpha-tested shadow caster pipeline a render feature registers for one material, so
 /// shadow maps cut its surfaces out instead of drawing them solid (MAT-01). The pipelines take
 /// the renderer's groups 0 to 2 (view, scene, visible list) and `bind_group` at group 3, and draw
@@ -457,6 +545,8 @@ pub struct GpuScene {
     materials_dirty: bool,
     /// How much of the fog each material takes ([`Self::set_material_fog`]).
     material_fog: Vec<f32>,
+    /// What each material takes of the weather ([`Self::set_material_weather`]).
+    material_weather: Vec<MaterialWeather>,
     /// Removed material entries, reused by the next `add_material`.
     free_materials: Vec<u32>,
     /// Per slot.
@@ -590,6 +680,7 @@ impl GpuScene {
             material_capacity: INITIAL_MATERIALS,
             materials_dirty: true,
             material_fog: vec![1.0],
+            material_weather: vec![MaterialWeather::default()],
             free_materials: Vec::new(),
             slots: Vec::new(),
             full: Vec::new(),
@@ -669,11 +760,13 @@ impl GpuScene {
             self.materials[index as usize] = params;
             self.material_flags[index as usize] = 0;
             self.material_fog[index as usize] = 1.0;
+            self.material_weather[index as usize] = MaterialWeather::default();
             return MaterialId(index);
         }
         self.materials.push(params);
         self.material_flags.push(0);
         self.material_fog.push(1.0);
+        self.material_weather.push(MaterialWeather::default());
         MaterialId(self.materials.len() as u32 - 1)
     }
 
@@ -701,6 +794,7 @@ impl GpuScene {
         self.materials[index] = MaterialParams::default();
         self.material_flags[index] = 0;
         self.material_fog[index] = 1.0;
+        self.material_weather[index] = MaterialWeather::default();
         self.free_materials.push(id.0);
         self.materials_dirty = true;
         Ok(())
@@ -807,6 +901,29 @@ impl GpuScene {
     /// Whether some material takes less than all of the fog.
     pub fn has_material_fog(&self) -> bool {
         self.material_fog.iter().any(|&fog| fog < 1.0)
+    }
+
+    /// Sets what the surfaces drawn with a material take of the weather (ENV-35). It reaches the
+    /// GPU at the next upload, beside the material's flags; unlike them it changes no draw order.
+    pub fn set_material_weather(
+        &mut self,
+        id: MaterialId,
+        weather: MaterialWeather,
+    ) -> Result<(), RenderError> {
+        let slot = self
+            .material_weather
+            .get_mut(id.0 as usize)
+            .ok_or_else(|| RenderError::UnknownHandle(format!("material {}", id.0)))?;
+        if slot.bits() != weather.bits() {
+            self.materials_dirty = true;
+        }
+        *slot = weather;
+        Ok(())
+    }
+
+    /// What a material takes of the weather.
+    pub fn material_weather(&self, id: MaterialId) -> Option<MaterialWeather> {
+        self.material_weather.get(id.0 as usize).copied()
     }
 
     /// A material's `MATERIAL_FLAG_*` bits as of the last [`Self::upload`], which is what this
@@ -1806,7 +1923,9 @@ impl GpuScene {
                 .iter()
                 .zip(&self.material_flags)
                 .zip(&self.material_fog)
-                .flat_map(|((m, flags), fog)| {
+                .zip(&self.material_weather)
+                .flat_map(|(((m, flags), fog), weather)| {
+                    let flags = flags & !MATERIAL_WEATHER_BITS | weather.bits();
                     let mut entry = m.to_bytes();
                     entry[28..32].copy_from_slice(&(1.0 - fog).to_le_bytes());
                     entry[40..44].copy_from_slice(&flags.to_le_bytes());

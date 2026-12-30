@@ -15,7 +15,7 @@ use euc_env_render::{
     follow_wetness, AnalyticSky, EnvironmentFeature, EnvironmentHandle, FogSettings, SkyBrightness,
     WetnessParams, SURFACE_COPY_PASS, SURFACE_WEATHER_PASS, WETNESS_DEBUG_PASS,
 };
-use euc_geometry::{CullingFeature, ImpostorFeature};
+use euc_geometry::{CullingFeature, ImpostorFeature, ImpostorPlacement, Impostors};
 use euc_lighting::{LightDesc, LightingFeature, LightingHandle, SkyLight};
 use euc_materials::{
     DecalChannels, DecalDesc, Material, MaterialDomain, MaterialFeature, MaterialGraph,
@@ -25,23 +25,31 @@ use euc_math::{DVec3, OctNormal16, Quat, Vec3, Vec4, WorldPos};
 use euc_post::PostFeature;
 use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::gbuffer_uses;
+use euc_renderer::Mat4;
 use euc_renderer::{
-    env_snow, env_wetness, order_features, BuildContext, DeferredFeature, DirectDrawFeature,
-    FrameInput, FrameReport, GeometryId, InsertionPoint, InstanceDesc, MaterialId, MaterialParams,
-    MeshData, PassKind, Projection, RenderFeature, RenderGraph, Renderer, RendererDesc,
-    ResourceUse, SurfacePixel, SurfaceWeather, TextureRead, UseKind, View, ViewId, ViewKind,
-    VisBufferFeature, GBUFFER_ALBEDO, GBUFFER_DEPTH, GBUFFER_EMISSIVE, GBUFFER_IDS, GBUFFER_MOTION,
-    GBUFFER_NORMAL, SCENE_HDR, VIEW_KEEP_FRAMES,
+    env_model_weather, env_snow, env_wetness, order_features, BuildContext, DeferredFeature,
+    DirectDrawFeature, FrameInput, FrameReport, GeometryId, InsertionPoint, InstanceDesc,
+    MaterialId, MaterialParams, MaterialWeather, MeshData, ModelWeather, PassKind, Projection,
+    RenderFeature, RenderGraph, Renderer, RendererDesc, ResourceUse, ShadingModelDesc,
+    SurfacePixel, SurfaceTakes, SurfaceWeather, TextureRead, UseKind, View, ViewId, ViewKind,
+    VisBufferFeature, FLAG_MOVES, GBUFFER_ALBEDO, GBUFFER_DEPTH, GBUFFER_EMISSIVE, GBUFFER_IDS,
+    GBUFFER_MOTION, GBUFFER_NORMAL, PARAM_NO_PUDDLES, SCENE_HDR, VIEW_KEEP_FRAMES,
 };
 use euc_rhi::{Device, Texture, TextureDesc, TextureRegion, TextureUsage};
-use euc_terrain::{HeightfieldTile, Terrain, TerrainLayer, TerrainLayerId, TileParts};
-use euc_terrain_render::{TerrainFeature, TerrainRenderConfig};
+use euc_terrain::{
+    FoliageTier, FoliageType, GroundCoverRules, HeightfieldTile, ScatterRule, ShadowMode, Terrain,
+    TerrainLayer, TerrainLayerId, TileParts,
+};
+use euc_terrain_render::{
+    GroundCoverFeature, GroundCoverMesh, GroundCoverShape, GroundCoverTypeDraw, TerrainFeature,
+    TerrainRenderConfig,
+};
 use euc_verify::image::{flip, Image, DEFAULT_PPD};
 use euc_vfx::VfxFeature;
 use euc_weather::{
     ClimateProfile, RegionId, ShelterMap, ShelterMask, SurfaceSample, SurfaceWetness, WeatherGrid,
-    WeatherGridDesc, WeatherOverride, WeatherState, WetnessClipmap, WetnessDrivers, CLIPMAP_LEVELS,
-    CLIPMAP_SIDE, CLIPMAP_TEXEL_M,
+    WeatherGridDesc, WeatherOverride, WeatherState, WetnessClipmap, WetnessDrivers, WetnessModel,
+    WorldClock, CLIPMAP_LEVELS, CLIPMAP_SIDE, CLIPMAP_TEXEL_M,
 };
 use euc_world::{CellId, GridDesc};
 
@@ -169,6 +177,48 @@ impl Frame {
     }
 }
 
+impl Frame {
+    /// The standard model's parameter at pixel `i`, or another model's.
+    fn param(&self, i: usize) -> (u8, u32) {
+        let word = &self.target(GBUFFER_EMISSIVE)[i * 8 + 6..i * 8 + 8];
+        let word = f16_value(u16::from_le_bytes([word[0], word[1]]));
+        euc_renderer::deferred::decode_model_word(word)
+    }
+
+    /// Holds pixel `i` to `want`: albedo within 1.5 of 255 as stored, roughness within 1/1024.
+    /// Returns how far off both were.
+    fn holds(&self, i: usize, want: SurfacePixel) -> (f32, f32) {
+        let mut worst = 0.0f32;
+        for c in 0..3 {
+            let off = (f32::from(self.albedo[i][c]) - srgb_stored(want.albedo[c])).abs();
+            worst = worst.max(off);
+            assert!(
+                off <= 1.5,
+                "albedo at {i}: {:?} for {want:?}",
+                self.albedo[i]
+            );
+        }
+        let off = (self.normal[i][2] - want.roughness).abs();
+        assert!(off <= 1.0 / 1024.0, "roughness at {i}: {off}");
+        (worst, off)
+    }
+
+    /// Whether the pixel's albedo and normal target are the same bits in both.
+    fn same(&self, other: &Self, i: usize) -> bool {
+        self.albedo[i] == other.albedo[i]
+            && self.normal[i].map(f32::to_bits) == other.normal[i].map(f32::to_bits)
+    }
+}
+
+/// A model word's half float: a whole number up to 2047.
+fn f16_value(bits: u16) -> f32 {
+    let exponent = i32::from(bits >> 10 & 31);
+    if exponent == 0 {
+        return 0.0;
+    }
+    (1.0 + f32::from(bits & 1023) / 1024.0) * 2f32.powi(exponent - 15)
+}
+
 fn srgb_decode(byte: u8) -> f32 {
     let c = f32::from(byte) / 255.0;
     if c <= 0.04045 {
@@ -207,6 +257,8 @@ struct Rig {
     runtime: SharedRuntime,
     capture: Capture,
     cube: GeometryId,
+    /// The frames' time.
+    seconds: f32,
 }
 
 /// The features a rig adds beside the environment, lighting and materials.
@@ -273,6 +325,7 @@ impl Rig {
             runtime,
             capture,
             cube,
+            seconds: 0.0,
         })
     }
 
@@ -281,10 +334,22 @@ impl Rig {
     }
 
     fn add_box(&mut self, centre: WorldPos, size: Vec3, material: MaterialId) {
-        let mut desc = InstanceDesc::new(self.cube, centre);
+        self.add_flagged(self.cube, centre, size, material, 0);
+    }
+
+    fn add_flagged(
+        &mut self,
+        geometry: GeometryId,
+        centre: WorldPos,
+        size: Vec3,
+        material: MaterialId,
+        flags: u32,
+    ) -> euc_renderer::InstanceId {
+        let mut desc = InstanceDesc::new(geometry, centre);
         desc.scale = size;
         desc.material = material;
-        self.r.scene_mut().spawn(desc).expect("instance");
+        desc.flags |= flags;
+        self.r.scene_mut().spawn(desc).expect("instance")
     }
 
     /// A plane of `material` at height 0, `size` metres across, centred on `(x, z)`.
@@ -316,7 +381,10 @@ impl Rig {
 
     fn frame(&mut self, views: &[View]) -> FrameReport {
         self.r
-            .render(&FrameInput { views, time: 0.0 })
+            .render(&FrameInput {
+                views,
+                time: self.seconds,
+            })
             .expect("frame")
             .clone()
     }
@@ -429,8 +497,16 @@ fn soaked(wetness: f32, puddle: f32, snow_m: f32) -> SurfaceSample {
 
 /// A world with the weather grid of `desc` and each region's surface from `ground`.
 fn world_of(desc: WeatherGridDesc, ground: impl Fn(u32) -> SurfaceSample) -> World {
+    modelled(SurfaceWetness::default(), desc, ground)
+}
+
+/// The same, wetted by a model of the test's own.
+fn modelled(
+    mut wetness: SurfaceWetness,
+    desc: WeatherGridDesc,
+    ground: impl Fn(u32) -> SurfaceSample,
+) -> World {
     let grid = WeatherGrid::new(desc, ClimateProfile::temperate()).unwrap();
-    let mut wetness = SurfaceWetness::default();
     // The first update takes the grid's layout; nothing has fallen yet.
     wetness.update(&grid, WetnessDrivers::default());
     for id in 0..grid.region_count() {
@@ -448,6 +524,18 @@ fn even_world(ground: SurfaceSample, eye: WorldPos) -> World {
     follow_wetness(&mut world, eye);
     refresh(&mut world, 768);
     world
+}
+
+/// `mm` an hour falling everywhere at `celsius` from now on.
+fn falls(world: &mut World, mm: f32, celsius: f32) {
+    let state = WeatherState {
+        temperature_c: celsius,
+        precip_mm_per_h: mm,
+        ..WeatherState::default()
+    };
+    let grid = world.resource_mut::<WeatherGrid>().expect("grid");
+    // The last of a rank wins.
+    grid.push_override(WeatherOverride::world(1, state));
 }
 
 /// What the weather tick does to the clipmap: exposed texels, then `rows` rows.
@@ -724,20 +812,11 @@ fn every_kind_of_surface_gets_wet() {
             2
         };
         counts[kind] += 1;
-        let want = env_snow(env_wetness(before, w, 0.4, [0.0; 2]), w);
+        let all = SurfaceTakes::default();
+        let want = env_snow(env_wetness(before, all, w, 0.4, [0.0; 2]), all, w, [0.0; 2]);
         assert!(want.albedo[0] < before.albedo[0]);
-        for c in 0..3 {
-            let off = (f32::from(wet.albedo[i][c]) - srgb_stored(want.albedo[c])).abs();
-            worst.0 = worst.0.max(off);
-            assert!(
-                off <= 1.5,
-                "albedo at {i}: {:?} for {want:?}",
-                wet.albedo[i]
-            );
-        }
-        let off = (wet.normal[i][2] - want.roughness).abs();
-        worst.1 = worst.1.max(off);
-        assert!(off <= 1.0 / 1024.0, "roughness at {i}: {off}");
+        let off = wet.holds(i, want);
+        worst = (worst.0.max(off.0), worst.1.max(off.1));
     }
     println!(
         "graph, terrain, decal pixels {counts:?}; worst albedo {:.3}/255, roughness {:.6}",
@@ -1010,7 +1089,14 @@ fn the_puddle_byte_is_final() {
             puddle,
             snow: 0.0,
         };
-        env_wetness(dry.pixel(i as usize), w, threshold, p).roughness
+        env_wetness(
+            dry.pixel(i as usize),
+            SurfaceTakes::default(),
+            w,
+            threshold,
+            p,
+        )
+        .roughness
     };
     let (mut told_apart, mut worst) = (0, 0.0f32);
     for i in 0..SIZE * SIZE {
@@ -1026,16 +1112,16 @@ fn the_puddle_byte_is_final() {
 }
 
 #[test]
-fn skin_and_sky_are_left_alone() {
+fn eyes_and_sky_are_left_alone() {
     let Some(mut rig) = Rig::new() else {
         return;
     };
     let mut graph = flat_graph(MaterialDomain::Surface, [0.8, 0.5, 0.4], 0.6);
-    graph.shading_model = ShadingModelId(euc_char_render::skin_shading_model().id);
-    let skin = rig.add_material(Material::new("skin", graph));
+    graph.shading_model = ShadingModelId(euc_char_render::eye_shading_model().id);
+    let eye_white = rig.add_material(Material::new("eye", graph));
     let floor = rig.plain(MaterialParams::default());
     rig.add_floor(0.0, 0.0, 40.0, floor);
-    rig.add_box(at(0.0, 1.0, -3.0), Vec3::new(1.5, 2.0, 1.0), skin);
+    rig.add_box(at(0.0, 1.0, -3.0), Vec3::new(1.5, 2.0, 1.0), eye_white);
     let eye = at(0.0, 2.0, 2.0);
     let view = camera(eye, at(0.0, 1.5, -3.0));
     let dry = rig.settle(&view);
@@ -1062,9 +1148,675 @@ fn skin_and_sky_are_left_alone() {
         counts[kind] += 1;
         assert_eq!(same, kind != 2, "pixel {i} of kind {kind}");
     }
-    println!("sky, skin, standard pixels: {counts:?}");
+    println!("sky, eye, standard pixels: {counts:?}");
     assert!(counts.iter().all(|n| *n > 200), "{counts:?}");
     rig.no_errors();
+}
+
+// ----- falling rain (ENV-47) -----
+
+/// Straight down on `(x, z)` from `y`, near enough for the rings to show: 0.6 m across.
+fn close_above(x: f64, y: f64, z: f64) -> View {
+    let mut view = from_above(x, z, 0.6);
+    view.position = at(x, y, z);
+    view
+}
+
+#[test]
+fn no_rain_no_rings() {
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let grey = rig.plain(MaterialParams {
+        base_color: [0.5, 0.5, 0.5, 1.0],
+        roughness: 0.8,
+        ..MaterialParams::default()
+    });
+    rig.add_floor(0.0, 0.0, 20.0, grey);
+    // A wall, a wall that moves, and the floor between them.
+    rig.add_box(at(0.0, 1.0, -1.0), Vec3::new(4.0, 2.0, 1.0), grey);
+    let cube = rig.cube;
+    rig.add_flagged(
+        cube,
+        at(2.0, 1.0, 1.0),
+        Vec3::new(1.0, 2.0, 1.0),
+        grey,
+        FLAG_MOVES,
+    );
+    let views = [
+        close_above(-1.0, 1.0, 1.0),
+        camera(at(0.0, 1.0, 0.2), at(0.0, 1.0, -0.5)),
+        camera(at(2.0, 1.0, 2.2), at(2.0, 1.0, 1.5)),
+    ];
+    let mut shoot = |view: &View, mm: f32, celsius: f32, seconds: f32| {
+        let mut world = even_world(soaked(1.0, 1.0, 0.0), view.position);
+        falls(&mut world, mm, celsius);
+        rig.seconds = seconds;
+        rig.r.extract(&world);
+        let frame = rig.settle(view);
+        rig.no_errors();
+        frame
+    };
+    let changed = |a: &Frame, b: &Frame| (0..a.depth.len()).filter(|i| !a.same(b, *i)).count();
+    let mut raining = Vec::new();
+    for view in &views {
+        let still = shoot(view, 0.0, 12.0, 10.0);
+        // Time alone moves nothing, and neither does snow that falls.
+        for (mm, celsius, seconds) in [(0.0, 12.0, 25.3), (20.0, -5.0, 25.3)] {
+            let other = shoot(view, mm, celsius, seconds);
+            assert_eq!(changed(&still, &other), 0, "{mm} mm/h at {celsius} C");
+        }
+        let rain = [10.0, 10.4].map(|s| shoot(view, 50.0, 12.0, s));
+        raining.push((changed(&still, &rain[0]), changed(&rain[0], &rain[1])));
+    }
+    println!("pixels the rain changes, and that move in 0.4 s: {raining:?}");
+    let all = (SIZE * SIZE) as usize;
+    for (rains, moves) in &raining[..2] {
+        assert!(*rains > all / 10 && *moves > all / 10, "{raining:?}");
+    }
+    assert_eq!(raining[2], (0, 0), "what moves carries no runs");
+}
+
+/// The clipmap's bytes are shares of the model's cap: the same metres of snow look the same under
+/// any cap.
+#[test]
+fn snow_is_as_deep_as_its_metres() {
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let grey = rig.plain(MaterialParams::default());
+    rig.add_floor(0.0, 0.0, 20.0, grey);
+    let slope = Quat::from_axis_angle(Vec3::new(0.0, 0.0, 1.0), 0.35);
+    let cube = rig.cube;
+    let mut desc = InstanceDesc::new(cube, at(0.0, 0.0, 0.0));
+    (desc.rotation, desc.scale) = (slope, Vec3::new(3.0, 1.0, 3.0));
+    desc.material = grey;
+    rig.r.scene_mut().spawn(desc).expect("instance");
+    let view = camera(at(0.0, 5.0, 4.0), at(0.0, 0.0, 0.0));
+    let mut shoot = |snow_m: f32, snow_cap_m: f32| {
+        let model = WetnessModel {
+            snow_cap_m,
+            ..WetnessModel::default()
+        };
+        let desc = WeatherGridDesc::default();
+        let mut world = modelled(SurfaceWetness::new(model), desc, |_| {
+            soaked(1.0, 0.0, snow_m)
+        });
+        follow_wetness(&mut world, view.position);
+        refresh(&mut world, 768);
+        rig.r.extract(&world);
+        let frame = rig.settle(&view);
+        rig.no_errors();
+        frame
+    };
+    // A whole byte under either cap.
+    let snow_m = 15.0 / 255.0;
+    let [metre, quarter, deeper] =
+        [(snow_m, 1.0), (snow_m, 0.25), (4.0 * snow_m, 1.0)].map(|(m, cap)| shoot(m, cap));
+    let unlike = |a: &Frame, b: &Frame| (0..a.depth.len()).filter(|i| !a.same(b, *i)).count();
+    assert_eq!(unlike(&metre, &quarter), 0);
+    let differs = unlike(&metre, &deeper);
+    assert!(differs * 10 > metre.depth.len(), "{differs} pixels");
+}
+
+/// Drops fall in the frame's time, whatever the world's clock does, and the pattern comes round.
+#[test]
+fn rain_falls_at_any_time_scale() {
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let grey = rig.plain(MaterialParams::default());
+    rig.add_floor(0.0, 0.0, 20.0, grey);
+    let view = close_above(0.0, 1.0, 0.0);
+    let mut shoot = |clock: Option<(f64, f64)>, seconds: f32| {
+        let mut world = even_world(soaked(1.0, 1.0, 0.0), view.position);
+        falls(&mut world, 50.0, 12.0);
+        if let Some((game_s, scale)) = clock {
+            world.insert_resource(WorldClock::new(game_s, scale));
+        }
+        rig.r.extract(&world);
+        rig.seconds = seconds;
+        let frame = rig.settle(&view);
+        rig.no_errors();
+        frame
+    };
+    let unlike = |a: &Frame, b: &Frame| (0..a.depth.len()).filter(|i| !a.same(b, *i)).count();
+    let first = shoot(None, 10.0);
+    for clock in [(0.0, 0.0), (500.3, 1.0), (86_000.0, 120.0)] {
+        assert_eq!(unlike(&first, &shoot(Some(clock), 10.0)), 0, "{clock:?}");
+    }
+    let moved = unlike(&first, &shoot(Some((500.3, 0.0)), 10.4));
+    assert!(moved * 10 > first.depth.len(), "{moved} pixels moved");
+    // 168 s on, by the frame's own `f32`.
+    assert_eq!(unlike(&first, &shoot(None, 178.0)), 0);
+}
+
+#[test]
+fn under_a_roof_nothing_rings() {
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let grey = rig.plain(MaterialParams::default());
+    rig.add_floor(0.0, 0.0, 20.0, grey);
+    // A roof 3 m up over the west half, with puddles left under it.
+    rig.add_box(at(-4.0, 3.1, 0.0), Vec3::new(8.0, 0.2, 8.0), grey);
+    let view = close_above(0.0, 2.5, 0.0);
+    let mut shoot = |mm: f32, seconds: f32| {
+        let mut world = even_world(soaked(1.0, 1.0, 0.0), view.position);
+        falls(&mut world, mm, 12.0);
+        rig.seconds = seconds;
+        rig.r.extract(&world);
+        let frame = rig.settle(&view);
+        rig.no_errors();
+        frame
+    };
+    let still = shoot(0.0, 10.0);
+    let (mut open, mut rings) = (0, 0);
+    for seconds in [10.0, 10.5, 11.1] {
+        let rain = shoot(50.0, seconds);
+        for i in 0..still.depth.len() {
+            let [x, _] = ground_at(&view, i as u32 % SIZE, i as u32 / SIZE).unwrap();
+            if x < -0.125 {
+                assert!(rain.same(&still, i), "a ring at x {x} under the roof");
+            } else if x > 0.125 {
+                open += 1;
+                rings += usize::from(!rain.same(&still, i));
+            }
+        }
+    }
+    println!("{rings} of {open} open pixels ring");
+    assert!(rings * 10 > open);
+}
+
+// ----- what a surface takes (ENV-35) -----
+
+/// Five 1.6 m strips of ground side by side along x, one a material, seen from above.
+fn strips(rig: &mut Rig, materials: &[MaterialId]) -> View {
+    for (k, material) in materials.iter().enumerate() {
+        let x = -3.2 + 1.6 * k as f64;
+        rig.add_box(at(x, -0.5, 0.0), Vec3::new(1.6, 1.0, 9.0), *material);
+    }
+    from_above(0.0, 0.0, 8.0)
+}
+
+/// The strip pixel `i` is well inside.
+fn strip_of(view: &View, i: usize) -> Option<usize> {
+    let i = i as u32;
+    let x = (ground_at(view, i % SIZE, i / SIZE)?[0] + 4.0) / 1.6;
+    (x.fract() > 0.15 && x.fract() < 0.85).then_some(x as usize)
+}
+
+const FORCED: MaterialWeather = MaterialWeather {
+    porosity: None,
+    wets: true,
+    puddles: Some(true),
+    snow: Some(true),
+};
+
+#[test]
+fn what_a_default_material_takes_is_all_of_it() {
+    let eye = at(3.0, 4.0, 5.0);
+    let view = camera(eye, at(0.0, 0.0, -2.0));
+    let shoot = |weather: MaterialWeather, ground: SurfaceSample| {
+        let mut rig = Rig::new()?;
+        let floor = rig.plain(MaterialParams::default());
+        rig.r
+            .scene_mut()
+            .set_material_weather(floor, weather)
+            .unwrap();
+        rig.add_floor(0.0, 0.0, 200.0, floor);
+        let mut graph = Material::new(
+            "graph",
+            flat_graph(MaterialDomain::Surface, [0.7, 0.2, 0.1], 0.9),
+        );
+        graph.weather = weather;
+        let graph = rig.add_material(graph);
+        assert_eq!(rig.r.scene().material_weather(graph), Some(weather));
+        rig.add_box(at(0.0, 0.5, -2.0), Vec3::new(3.0, 1.0, 3.0), graph);
+        rig.r.extract(&even_world(ground, eye));
+        let frame = rig.settle(&view);
+        rig.no_errors();
+        Some(frame)
+    };
+    for ground in [
+        soaked(0.7, 0.0, 0.0),
+        soaked(1.0, 0.9, 0.0),
+        soaked(1.0, 0.9, 0.03),
+    ] {
+        let Some(default) = shoot(MaterialWeather::default(), ground) else {
+            return;
+        };
+        let forced = shoot(FORCED, ground).unwrap();
+        for (name, (a, b)) in CAPTURED.iter().zip(default.bytes.iter().zip(&forced.bytes)) {
+            assert!(a == b, "{ground:?}: {name}");
+        }
+    }
+}
+
+#[test]
+fn a_material_says_what_it_takes() {
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let takes: Vec<MaterialWeather> = [Some(0.0), Some(0.5), Some(1.0), None, None]
+        .into_iter()
+        .enumerate()
+        .map(|(k, porosity)| MaterialWeather {
+            porosity,
+            wets: k < 4,
+            ..MaterialWeather::default()
+        })
+        .collect();
+    let materials: Vec<MaterialId> = takes
+        .iter()
+        .map(|weather| {
+            let id = rig.plain(MaterialParams {
+                roughness: 0.9,
+                ..MaterialParams::default()
+            });
+            let scene = rig.r.scene_mut();
+            scene.set_material_weather(id, *weather).unwrap();
+            id
+        })
+        .collect();
+    let view = strips(&mut rig, &materials);
+    let dry = rig.settle(&view);
+    rig.r
+        .extract(&even_world(soaked(1.0, 0.0, 0.0), view.position));
+    let wet = rig.settle(&view);
+    rig.no_errors();
+    let w = SurfaceWeather {
+        wetness: 1.0,
+        ..SurfaceWeather::default()
+    };
+    let mut counts = [0; 5];
+    for i in 0..(SIZE * SIZE) as usize {
+        let Some(k) = strip_of(&view, i) else {
+            continue;
+        };
+        counts[k] += 1;
+        let before = dry.pixel(i);
+        wet.holds(
+            i,
+            env_wetness(before, takes[k].takes(false), w, 0.4, [0.0; 2]),
+        );
+        if k == 4 {
+            assert!(wet.same(&dry, i), "pixel {i} refuses water");
+        }
+    }
+    assert!(counts.iter().all(|n| *n > 300), "{counts:?}");
+}
+
+#[test]
+fn each_model_says_what_it_takes() {
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let game = ShadingModelDesc {
+        id: 9,
+        name: "game".into(),
+        uses_metallic_slot: true,
+        param_bits: 7,
+        lit_from_behind: false,
+        weather: ModelWeather::default(),
+        extra_gbuffer_bytes: 0,
+        wgsl: "fn game_direct(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, base: vec3<f32>, \
+               roughness: f32, slot: f32, param: u32) -> vec3<f32> { return base; }"
+            .into(),
+        direct_entry: "game_direct".into(),
+        resources: Vec::new(),
+    };
+    {
+        let mut rt = rig.runtime.lock().unwrap();
+        rt.register_shading_model(game.clone()).unwrap();
+        rt.register_shading_model(euc_materials::leaf_shading_model())
+            .unwrap();
+    }
+    let models = [
+        euc_char_render::skin_shading_model(),
+        euc_char_render::cloth_shading_model(),
+        euc_materials::leaf_shading_model(),
+        euc_char_render::eye_shading_model(),
+        game,
+    ];
+    let materials: Vec<MaterialId> = models
+        .iter()
+        .map(|m| {
+            let mut material = Material::new(
+                m.name.clone(),
+                flat_graph(MaterialDomain::Surface, [0.8, 0.5, 0.4], 0.6),
+            );
+            if m.name == "leaf" {
+                material.light_through = 0.5;
+            } else {
+                material.graph.shading_model = ShadingModelId(m.id);
+            }
+            rig.add_material(material)
+        })
+        .collect();
+    let view = strips(&mut rig, &materials);
+    let dry = rig.settle(&view);
+    for ground in [soaked(0.8, 1.0, 0.0), soaked(1.0, 1.0, 0.2)] {
+        rig.r.extract(&even_world(ground, view.position));
+        let wet = rig.settle(&view);
+        rig.no_errors();
+        let w = SurfaceWeather {
+            wetness: ground.wetness,
+            puddle: ground.puddle,
+            // Over 5 cm of the metre, so the whole of it.
+            snow: ground.snow_m,
+        };
+        let mut counts = [0; 5];
+        for i in 0..(SIZE * SIZE) as usize {
+            let Some(k) = strip_of(&view, i) else {
+                continue;
+            };
+            counts[k] += 1;
+            assert_eq!(dry.param(i).0, models[k].id, "{}", models[k].name);
+            let want = env_model_weather(
+                dry.pixel(i),
+                models[k].weather,
+                SurfaceTakes::default(),
+                w,
+                [0.0; 2],
+            );
+            wet.holds(i, want);
+            let kept =
+                |f: &Frame| [f.normal[i][0], f.normal[i][1], f.normal[i][3]].map(f32::to_bits);
+            assert_eq!(kept(&wet), kept(&dry), "{}", models[k].name);
+            assert_eq!(wet.same(&dry, i), k > 2, "{}", models[k].name);
+        }
+        assert!(counts.iter().all(|n| *n > 300), "{counts:?}");
+        assert!(dry.target(GBUFFER_EMISSIVE) == wet.target(GBUFFER_EMISSIVE));
+    }
+}
+
+#[test]
+fn what_moves_takes_no_puddle_and_no_snow() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Kind {
+        Stands,
+        Skinned,
+        Flagged,
+    }
+    let view = from_above(0.0, 0.0, 6.0);
+    let shoot = |kind: Kind, weather: MaterialWeather| {
+        let mut rig = Rig::new()?;
+        let id = rig.plain(MaterialParams {
+            roughness: 0.9,
+            ..MaterialParams::default()
+        });
+        let scene = rig.r.scene_mut();
+        scene.set_material_weather(id, weather).unwrap();
+        let mut mesh = MeshData::cube(0.5);
+        if kind == Kind::Skinned {
+            mesh.joints = vec![[0; 4]; mesh.positions.len()];
+            mesh.weights = vec![[1.0, 0.0, 0.0, 0.0]; mesh.positions.len()];
+        }
+        let device = rig.r.device().clone();
+        let meshes = rig.r.scene_mut().meshes_mut();
+        let mesh = meshes.upload(&device, &mesh).unwrap();
+        let geometry = meshes.single(mesh).unwrap();
+        let flags = if kind == Kind::Flagged { FLAG_MOVES } else { 0 };
+        let size = Vec3::new(8.0, 1.0, 8.0);
+        let thing = rig.add_flagged(geometry, at(0.0, -0.5, 0.0), size, id, flags);
+        if kind == Kind::Skinned {
+            rig.r
+                .scene_mut()
+                .set_skin(thing, &[Mat4::IDENTITY])
+                .unwrap();
+        }
+        let dry = rig.settle(&view);
+        rig.r
+            .extract(&even_world(soaked(1.0, 1.0, 0.2), view.position));
+        let wet = rig.settle(&view);
+        rig.no_errors();
+        Some((dry, wet))
+    };
+    let Some((_, stands)) = shoot(Kind::Stands, MaterialWeather::default()) else {
+        return;
+    };
+    let film = SurfaceWeather {
+        wetness: 1.0,
+        ..SurfaceWeather::default()
+    };
+    for kind in [Kind::Skinned, Kind::Flagged] {
+        let (dry, wet) = shoot(kind, MaterialWeather::default()).unwrap();
+        for i in 0..(SIZE * SIZE) as usize {
+            assert!(dry.depth[i] > 0.0);
+            let all = SurfaceTakes::default();
+            wet.holds(i, env_wetness(dry.pixel(i), all, film, 0.4, [0.0; 2]));
+            let xy = |f: &Frame| [f.normal[i][0], f.normal[i][1]].map(f32::to_bits);
+            assert_eq!(xy(&wet), xy(&dry), "{kind:?}");
+        }
+        // Told to, it takes them as a box does.
+        let (_, forced) = shoot(kind, FORCED).unwrap();
+        for i in 0..(SIZE * SIZE) as usize {
+            assert!(forced.same(&stands, i), "{kind:?} at {i}");
+        }
+    }
+}
+
+/// [`flat_tile`] with two layers in bands along x: the first alone, both alike, the second alone.
+fn banded_tile(grid: &GridDesc, layers: [TerrainLayerId; 2]) -> HeightfieldTile {
+    let cell = CellId::from_world(at(1.0, 0.0, 1.0), 0, grid);
+    let n = 129usize;
+    let mut weights = vec![[0u8; 4]; 2 * n * n];
+    for (i, w) in weights[..n * n].iter_mut().enumerate() {
+        *w = match i % n {
+            0..=5 => [255, 0, 0, 0],
+            6..=11 => [128, 128, 0, 0],
+            _ => [0, 255, 0, 0],
+        };
+    }
+    HeightfieldTile::new(TileParts {
+        cell,
+        resolution: 129,
+        spacing_m: 1.0,
+        height_scale_log2: -5,
+        height_offset_steps: -64 * 32,
+        heights: vec![64 * 32; n * n],
+        normals: vec![OctNormal16::encode(Vec3::Y); n * n],
+        weights,
+        layer_ids: layers.to_vec(),
+        holes: vec![0; 128 * 128 / 8],
+        quad_material: vec![0; 128 * 128],
+    })
+    .expect("tile")
+}
+
+#[test]
+fn terrain_layers_refuse_water_and_snow() {
+    let grid = GridDesc::new(128.0, 3, 4, 64.0).unwrap();
+    let mut ground = Terrain::new(grid);
+    let ids = [TerrainLayerId(3), TerrainLayerId(4)];
+    ground.insert_tile(banded_tile(&grid, ids)).unwrap();
+    ground
+        .set_layers(vec![
+            TerrainLayer {
+                accepts_wetness: false,
+                ..TerrainLayer::new(ids[0], "no water", [0.5, 0.4, 0.3])
+            },
+            TerrainLayer {
+                accepts_snow: false,
+                ..TerrainLayer::new(ids[1], "no snow", [0.3, 0.4, 0.5])
+            },
+        ])
+        .unwrap();
+    let terrain = |runtime: &SharedRuntime| -> Vec<Box<dyn RenderFeature>> {
+        let config = TerrainRenderConfig {
+            pool_slots: 32,
+            ..TerrainRenderConfig::default()
+        };
+        let mut feature = TerrainFeature::new(runtime.clone(), config);
+        feature.sync(&ground);
+        vec![Box::new(feature)]
+    };
+    let Some(mut rig) = Rig::with(&terrain, false) else {
+        return;
+    };
+    let view = from_above(9.0, 9.0, 17.0);
+    let dry = rig.settle(&view);
+    let sample = soaked(0.8, 0.0, 0.2);
+    rig.r.extract(&even_world(sample, view.position));
+    let wet = rig.settle(&view);
+    rig.no_errors();
+    let w = SurfaceWeather {
+        wetness: 204.0 / 255.0,
+        puddle: 0.0,
+        snow: 0.2,
+    };
+    let mut counts = [0; 3];
+    for i in 0..(SIZE * SIZE) as usize {
+        let [x, _] = ground_at(&view, i as u32 % SIZE, i as u32 / SIZE).unwrap();
+        // The first layer's share, between the bands' edges.
+        let (band, share) = match x {
+            x if x < 5.0 => (0, 1.0),
+            x if (6.0..11.0).contains(&x) => (1, 0.5),
+            x if x > 12.0 => (2, 0.0),
+            _ => continue,
+        };
+        counts[band] += 1;
+        let (model, param) = dry.param(i);
+        assert_eq!((model, param & PARAM_NO_PUDDLES), (0, 0));
+        let takes = SurfaceTakes::from_param(param);
+        assert!(
+            (1.0 - takes.water - share).abs() <= 1.0 / 14.0 + 1e-3,
+            "{x}"
+        );
+        assert!((takes.snow - share).abs() <= 1.0 / 14.0 + 1e-3, "{x}");
+        let want = env_wetness(dry.pixel(i), takes, w, 0.4, [0.0; 2]);
+        wet.holds(i, env_snow(want, takes, w, [0.0; 2]));
+    }
+    assert!(counts.iter().all(|n| *n > 500), "{counts:?}");
+    assert!(dry.target(GBUFFER_EMISSIVE) == wet.target(GBUFFER_EMISSIVE));
+}
+
+/// A 1 m cube as an impostor: its roof is a treetop facing straight up.
+fn cube_impostor() -> euc_geometry_format::impostor::Impostor {
+    use euc_geometry_build::impostor::{
+        BakeMaterial, BakeMesh, BakeSection, ImpostorBake, ImpostorSettings,
+    };
+    let mesh = MeshData::cube(0.5);
+    let sections = [BakeSection {
+        first_index: 0,
+        index_count: mesh.indices.len() as u32,
+        material: 0,
+    }];
+    let bake_mesh = BakeMesh {
+        positions: &mesh.positions,
+        normals: &mesh.normals,
+        indices: &mesh.indices,
+        sections: &sections,
+        ..BakeMesh::default()
+    };
+    let material = BakeMaterial {
+        base_color: [0.3, 0.5, 0.2, 1.0],
+        roughness: 0.8,
+        ..BakeMaterial::default()
+    };
+    let settings = ImpostorSettings {
+        frames: 8,
+        atlas_px: 512,
+        ..ImpostorSettings::default()
+    };
+    let bake = ImpostorBake::new(&bake_mesh, &[material], &settings).unwrap();
+    let frames = (0..bake.frame_count())
+        .map(|i| bake.render_frame(i))
+        .collect();
+    bake.assemble(frames).unwrap().0
+}
+
+#[test]
+fn grass_and_treetops_are_no_mirrors() {
+    let grid = GridDesc::new(128.0, 3, 4, 64.0).unwrap();
+    let mut ground = Terrain::new(grid);
+    ground
+        .insert_tile(flat_tile(&grid, TerrainLayerId(3)))
+        .unwrap();
+    let impostors = Impostors::new();
+    let tree = impostors.register(cube_impostor()).unwrap();
+    // Treetops west of x = 0, grass on the tile east of it.
+    let tops = (0..6)
+        .map(|i| ImpostorPlacement {
+            impostor: tree,
+            position: at(
+                -2.0 - f64::from(i % 2) * 2.0,
+                0.0,
+                1.0 + f64::from(i / 2) * 2.0,
+            ),
+            rotation: Quat::IDENTITY,
+            scale: Vec3::new(1.6, 1.0, 1.6),
+        })
+        .collect();
+    impostors.set_group(1, tops).unwrap();
+    let extra = |runtime: &SharedRuntime| -> Vec<Box<dyn RenderFeature>> {
+        let types = [FoliageType::new(0, "grass", FoliageTier::GroundCover, 0.25)];
+        let rules = GroundCoverRules::new(42, &types, &[ScatterRule::new(0, 16.0, 1)]).unwrap();
+        let grass = GroundCoverTypeDraw {
+            height_m: 0.5,
+            width_m: 0.1,
+            scale_range: (1.0, 1.0),
+            base_colour: [0.1, 0.5, 0.1],
+            tip_colour: [0.2, 0.7, 0.1],
+            stiffness_m_s: 4.0,
+            cull_distance_m: 0.0,
+            shadows: ShadowMode::All,
+            shape: GroundCoverShape::Mesh(0),
+            interaction: 1.0,
+        };
+        // An upright leaf whose normal, the default, is straight up. (A tuft's leans too far for a
+        // puddle.)
+        let leaf = GroundCoverMesh {
+            positions: vec![[-0.1, 0.0, 0.0], [0.1, 0.0, 0.0], [0.0, 0.5, 0.0]],
+            indices: vec![0, 1, 2],
+            ..GroundCoverMesh::default()
+        };
+        let cover = GroundCoverFeature::new(runtime.clone(), grid, rules, vec![Some(grass)])
+            .unwrap()
+            .with_meshes(vec![leaf])
+            .unwrap();
+        vec![
+            Box::new(cover),
+            Box::new(ImpostorFeature::new(impostors.clone())),
+        ]
+    };
+    let Some(mut rig) = Rig::with(&extra, false) else {
+        return;
+    };
+    rig.env.set_puddle_threshold(0.0);
+    let view = camera(at(0.0, 7.0, 9.0), at(0.0, 0.0, 3.0));
+    let mut world = even_world(soaked(1.0, 1.0, 0.0), view.position);
+    world.insert_resource(ground);
+    rig.r.extract(&world);
+    rig.settle(&view);
+    rig.r.extract(&world);
+    let wet = rig.settle(&view);
+    rig.no_errors();
+    let ids = wet.target(GBUFFER_IDS).as_chunks::<4>().0;
+    let (mut grass, mut tops) = (0, 0);
+    for (i, id) in ids.iter().enumerate() {
+        if wet.depth[i] <= 0.0 {
+            continue;
+        }
+        assert_eq!(*id, [0; 4], "nothing here is an instance");
+        assert_eq!(wet.param(i), (0, PARAM_NO_PUDDLES));
+        let up = wet.pixel(i).normal[1];
+        assert!(
+            wet.normal[i][2] >= 0.1,
+            "a mirror at {i}: {:?}",
+            wet.normal[i]
+        );
+        if up > 0.95 {
+            if i as u32 % SIZE < SIZE / 2 {
+                tops += 1;
+            } else {
+                grass += 1;
+            }
+        }
+    }
+    println!("{grass} pixels of grass and {tops} of treetops face up");
+    assert!(grass > 50 && tops > 200, "{grass} {tops}");
 }
 
 #[test]
@@ -1508,11 +2260,11 @@ impl Street {
         if depth <= 0.0 {
             return None;
         }
-        let (x, y) = (i as u32 % SHOT[0], i as u32 / SHOT[0]);
+        let (x, y) = (i as u32 % self.view.width, i as u32 / self.view.width);
         let eye = self.view.position;
         let inv = self.view.view_proj(eye).inverse().expect("invertible");
-        let ndc_x = (x as f32 + 0.5) / SHOT[0] as f32 * 2.0 - 1.0;
-        let ndc_y = 1.0 - (y as f32 + 0.5) / SHOT[1] as f32 * 2.0;
+        let ndc_x = (x as f32 + 0.5) / self.view.width as f32 * 2.0 - 1.0;
+        let ndc_y = 1.0 - (y as f32 + 0.5) / self.view.height as f32 * 2.0;
         let h = inv.mul_vec4(Vec4::new(ndc_x, ndc_y, depth, 1.0));
         let p = [h.x / h.w, h.y / h.w, h.z / h.w].map(f64::from);
         Some([eye.0.x + p[0], eye.0.y + p[1], eye.0.z + p[2]])
@@ -1545,6 +2297,11 @@ fn mean(values: impl Iterator<Item = f32>) -> f32 {
 
 /// Nits to display at `exposure`: a soft shoulder, then the sRGB curve.
 fn tonemap(radiance: &[[f32; 4]], exposure: f32) -> Image {
+    tonemap_at(SHOT, radiance, exposure)
+}
+
+/// The same for a picture of `size`.
+fn tonemap_at(size: [u32; 2], radiance: &[[f32; 4]], exposure: f32) -> Image {
     let rgba = radiance
         .iter()
         .flat_map(|px| {
@@ -1555,7 +2312,7 @@ fn tonemap(radiance: &[[f32; 4]], exposure: f32) -> Image {
             [shown(px[0]), shown(px[1]), shown(px[2]), 255]
         })
         .collect();
-    Image::new(SHOT[0], SHOT[1], rgba).expect("image")
+    Image::new(size[0], size[1], rgba).expect("image")
 }
 
 /// On a software driver, compares `image` with golden `name`, or writes it when blessing.
@@ -1640,6 +2397,46 @@ fn city_rain_golden() {
         street.rig.r.device(),
         "city_rain",
         &tonemap(&wet.hdr, EXPOSURE),
+    );
+}
+
+/// Rain at 20 mm/h on the soaked street, from as low and as near as a walker sees it: rings in the
+/// gutter's puddles and water running down a house (ENV-47).
+#[test]
+fn city_rain_falling_golden() {
+    let Some(mut street) = Street::new() else {
+        return;
+    };
+    // Twice as wide as the others: a run is 4 cm across.
+    let size = SHOT.map(|v| v * 2);
+    street.view = View::perspective(ViewId(0), at(-4.3, 1.5, -0.6), 0.9, size[0], size[1])
+        .looking_at(at(-5.0, 0.45, -3.2));
+    let mut world = street.world(soaked(1.0, 1.0, 0.0));
+    falls(&mut world, 0.0, 12.0);
+    street.rig.seconds = 100.0;
+    let still = street.shoot(Some(&world));
+    falls(&mut world, 20.0, 12.0);
+    let rain = street.shoot(Some(&world));
+    let (mut puddle, mut wall) = ([0; 2], [0; 2]);
+    for i in 0..still.depth.len() {
+        let Some(p) = street.point(&still, i) else {
+            continue;
+        };
+        let before = still.pixel(i);
+        let changed = usize::from(!still.same(&rain, i));
+        if before.normal[1] < 0.01 && p[1] > 0.5 {
+            wall = [wall[0] + 1, wall[1] + changed];
+        } else if before.roughness < 0.06 {
+            puddle = [puddle[0] + 1, puddle[1] + changed];
+        }
+    }
+    println!("changed: {puddle:?} puddle px, {wall:?} wall px");
+    assert!(puddle[1] * 10 > puddle[0] && puddle[0] > 1_000);
+    assert!(wall[1] * 10 > wall[0] && wall[0] > 1_000);
+    against_golden(
+        street.rig.r.device(),
+        "city_rain_falling",
+        &tonemap_at(size, &rain.hdr, EXPOSURE),
     );
 }
 

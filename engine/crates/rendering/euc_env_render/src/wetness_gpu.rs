@@ -6,9 +6,14 @@
 //! characters, foliage and decals have all written the G-buffer, `env.surface_copy` copies
 //! `gbuffer.albedo` and `gbuffer.normal`, and `env.surface_weather` rewrites both through the
 //! renderer's shared `env_wetness` and `env_snow` ([`SURFACE_WEATHER_WGSL`]). It writes no
-//! other target and leaves albedo's alpha alone, and it discards the sky, pixels with no water
-//! or snow on them, and pixels of a shading model other than the standard one, whose
-//! `gbuffer.normal.w` may not be metallic.
+//! other target and leaves albedo's alpha alone, and it discards the sky and pixels with no water
+//! or snow on them.
+//!
+//! How much of it a pixel takes (ENV-35) comes from its instance's material
+//! ([`euc_renderer::MaterialWeather`]), found through `gbuffer.ids` as the fog's share is, or, with
+//! no instance, from the standard model's parameter. A pixel of another shading model takes what
+//! the model's [`euc_renderer::ModelWeather`] says, and keeps its normal target's alpha, which may
+//! not be metallic: skin gets wet, and an eye or a game's own model stays as it was.
 //!
 //! A dry world draws the same bits by construction: with no clipmap, or with nothing wet in it
 //! or in the open-sky sample, no pass is added and no texture is made.
@@ -16,6 +21,13 @@
 //! Where the view has a rain occlusion map (ENV-34), what stands under open sky is at least as
 //! wet and as white as open ground at the eye, so a roof is wet over a floor the shelter mask
 //! keeps dry. The puddle byte is left alone.
+//!
+//! While rain falls at the eye (ENV-47) the same pass rings the puddles and runs water down the
+//! walls, where the rain reaches. Its clock is the frame's time, so drops fall as fast at any time
+//! scale of the world and while its clock stands; with no rain the shader takes none of it.
+//!
+//! The clipmap's snow is a share of the model's `snow_cap_m`. The pass turns it into metres, once,
+//! so the shared functions know how deep it is.
 //!
 //! The texture is a layer a clipmap level, `Rgba8Unorm`, toroidal as the clipmap is. A level's
 //! rows and its place ([`ClipCopy`]) are uploaded together, so a texel is never read at another
@@ -27,12 +39,13 @@ use std::collections::HashMap;
 use euc_ecs::World;
 use euc_math::WorldPos;
 use euc_renderer::deferred::{create_pipeline, GBUFFER_MODEL_WGSL};
-use euc_renderer::shaders::{FULLSCREEN_WGSL, VIEW_WGSL};
+use euc_renderer::shaders::{FULLSCREEN_WGSL, SCENE_WGSL, VIEW_WGSL};
 use euc_renderer::{
     rain_layout_entries, BuildContext, DebugView, GraphTextureDesc, InsertionPoint, PassKind,
     PrepareContext, RainReads, RenderError, RenderGraph, ResourceUse, TextureRead, TextureWrite,
-    UseKind, View, ViewId, ViewKind, GBUFFER_ALBEDO, GBUFFER_DEPTH, GBUFFER_EMISSIVE,
-    GBUFFER_NORMAL, RAIN_OCCLUSION_WGSL, SCENE_HDR, SURFACE_WEATHER_WGSL,
+    UseKind, View, ViewId, ViewKind, FLAG_MOVES, GBUFFER_ALBEDO, GBUFFER_DEPTH, GBUFFER_EMISSIVE,
+    GBUFFER_IDS, GBUFFER_NORMAL, RAIN_CYCLE_M, RAIN_CYCLE_S, RAIN_OCCLUSION_WGSL, SCENE_HDR,
+    SURFACE_WEATHER_WGSL,
 };
 use euc_rhi::{
     BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource, BindingType,
@@ -40,7 +53,9 @@ use euc_rhi::{
     PipelineDesc, PipelineHandle, SampleKind, ShaderStages, StoreOp, Texture, TextureDesc,
     TextureRegion, TextureUsage, ViewDimension,
 };
-use euc_weather::{WetnessClipmap, CLIPMAP_LEVELS, CLIPMAP_SIDE, CLIPMAP_TEXEL_M};
+use euc_weather::{
+    SurfaceWetness, WetnessClipmap, WetnessModel, CLIPMAP_LEVELS, CLIPMAP_SIDE, CLIPMAP_TEXEL_M,
+};
 
 use crate::wetness::{clipmap_centre, open_sky, ClipCopy, WetnessParams};
 
@@ -57,25 +72,27 @@ const NORMAL_SRC: &str = "env.surface_normal_src";
 /// whole.
 const ANCHOR_M: i64 = CLIPMAP_TEXEL_M[CLIPMAP_LEVELS - 1] as i64;
 /// `vec4`s in the `WetView` uniform.
-const WET_VIEW_VECS: usize = 3 + 2 * CLIPMAP_LEVELS;
+const WET_VIEW_VECS: usize = 4 + 2 * CLIPMAP_LEVELS;
 const WET_VIEW_BYTES: u64 = WET_VIEW_VECS as u64 * 16;
 
 const WET_VIEW_WGSL: &str = r#"
 struct WetView {
     // The anchor in whole world metres (x, z), near the eye.
     anchor: vec4<i32>,
-    // The eye from the anchor (x, z), the puddle threshold.
+    // The eye from the anchor (x, z), the puddle threshold, the eye's height on the runs' pattern.
     eye: vec4<f32>,
-    // Open ground at the eye, past the last level.
+    // Open ground at the eye, past the last level; the metres of snow a full byte stands for.
     open_sky: vec4<f32>,
+    // Rain at the eye in mm/h.
+    rain: vec4<f32>,
     // A level: the anchor's texel from the level's least one (xy) and in the torus (zw).
     place: array<vec4<i32>, 3>,
     // The texel's edge in metres, and 1 once the level is filled.
     size: array<vec4<f32>, 3>,
 };
-@group(1) @binding(0) var depth_tex: texture_depth_2d;
-@group(1) @binding(1) var<uniform> wet: WetView;
-@group(1) @binding(2) var clip_tex: texture_2d_array<f32>;
+@group(2) @binding(0) var depth_tex: texture_depth_2d;
+@group(2) @binding(1) var<uniform> wet: WetView;
+@group(2) @binding(2) var clip_tex: texture_2d_array<f32>;
 
 // The surface point of a pixel in metres from the anchor (x, z).
 fn wet_point(pos: vec4<f32>, depth: f32) -> vec2<f32> {
@@ -117,9 +134,10 @@ fn wet_at(q: vec2<f32>) -> vec3<f32> {
 "#;
 
 const SURFACE_WGSL: &str = r#"
-@group(1) @binding(3) var albedo_tex: texture_2d<f32>;
-@group(1) @binding(4) var normal_tex: texture_2d<f32>;
-@group(1) @binding(5) var emissive_tex: texture_2d<f32>;
+@group(2) @binding(3) var albedo_tex: texture_2d<f32>;
+@group(2) @binding(4) var normal_tex: texture_2d<f32>;
+@group(2) @binding(5) var emissive_tex: texture_2d<f32>;
+@group(2) @binding(6) var ids_tex: texture_2d<u32>;
 
 fn wet_oct_encode(n: vec3<f32>) -> vec2<f32> {
     let p = n.xy / (abs(n.x) + abs(n.y) + abs(n.z));
@@ -135,6 +153,50 @@ fn wet_oct_decode(e: vec2<f32>) -> vec3<f32> {
     return normalize(n);
 }
 
+// The pixel's instance: its id, 0 for none.
+fn wet_instance(px: vec2<i32>) -> u32 {
+    return textureLoad(ids_tex, px, 0).x & 0xfffffffu;
+}
+
+// Whether the instance is skinned.
+fn wet_moves(id: u32) -> bool {
+    if (id == 0u) {
+        return false;
+    }
+    let slot = id - 1u;
+    return instance_palette(slot) != NO_SKIN || (instance_flags(slot) & INSTANCE_MOVES) != 0u;
+}
+
+// What the pixel's surface takes: its material's word, or with no instance the standard model's
+// parameter. Another model keeps its parameter to itself.
+fn wet_takes(id: u32, moves: bool, model: u32, e: vec4<f32>) -> EnvSurfaceTakes {
+    if (id != 0u) {
+        return env_takes_material(material_flags(instance_material(id - 1u)), moves);
+    }
+    if (model != 0u) {
+        return env_takes_all();
+    }
+    return env_takes_param(gb_model_param(e));
+}
+
+// Metres from the GPU scene's origin of what lies at `depth` under the pixel.
+fn wet_world(pos: vec2<f32>, depth: f32) -> vec3<f32> {
+    let uv = pos * u_view.viewport.zw;
+    let ndc = vec3<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth);
+    let p = u_view.inv_view_proj * vec4<f32>(ndc, 1.0);
+    return p.xyz / p.w;
+}
+
+// The rain on the pixel: `up` is the normal of its water or its wall.
+fn wet_rain(pos: vec4<f32>, depth: f32, up: vec3<f32>, open: f32) -> EnvRain {
+    let p = wet_world(pos.xy, depth);
+    let ray = normalize(p - wet_world(pos.xy, min(depth * 2.0, 1.0) + 1e-6));
+    let wide = length(wet_world(pos.xy + vec2<f32>(1.0, 0.0), depth) - p);
+    let footprint = wide / max(abs(dot(ray, up)), 0.02);
+    let seconds = u_view.params.z - RAIN_CYCLE_S * floor(u_view.params.z / RAIN_CYCLE_S);
+    return EnvRain(wet.rain.x, open, seconds, wet.eye.w + p.y - u_view.camera_pos.y, footprint);
+}
+
 struct SurfaceOut {
     @location(0) albedo: vec4<f32>,
     @location(1) normal: vec4<f32>,
@@ -144,11 +206,28 @@ struct SurfaceOut {
 fn fs_surface_weather(@builtin(position) pos: vec4<f32>) -> SurfaceOut {
     let px = vec2<i32>(pos.xy);
     let depth = textureLoad(depth_tex, px, 0);
-    if (depth <= 0.0 || gb_model_id(textureLoad(emissive_tex, px, 0)) != 0u) {
+    if (depth <= 0.0) {
+        discard;
+    }
+    let e = textureLoad(emissive_tex, px, 0);
+    let model = gb_model_id(e);
+    let model_takes = gb_model_weather(model);
+    if (model != 0u && all(model_takes == vec3<f32>(0.0))) {
         discard;
     }
     let q = wet_point(pos, depth);
-    let v = wet_open(wet_at(q), pos, depth);
+    let id = wet_instance(px);
+    let moves = wet_moves(id);
+    let takes = wet_takes(id, moves, model, e);
+    let sky = wet_sky(pos, depth);
+    var v = wet_at(q);
+    // Where the sky is known to be open the water and the snow are at least open ground's.
+    if (sky.y > 0.5) {
+        v = vec3<f32>(max(v.x, wet.open_sky.x * sky.x), v.y, max(v.z, wet.open_sky.z * sky.x));
+    }
+    // Nothing a surface refuses is worked out, so what takes none of it keeps its bits.
+    let some = vec3<bool>(takes.water > 0.0, takes.water > 0.0, takes.snow > 0.0);
+    v = select(vec3<f32>(0.0), v, some);
     if (all(v == vec3<f32>(0.0))) {
         discard;
     }
@@ -162,14 +241,28 @@ fn fs_surface_weather(@builtin(position) pos: vec4<f32>) -> SurfaceOut {
     p.normal = wet_oct_decode(nm.xy);
     p.roughness = nm.z;
     p.metallic = nm.w;
-    let w = EnvSurfaceWeather(v.x, v.y, v.z);
-    let covered = env_puddle_cover(w.puddle, p.normal.y, wet.eye.z, cell, frac) > 0.0;
-    let o = env_snow(env_wetness(p, w, wet.eye.z, cell, frac), w);
+    let w = EnvSurfaceWeather(v.x, v.y, v.z * wet.open_sky.w);
     var out: SurfaceOut;
+    if (model != 0u) {
+        let o = env_model_weather(p, model_takes, takes, w, cell, frac);
+        out.albedo = vec4<f32>(o.albedo, albedo.a);
+        out.normal = vec4<f32>(nm.xy, o.roughness, nm.w);
+        return out;
+    }
+    let covered = takes.puddles > 0.0 && env_puddle_cover(w.puddle, p.normal.y, wet.eye.z, cell, frac) > 0.0;
+    var o = env_wetness(p, takes, w, wet.eye.z, cell, frac);
+    // What moves carries no pattern of the world's.
+    if (wet.rain.x > 0.0 && sky.x > 0.0 && !moves) {
+        let facing = select(p.normal, vec3<f32>(0.0, 1.0, 0.0), covered);
+        let rain = wet_rain(pos, depth, facing, sky.x);
+        o = env_rained(o, p.normal.y, takes, w, wet.eye.z, cell, frac, rain);
+    }
+    o = env_snow(o, takes, w, cell, frac);
     out.albedo = vec4<f32>(o.albedo, albedo.a);
-    // Only a puddle turns the normal: elsewhere its stored bits go back as they were.
+    // Only a puddle, running water and deep snow turn the normal: elsewhere its stored bits go back
+    // as they were.
     var oct = nm.xy;
-    if (covered) {
+    if (covered || any(o.normal != p.normal)) {
         oct = wet_oct_encode(o.normal);
     }
     out.normal = vec4<f32>(oct, o.roughness, o.metallic);
@@ -177,31 +270,27 @@ fn fs_surface_weather(@builtin(position) pos: vec4<f32>) -> SurfaceOut {
 }
 "#;
 
-/// With no rain map the clipmap is all there is to go by.
+/// `wet_sky`: the share of the rain that reaches the pixel, and 1 where that is known. With no rain
+/// map the clipmap is all there is to go by.
 const NO_RAIN_WGSL: &str = r#"
-fn wet_open(v: vec3<f32>, pos: vec4<f32>, depth: f32) -> vec3<f32> {
-    return v;
+fn wet_sky(pos: vec4<f32>, depth: f32) -> vec2<f32> {
+    return vec2<f32>(1.0, 0.0);
 }
 "#;
 
-/// Under open sky the water and the snow are never less than open ground's at the eye. The
-/// point is taken 0.2 m off the surface: a wall belongs to what is in front of it.
+/// The point is taken 0.2 m off the surface: a wall belongs to what is in front of it.
 const RAIN_WGSL: &str = r#"
-@group(1) @binding(6) var rain_map_tex: texture_2d<f32>;
-@group(1) @binding(7) var<uniform> rain_params: RainParams;
+@group(2) @binding(7) var rain_map_tex: texture_2d<f32>;
+@group(2) @binding(8) var<uniform> rain_params: RainParams;
 
-fn wet_open(v: vec3<f32>, pos: vec4<f32>, depth: f32) -> vec3<f32> {
-    let uv = pos.xy * u_view.viewport.zw;
-    let ndc = vec3<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth);
-    let p = u_view.inv_view_proj * vec4<f32>(ndc, 1.0);
+fn wet_sky(pos: vec4<f32>, depth: f32) -> vec2<f32> {
     let n = wet_oct_decode(textureLoad(normal_tex, vec2<i32>(pos.xy), 0).xy);
-    let q = p.xyz / p.w + 0.2 * n;
+    let q = wet_world(pos.xy, depth) + 0.2 * n;
     // Past the map nothing is known to be open, so the clipmap's shelter stands.
     if (!rain_mapped(q.xz)) {
-        return v;
+        return vec2<f32>(1.0, 0.0);
     }
-    let open = 1.0 - rain_covered(q);
-    return vec3<f32>(max(v.x, wet.open_sky.x * open), v.y, max(v.z, wet.open_sky.z * open));
+    return vec2<f32>(1.0 - rain_covered(q), 1.0);
 }
 "#;
 
@@ -217,6 +306,8 @@ fn fs_wetness_debug(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32>
 "#;
 
 struct Pipelines {
+    /// The [`euc_renderer::ShadingModelTable::generation`] the surface pipelines were made for.
+    models: u64,
     surface: PipelineHandle,
     surface_layout: BindGroupLayout,
     /// The same with a rain map to read.
@@ -228,7 +319,7 @@ struct Pipelines {
 
 impl Pipelines {
     fn new(ctx: &PrepareContext<'_>) -> Result<Self, RenderError> {
-        let layout = |label: &str, textures: usize, rain: bool| {
+        let layout = |label: &str, surface: bool, rain: bool| {
             let clip = BindingType::SampledTexture {
                 sample: SampleKind::Float { filterable: true },
                 dimension: ViewDimension::D2Array,
@@ -236,11 +327,20 @@ impl Pipelines {
             };
             let entries = [BindingType::DEPTH_2D, BindingType::UniformBuffer, clip]
                 .into_iter()
-                .chain(std::iter::repeat_n(BindingType::TEXTURE_2D, textures))
+                .chain(
+                    [
+                        BindingType::TEXTURE_2D,
+                        BindingType::TEXTURE_2D,
+                        BindingType::TEXTURE_2D,
+                        BindingType::TEXTURE_2D_UINT,
+                    ]
+                    .into_iter()
+                    .filter(|_| surface),
+                )
                 .enumerate()
                 .map(|(i, ty)| BindGroupLayoutEntry::new(i as u32, ShaderStages::FRAGMENT, ty))
                 .chain(
-                    rain_layout_entries(6, ShaderStages::FRAGMENT)
+                    rain_layout_entries(7, ShaderStages::FRAGMENT)
                         .into_iter()
                         .filter(|_| rain),
                 )
@@ -252,16 +352,20 @@ impl Pipelines {
             |mut desc: GraphicsPipelineDesc, source: &str, entry: &str, targets, group| {
                 desc.fragment = Some(ctx.shaders.stage(source, entry));
                 desc.color_targets = targets;
-                desc.layouts = vec![ctx.view_layout, group];
+                desc.layouts = vec![ctx.view_layout, ctx.scene.layout(), group];
                 create_pipeline(ctx.device, ctx.shaders, PipelineDesc::Graphics(desc))
             };
         // Albedo's alpha is the material's occlusion: never written.
         let mut albedo = ColorTarget::new(Format::Rgba8UnormSrgb);
         albedo.write_mask = 0b0111;
+        let models = ctx.scene.shading_models();
+        let model_weather = models.weather_wgsl();
         let surface_with = |label: &str, open: &str, group| {
             let source = format!(
-                "{VIEW_WGSL}{FULLSCREEN_WGSL}{GBUFFER_MODEL_WGSL}{SURFACE_WEATHER_WGSL}\
-                 {WET_VIEW_WGSL}{SURFACE_WGSL}{open}"
+                "{VIEW_WGSL}{SCENE_WGSL}{FULLSCREEN_WGSL}{GBUFFER_MODEL_WGSL}{model_weather}\
+                 {SURFACE_WEATHER_WGSL}{WET_VIEW_WGSL}\
+                 const INSTANCE_MOVES: u32 = {FLAG_MOVES}u;\n\
+                 const RAIN_CYCLE_S: f32 = {RAIN_CYCLE_S:?};\n{SURFACE_WGSL}{open}"
             );
             pipeline(
                 GraphicsPipelineDesc::new(label, ctx.shaders.stage(&source, "vs_fullscreen")),
@@ -271,15 +375,15 @@ impl Pipelines {
                 group,
             )
         };
-        let surface_layout = layout("env.surface_weather", 3, false)?;
+        let surface_layout = layout("env.surface_weather", true, false)?;
         let surface = surface_with("env.surface_weather", NO_RAIN_WGSL, surface_layout)?;
-        let under_rain_layout = layout("env.surface_weather_rain", 3, true)?;
+        let under_rain_layout = layout("env.surface_weather_rain", true, true)?;
         let under_rain = surface_with(
             "env.surface_weather_rain",
             &format!("{RAIN_OCCLUSION_WGSL}{RAIN_WGSL}"),
             under_rain_layout,
         )?;
-        let debug_layout = layout("env.wetness_debug", 0, false)?;
+        let debug_layout = layout("env.wetness_debug", false, false)?;
         let source = format!("{VIEW_WGSL}{FULLSCREEN_WGSL}{WET_VIEW_WGSL}{DEBUG_WGSL}");
         let debug = pipeline(
             GraphicsPipelineDesc::new(
@@ -292,6 +396,7 @@ impl Pipelines {
             debug_layout,
         )?;
         Ok(Self {
+            models: models.generation(),
             surface,
             surface_layout,
             under_rain,
@@ -321,6 +426,9 @@ pub(crate) struct Wetness {
     views: HashMap<ViewId, Buffer>,
     /// This frame's threshold, and whether anything draws.
     threshold: f32,
+    /// Rain at the eye in mm/h, and the metres of snow a full byte stands for.
+    rain_mmph: f32,
+    snow_cap_m: f32,
     drawing: bool,
 }
 
@@ -328,8 +436,8 @@ impl Wetness {
     /// The uses the surface pass adds to the feature's: it reads what every writer at
     /// `MaterialResolve` left, so the feature builds after them all. What it writes back there,
     /// lighting reads at its own point.
-    pub fn uses() -> [ResourceUse; 2] {
-        [GBUFFER_ALBEDO, GBUFFER_NORMAL]
+    pub fn uses() -> [ResourceUse; 3] {
+        [GBUFFER_ALBEDO, GBUFFER_NORMAL, GBUFFER_IDS]
             .map(|name| ResourceUse::new(InsertionPoint::MaterialResolve, name, UseKind::Read))
     }
 
@@ -349,6 +457,11 @@ impl Wetness {
                 [0; 3],
             ),
         };
+        self.rain_mmph = params.rain_rate_mmph;
+        self.snow_cap_m = world
+            .resource::<SurfaceWetness>()
+            .map_or_else(WetnessModel::default, |w| *w.model())
+            .snow_cap_m;
         match clipmap.filter(|_| on) {
             Some(clipmap) => self
                 .copy
@@ -386,7 +499,8 @@ impl Wetness {
             self.free(ctx.device);
             return Ok(0);
         };
-        if self.pipelines.is_none() {
+        let models = ctx.scene.shading_models().generation();
+        if self.pipelines.as_ref().is_none_or(|p| p.models != models) {
             self.pipelines = Some(Pipelines::new(ctx)?);
         }
         self.drawing = !copy.dry();
@@ -448,9 +562,15 @@ impl Wetness {
         else {
             return;
         };
-        let bytes = view_bytes(copy, view.position, self.threshold);
+        let bytes = view_bytes(
+            copy,
+            view.position,
+            self.threshold,
+            self.rain_mmph,
+            self.snow_cap_m,
+        );
         let debug_bytes = debug.then(|| bytes.clone());
-        let view_layout = ctx.view_layout;
+        let (view_layout, scene_group) = (ctx.view_layout, ctx.scene_group);
         let no_map = (pipelines.surface, pipelines.surface_layout);
         let with_map = (pipelines.under_rain, pipelines.under_rain_layout);
         let [w, h] = albedo.drawn_size();
@@ -501,7 +621,14 @@ impl Wetness {
                         pass.color_target(slot as u8, t, LoadOp::Load, StoreOp::Store);
                     }
                 }
-                let reads = [GBUFFER_DEPTH, ALBEDO_SRC, NORMAL_SRC, GBUFFER_EMISSIVE].map(|name| {
+                let reads = [
+                    GBUFFER_DEPTH,
+                    ALBEDO_SRC,
+                    NORMAL_SRC,
+                    GBUFFER_EMISSIVE,
+                    GBUFFER_IDS,
+                ]
+                .map(|name| {
                     pass.texture(name)
                         .map(|t| pass.read_texture(t, TextureRead::Sampled))
                 });
@@ -509,7 +636,7 @@ impl Wetness {
                 Box::new(move |ctx| {
                     let rain = rain.resolve(ctx);
                     let (pipeline, layout) = if rain.is_some() { with_map } else { no_map };
-                    let [Some(depth), Some(albedo), Some(normal), Some(emissive)] =
+                    let [Some(depth), Some(albedo), Some(normal), Some(emissive), Some(ids)] =
                         reads.map(|t| t.and_then(|t| ctx.texture(t)))
                     else {
                         return;
@@ -526,8 +653,9 @@ impl Wetness {
                             view_layout,
                             [BindingResource::buffer(view)],
                         );
+                        ctx.encoder.set_bind_group(1, scene_group);
                         ctx.bind_sequential(
-                            1,
+                            2,
                             "env.surface_weather",
                             layout,
                             [
@@ -537,6 +665,7 @@ impl Wetness {
                                 BindingResource::Texture(albedo),
                                 BindingResource::Texture(normal),
                                 BindingResource::Texture(emissive),
+                                BindingResource::Texture(ids),
                             ]
                             .into_iter()
                             .chain(rain.into_iter().flat_map(|(map, params)| {
@@ -583,8 +712,9 @@ impl Wetness {
                             view_layout,
                             [BindingResource::buffer(view)],
                         );
+                        ctx.encoder.set_bind_group(1, scene_group);
                         ctx.bind_sequential(
-                            1,
+                            2,
                             "env.wetness_debug",
                             layout,
                             [
@@ -636,7 +766,13 @@ impl Wetness {
 /// The `WetView` uniform for a view at `eye`. Every world texel index starts from an integer
 /// anchor within a coarse texel of the eye, worked out in `f64`, so nothing is lost far from
 /// the origin.
-fn view_bytes(copy: &ClipCopy, eye: WorldPos, threshold: f32) -> Vec<u8> {
+fn view_bytes(
+    copy: &ClipCopy,
+    eye: WorldPos,
+    threshold: f32,
+    rain_mmph: f32,
+    snow_cap_m: f32,
+) -> Vec<u8> {
     // `as` saturates far outside any world, and is 0 for a position that is not finite.
     let anchor =
         [eye.0.x, eye.0.z].map(|v| ((v / ANCHOR_M as f64).floor() as i64).saturating_mul(ANCHOR_M));
@@ -647,10 +783,11 @@ fn view_bytes(copy: &ClipCopy, eye: WorldPos, threshold: f32) -> Vec<u8> {
         from(eye.0.x, anchor[0]),
         from(eye.0.z, anchor[1]),
         threshold.to_bits(),
-        0,
+        (eye.0.y.rem_euclid(RAIN_CYCLE_M).max(0.0) as f32).to_bits(),
     ]);
     words.extend(copy.open_sky.map(|b| (f32::from(b) / 255.0).to_bits()));
-    words.push(0);
+    words.push(snow_cap_m.to_bits());
+    words.extend([rain_mmph.to_bits(), 0, 0, 0]);
     let side = i64::from(CLIPMAP_SIDE);
     for (level, texel_m) in copy.levels.iter().zip(CLIPMAP_TEXEL_M) {
         let at = anchor.map(|a| a / texel_m as i64);

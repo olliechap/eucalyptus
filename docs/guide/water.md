@@ -79,7 +79,19 @@ pace with them. The current is strongest in the middle and nothing at the banks.
 - **Bends.** Keep a bend's radius over the river's width. In one tighter than half the width the inner bank
   stands still in a point.
 - **Speed.** 0.5 m/s is a lazy river, 1.5 a brisk one, 3 a rapid. A steeper stretch is drawn rougher by
-  itself; there is no foam yet (ENV-40).
+  itself.
+- **White water** comes by itself where the water is quick for its depth: 2.2 m/s over 0.5 m is half white, 3 m/s
+  over 0.3 m all of it, and a brisk brook a metre deep not at all. A steep stretch is white too. Make rapids with
+  `width_m`, `depth_m` and `speed_mps` at the points; `WaterLook::foam` from 1 to 0 turns the white down.
+- **Rocks and piers.** Tell the river where they are and its current goes round them, on server and client alike:
+  a boat or a leaf slides past instead of through, slows in the slack behind, and there is white water before and
+  after each. Set them where the river is loaded, the same on both sides; `radius_m` is at the waterline, 0.2 to 20.
+  They stop nothing, so give each a collider and a mesh of its own. Give rocks that nearly touch as one circle.
+
+  ```rust
+  let pier = |x| RiverRock { x, z: -30.0, radius_m: 0.8 };
+  water.set_rocks(RIVER, &[pier(8.0), pier(16.0)])?;
+  ```
 - **One river, one body.** Where two bodies are put end to end a thin gap can show between them.
 
 ### The mouth
@@ -102,7 +114,8 @@ among rocks.
 ### A waterfall
 
 Two rivers with an effect between them. End the upper one at the edge, start the lower one at the
-foot, and put a particle effect or a mesh with a moving material in the drop. Do not take one river
+foot, and put a particle effect or a mesh with a moving material in the drop. The water at the foot turns
+white by itself from a drop of 10 cm, whether that is a river or a lake; a pool needs `foam: 1.0` in its look. Do not take one river
 over the edge: water is a height at each place on the ground, so a drop is a steep slope and never a
 curtain.
 
@@ -276,6 +289,11 @@ surface. An orthographic view shows lakes and rivers but no sea.
 - **The water.** `env.set_ocean_look(OceanLook { .. })` sets how much light a metre of water absorbs
   and scatters, for red, green and blue, and how rough the surface is below the smallest wave. The
   default is clear sea water; raise the absorption and the scattering for a murky one.
+- **Small waves and foam.** A sea raised by a wind (`OceanWaves::Spectrum`) also gets waves too small for a
+  boat to feel, down to 8 cm, and foam where they break: hardly any in 5 m/s of wind, about a hundredth of
+  the sea in 10, about a sixth of it near you in 20. They are only drawn, so no query knows of them and nothing has to be sent.
+  `r.env.ocean_cascades` (0 to 3, by preset) sets how many layers of them a player's machine draws. A sea made
+  from your own list of waves has neither.
 - **The bed.** Put ground under the shallows. Where nothing is behind the water it is bottomless.
 
 ## Phones and browsers
@@ -303,6 +321,45 @@ next multiple. Measured on a shared 4-vCPU container (slower than the reference 
 (`bench_water_batch_by_waves`). Keep to 12 or fewer unless a profile says you can afford more;
 many boats on a server multiply the cost.
 
+## A busier sea for less
+
+Twelve waves look sparse from a boat. A grid of short wind waves gives the sea hundreds more, and boats
+feel them, for less than twelve waves cost:
+
+```rust
+let settings = OceanSettings {
+    waves: OceanWaves::Spectrum { count: 12, /* as before */ },
+    cascade: Some(OceanCascade { res: 64 }),
+    ..settings
+};
+// Once a tick, before anything asks about the water:
+water.prepare(tick);
+```
+
+- **What it takes over.** The waves from four cells of the grid (15.6 m at 64) to 62.5 m. Those among your
+  waves give way to it, with the same energy, so the sea is no rougher. Longer swell stays as it was.
+- **Same number on every side.** The sea's height depends on `res`, so a server and its clients must use
+  the same one: send it with the sea's other settings. Read `r.env.water.cpu_fft_res` once at the start if you
+  want players' machines or your server to set it; the world never reads the setting itself.
+- **`prepare`.** Without it the answers are the same, but each call for a new tick builds the grid again.
+- **Sizes.** 32, 64, 128 or 256. Each doubling costs over four times as much a tick; 64 is the usual one.
+- **It only moves water up and down.** The current a query gives is the long waves' alone, and a sea given as
+  a list of waves (`OceanWaves::Waves`) cannot have a grid.
+- **Far away** its waves are drawn as roughness, from about 200 m off at a boat's height.
+
+## Water lower than the sea
+
+A lock, a dry dock's last metre of water or a sunken pool by the shore stands lower than the sea around it.
+Give it a lake's or pool's usual priority, which is above the sea's, and the sea is left out over it, within 255 m
+of the eye. There is nothing to turn on.
+
+- **Build a wall round it.** The sea ends at the basin's outline with a clean cut and nothing under it.
+- **A lake or a mouth that the sea has flooded** is the opposite case. Give the body the ocean body's priority
+  (`WaterBody::priority`, 0 unless you set it), and the higher of the two shows and answers.
+- **A river that ends below the sea** counts as running into it and stays under it. Let it run out into a sunken
+  pool or lake to have it seen.
+- **A dry room below the sea** is still under water to a query and to a swimmer.
+
 ## The surface from below
 
 From under the water, the surface shows the sky through a round window and mirrors the water outside it. It
@@ -312,7 +369,7 @@ first. Raise it for bright shallow water; 0 leaves the mirror black.
 ## Limits
 
 - **Only what is on the screen is mirrored** in lakes, pools and rivers, and nothing of the scene in the sea. Thick
-  volumetric fog does not dim the image. There is no foam, underwater fog or caustics.
+  volumetric fog does not dim the image. There is no underwater fog or caustics.
 - **Under the surface.** Glass and particles do not show through it. Meshes, impostors and meshlets do,
   and water never culls them. That also holds for murky water, so what lies deep under it still costs its
   drawing.
@@ -322,8 +379,6 @@ first. Raise it for bright shallow water; 0 leaves the mirror black.
   looks bent, and it moves as the camera turns. A rock about to leave the picture can have a thin bright
   outline or faint short streaks. Beside a rock farther in, single pixels along its outline can be off.
 - **Lakes and rivers that overlap.** At different heights the higher one shows, although a query may name the lower
-  one by its priority (ENV-42). Within 2 cm, the one a query names shows. A lake at the height of a calm
+  one by its priority. The sea is the exception: see "Water lower than the sea". Within 2 cm, the one a query names shows. A lake at the height of a calm
   sea can flicker against it: keep them a few centimetres apart.
-- **The sea's waves.** An FFT cascade for the open sea (ENV-33) will carry the small wind waves, so fewer
-  Gerstner waves are summed directly, and ENV-32 adds finer detail to the drawn sea. The 12-wave limits
-  are not yet met on every machine (ENV-30).
+- **The sea's waves.** The 12-wave limits are not yet met on every machine (ENV-30).

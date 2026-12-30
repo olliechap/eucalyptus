@@ -1,4 +1,4 @@
-//! Sprites lit at each pixel (VFX-17) on whatever adapter is present (lavapipe here), against
+//! Sprites lit at each pixel (VFX-17), and ribbons, beams and meshes (VFX-28), on whatever adapter is present (lavapipe here), against
 //! the CPU twin: `euc_vfx::sprite::twin`'s pixel normal, tangent frame and forward lighting at
 //! each pixel's point on the quad. No golden: every check is against a twin or another frame of
 //! the same run. Each test returns early when there is no adapter.
@@ -22,11 +22,17 @@ use euc_reflect::settings::SettingValue;
 use euc_renderer::forward_light::twin::{probe_sh, ForwardInputs};
 use euc_renderer::{View, ViewId};
 use euc_rhi::{Format, TextureDesc, TextureUsage};
+use euc_vfx::renderers::twin::{
+    beam_corners, beam_tangent, mesh_triangles, ribbon_corners, ribbon_tangent, triangle_tangent,
+};
 use euc_vfx::sprite::twin::{
     bent_normal, corner, corner_lighting, interpolate, perturb_normal, pixel_normal, quad_tangent,
     SpriteCamera, CORNERS,
 };
-use euc_vfx::{Occluder, SpawnVfx, StopMode, VfxFeature, VfxInstanceId, VfxSeed, VfxSystem};
+use euc_vfx::{
+    MeshShape, Occluder, ParticleSample, SpawnVfx, StopMode, VfxFeature, VfxInstanceId, VfxSeed,
+    VfxSystem,
+};
 
 const PIXEL: ParticleOptions = ParticleOptions {
     lighting: ParticleLighting::LitPerPixel,
@@ -728,7 +734,7 @@ fn overlapping_pixel_lit_sprites_match_the_twin() {
 #[test]
 fn low_tier_draws_per_vertex_and_a_tier_change_compiles_nothing() {
     let origin = WorldPos::ORIGIN;
-    let run = |lighting: ParticleLighting| -> Option<(Test, Vec<[f32; 4]>)> {
+    let run = |lighting: ParticleLighting, render: &str| -> Option<(Test, Vec<[f32; 4]>)> {
         // The same graph, normal map and all.
         let mut t = Test::new(
             origin,
@@ -737,46 +743,54 @@ fn low_tier_draws_per_vertex_and_a_tier_change_compiles_nothing() {
         )?;
         t.tilt("test.tier.0", [0.6, 0.0, 0.8]);
         t.set_tier("low");
-        t.spawn(&cloud(&sprite_render("test.tier.0")), CENTRE);
+        t.spawn(&cloud(render), CENTRE);
         t.frame();
         t.frame();
         let shot = t.shot();
         Some((t, shot))
     };
-    let Some((lit, lit_shot)) = run(ParticleLighting::Lit) else {
-        return;
-    };
-    assert_eq!(lit.lit_runs(), (1, 0));
-    let (mut t, low) = run(ParticleLighting::LitPerPixel).expect("second rig");
-    assert_eq!(t.lit_runs(), (1, 0));
-    assert_same_bits(&low, &lit_shot, "Low against Lit");
+    let of = |render: &str| format!("{render}material: Some(\"test.tier.0\"))");
+    for render in [
+        sprite_render("test.tier.0"),
+        of("Ribbon(blend: Alpha, "),
+        of("Beam(blend: Alpha, "),
+        of("Mesh("),
+    ] {
+        let Some((lit, lit_shot)) = run(ParticleLighting::Lit, &render) else {
+            return;
+        };
+        assert_eq!(lit.lit_runs(), (1, 0));
+        let (mut t, low) = run(ParticleLighting::LitPerPixel, &render).expect("second rig");
+        assert_eq!(t.lit_runs(), (1, 0));
+        assert_same_bits(&low, &lit_shot, "Low against Lit");
 
-    let compiled = |t: &Test| {
-        let c = t.rig.runtime.lock().unwrap().counters();
-        (c.pso_compiles, c.pso_misses, c.pso_live)
-    };
-    let before = compiled(&t);
-    let mut shots = Vec::new();
-    for (tier, pixel) in [("medium", 1), ("high", 1), ("ultra", 1), ("low", 0)] {
-        t.set_tier(tier);
-        // The first frame of the tier already draws with it, no fallback between.
-        t.frame();
-        assert_eq!(t.lit_runs(), (1, pixel), "{tier}");
-        assert_eq!(
-            t.rig.counter(MaterialFeature::NAME, "particle.fallback"),
-            0,
-            "{tier}"
-        );
-        shots.push(t.rig.read().hdr());
+        let compiled = |t: &Test| {
+            let c = t.rig.runtime.lock().unwrap().counters();
+            (c.pso_compiles, c.pso_misses, c.pso_live)
+        };
+        let before = compiled(&t);
+        let mut shots = Vec::new();
+        for (tier, pixel) in [("medium", 1), ("high", 1), ("ultra", 1), ("low", 0)] {
+            t.set_tier(tier);
+            // The first frame of the tier already draws with it, no fallback between.
+            t.frame();
+            assert_eq!(t.lit_runs(), (1, pixel), "{tier}");
+            assert_eq!(
+                t.rig.counter(MaterialFeature::NAME, "particle.fallback"),
+                0,
+                "{tier}"
+            );
+            shots.push(t.rig.read().hdr());
+        }
+        assert_eq!(compiled(&t), before, "a tier change compiled a pipeline");
+        let changed = shots[1]
+            .iter()
+            .zip(&shots[3])
+            .filter(|(a, b)| !within(**a, **b))
+            .count();
+        println!("{render}: {changed} pixels differ between High and Low");
+        assert!(changed >= 100, "{render}: {changed}");
     }
-    assert_eq!(compiled(&t), before, "a tier change compiled a pipeline");
-    let changed = shots[1]
-        .iter()
-        .zip(&shots[3])
-        .filter(|(a, b)| !within(**a, **b))
-        .count();
-    println!("{changed} pixels differ between High and Low");
-    assert!(changed >= 100, "{changed}");
 }
 
 /// D8: smoke paint is unlit on every tier, so the tier cannot change what shows through it.
@@ -836,9 +850,274 @@ fn occluding_paint_is_the_same_on_every_tier() {
     }
 }
 
-/// D4: the other renderers have no pixel part, so they draw the material as `Lit`.
+// ----- ribbons, beams and meshes (VFX-28) -----
+
+/// One twin triangle: its corners, their normals and tangents as the pixel part writes them, their
+/// uvs, and the face or segment it belongs to.
+#[derive(Clone, Copy, Debug)]
+struct Tri {
+    p: [Vec3; 3],
+    n: [Vec3; 3],
+    t: [(Vec3, f32); 3],
+    uv: [[f32; 2]; 3],
+    part: usize,
+}
+
+/// What a triangle hands the fragment at a pixel.
+struct Seen {
+    part: usize,
+    p: Vec3,
+    n: Vec3,
+    t: (Vec3, f32),
+}
+
+impl Tri {
+    /// The ways in the triangle's plane that `u` grows and `v` shrinks, from its uvs alone.
+    fn ways(&self) -> [Vec3; 2] {
+        let [e1, e2] = [self.p[1] - self.p[0], self.p[2] - self.p[0]];
+        let n = e1.cross(e2);
+        // The gradient of a value from its rises along the two edges.
+        let gradient = |c: usize| {
+            let [a, b] = [1, 2].map(|k| self.uv[k][c] - self.uv[0][c]);
+            (e2.cross(n) * a + n.cross(e1) * b) * (1.0 / n.dot(n))
+        };
+        [gradient(0), gradient(1) * -1.0].map(Vec3::normalize_or_zero)
+    }
+
+    /// The barycentric weights where a ray meets it (Moeller and Trumbore).
+    fn hit(&self, o: Vec3, d: Vec3) -> Option<[f32; 3]> {
+        let (e1, e2) = (self.p[1] - self.p[0], self.p[2] - self.p[0]);
+        let h = d.cross(e2);
+        let a = e1.dot(h);
+        if a.abs() < 1e-9 {
+            return None;
+        }
+        let s = o - self.p[0];
+        let u = s.dot(h) / a;
+        let q = s.cross(e1);
+        let v = d.dot(q) / a;
+        (u >= 0.0 && v >= 0.0 && u + v <= 1.0).then_some([1.0 - u - v, u, v])
+    }
+}
+
+/// The two triangles of a quad in `vfx_quad` order, from its corners in `CORNERS` order.
+fn quad(
+    p: [Vec3; 4],
+    n: [Vec3; 4],
+    t: [(Vec3, f32); 4],
+    uv: [[f32; 2]; 4],
+    part: usize,
+) -> [Tri; 2] {
+    [[0, 1, 2], [0, 2, 3]].map(|k| Tri {
+        p: k.map(|i| p[i]),
+        n: k.map(|i| n[i]),
+        t: k.map(|i| t[i]),
+        uv: k.map(|i| uv[i]),
+        part,
+    })
+}
+
+/// The triangle under a point of pixel `i`, `(0.5, 0.5)` its centre.
+fn under(view: &View, tris: &[Tri], i: usize, (dx, dy): (f32, f32)) -> Option<Seen> {
+    let inv = view.view_proj(WorldPos::ORIGIN).inverse().unwrap();
+    let x = (i as u32 % view.width) as f32 + dx;
+    let y = (i as u32 / view.width) as f32 + dy;
+    let ndc_x = x / view.width as f32 * 2.0 - 1.0;
+    let ndc_y = 1.0 - y / view.height as f32 * 2.0;
+    let eye = view.position.relative_to(WorldPos::ORIGIN);
+    let d = (inv.project_point(Vec3::new(ndc_x, ndc_y, 0.5)) - eye).normalize_or_zero();
+    tris.iter().find_map(|t| {
+        let w = t.hit(eye, d)?;
+        let mix = |v: [Vec3; 3]| v[0] * w[0] + v[1] * w[1] + v[2] * w[2];
+        Some(Seen {
+            part: t.part,
+            p: mix(t.p),
+            n: mix(t.n).normalize_or_zero(),
+            t: (
+                mix(t.t.map(|t| t.0)),
+                (0..3).map(|k| t.t[k].1 * w[k]).sum::<f32>().signum(),
+            ),
+        })
+    })
+}
+
+/// The pixels whose middle is a third of a pixel inside one part, and what is seen there.
+fn insides(view: &View, tris: &[Tri]) -> Vec<(usize, Seen)> {
+    (0..(view.width * view.height) as usize)
+        .filter_map(|i| {
+            let seen = under(view, tris, i, (0.5, 0.5))?;
+            [(0.17, 0.5), (0.83, 0.5), (0.5, 0.17), (0.5, 0.83)]
+                .into_iter()
+                .all(|at| under(view, tris, i, at).is_some_and(|s| s.part == seen.part))
+                .then_some((i, seen))
+        })
+        .collect()
+}
+
+/// What each renderer draws from an effect's particles, seen by `cam`; `mesh` is a mesh's shape.
+fn drawn(
+    cam: &SpriteCamera,
+    samples: &[ParticleSample],
+    render: &str,
+    mesh: Option<MeshShape>,
+) -> Vec<Tri> {
+    if let Some(shape) = mesh {
+        let s = &samples[0];
+        let front = mesh_triangles(
+            cam.position,
+            shape,
+            s.position,
+            s.velocity,
+            s.size,
+            STRETCH,
+            0.0,
+            s.age,
+            s.random,
+        );
+        // Triangles of one face share their normal's bits.
+        let mut normals: Vec<Vec3> = Vec::new();
+        return front
+            .iter()
+            .map(|t| {
+                let known = normals.iter().position(|n| *n == t.normal);
+                let part = known.unwrap_or_else(|| {
+                    normals.push(t.normal);
+                    normals.len() - 1
+                });
+                Tri {
+                    p: t.corners,
+                    n: [t.normal; 3],
+                    t: [triangle_tangent(t.normal, t.corners, t.uvs); 3],
+                    uv: t.uvs,
+                    part,
+                }
+            })
+            .collect();
+    }
+    if render.starts_with("Beam") {
+        let s = &samples[0];
+        let to_cam = (cam.position - s.position).normalize_or_zero();
+        return quad(
+            beam_corners(cam, s.position, s.velocity, s.size, 1.0),
+            [to_cam; 4],
+            [beam_tangent(cam, s.position, s.velocity); 4],
+            CORNERS.map(|q| [q[0] * 0.5 + 0.5, 0.5 - q[1] * 0.5]),
+            0,
+        )
+        .to_vec();
+    }
+    let sizes: Vec<_> = samples.iter().map(|s| (s.position, s.size)).collect();
+    let ages: Vec<_> = samples.iter().map(|s| (s.position, t_of(s))).collect();
+    (0..samples.len() - 1)
+        .flat_map(|s| {
+            let ends = CORNERS.map(|q| if q[0] < 0.0 { s } else { s + 1 });
+            let uv = [0, 1, 2, 3].map(|c| [ages[ends[c]].1, 0.5 - CORNERS[c][1] * 0.5]);
+            quad(
+                ribbon_corners(cam, &sizes, s),
+                ends.map(|k| (cam.position - samples[k].position).normalize_or_zero()),
+                ends.map(|k| ribbon_tangent(cam, &ages, k)),
+                uv,
+                s,
+            )
+        })
+        .collect()
+}
+
+fn t_of(s: &ParticleSample) -> f32 {
+    (s.age / s.lifetime.max(1e-6)).clamp(0.0, 1.0)
+}
+
+const STRETCH: f32 = 1.4;
+/// What each renderer draws one of, for `effect`: how it is spawned, its render module without its
+/// material, where from the hero's centre, and how many steps later it is looked at.
+type Shape = (&'static str, &'static str, Vec3, u32);
+/// A metre of beam, a little up from level.
+const BEAM: Shape = (
+    "SpawnBurst(at_s: 0.0, count: 1), Lifetime(min_s: 100.0, max_s: 100.0), \
+     VelocityCone(direction: (1.0, 0.3, 0.2), angle_deg: 0.0, min_mps: 1.0, max_mps: 1.0), \
+     InitSize(min_m: 0.5, max_m: 0.5)",
+    "Beam(blend: Alpha, length_s: 1.0",
+    Vec3::new(0.4, 0.0, 0.0),
+    6,
+);
+/// Two metres of trail. No particle has died, and with lifetimes this far apart a younger one can be
+/// further through its life than the one before it.
+const RIBBON: Shape = (
+    "SpawnRate(per_second: 4.0), Lifetime(min_s: 2.6, max_s: 20.0), \
+     VelocityCone(direction: (1.0, 0.1, 0.0), angle_deg: 0.0, min_mps: 1.0, max_mps: 1.0), \
+     InitSize(min_m: 0.5, max_m: 0.5)",
+    "Ribbon(blend: Alpha",
+    Vec3::new(-1.0, 0.0, 0.0),
+    132,
+);
+const SOLID: &str = "SpawnBurst(at_s: 0.0, count: 1), Lifetime(min_s: 100.0, max_s: 100.0), \
+     InitSize(min_m: 0.45, max_m: 0.45)";
+const BOX: Shape = (
+    SOLID,
+    "Mesh(shape: Box, stretch: 1.4, spin_rps: 0.0",
+    Vec3::ZERO,
+    2,
+);
+const PRISM: Shape = (
+    SOLID,
+    "Mesh(shape: Prism, stretch: 1.4, spin_rps: 0.0",
+    Vec3::ZERO,
+    2,
+);
+
+fn mesh_of(render: &str) -> Option<MeshShape> {
+    match render {
+        r if r.contains("Box") => Some(MeshShape::Box),
+        r if r.contains("Prism") => Some(MeshShape::Prism),
+        _ => None,
+    }
+}
+
+impl Test {
+    /// Spawns `shape` drawn with `material` in `color` and runs to the step it is looked at.
+    fn show(&mut self, shape: Shape, material: &str, [r, g, b, a]: [f32; 4]) -> VfxInstanceId {
+        let (modules, render, offset, steps) = shape;
+        let text = format!(
+            "(version: 1, name: \"one\", category: Ambient, bounds_m: 3.0, emitters: [(name: \"e\", \
+             max_particles: 64, modules: [{modules}, \
+             ColorOverLife(keys: [(0.0, ({r:?}, {g:?}, {b:?}, {a:?}))]), \
+             {render}, material: Some(\"{material}\"))])])"
+        );
+        let id = self.spawn(
+            &VfxSystem::from_ron(&text).expect("effect"),
+            CENTRE + offset,
+        );
+        for _ in 0..steps.div_ceil(6) {
+            self.step += 6;
+            self.rig.frame(self.step);
+        }
+        self.rig.wait();
+        self.again();
+        id
+    }
+
+    /// The same step drawn again.
+    fn again(&mut self) -> Pixels {
+        self.rig.frame(self.step);
+        self.rig.read().hdr()
+    }
+
+    fn tris(&self, id: VfxInstanceId, render: &str) -> Vec<Tri> {
+        let mut samples = self.rig.particles(id);
+        samples.sort_by_key(|s| s.serial);
+        drawn(
+            &sprite_camera(&self.rig.view),
+            &samples,
+            render,
+            mesh_of(render),
+        )
+    }
+}
+
+/// Goal: a lamp close to a ribbon, a beam or a solid with a normal map is a spot on it, where the
+/// map turns it.
 #[test]
-fn other_renderers_draw_it_per_vertex() {
+fn ribbons_beams_and_meshes_are_lit_at_each_pixel() {
     let origin = WorldPos::ORIGIN;
     let materials = vec![
         material("test.lit", ParticleLighting::Lit, Normal::Tilt),
@@ -847,28 +1126,159 @@ fn other_renderers_draw_it_per_vertex() {
     let Some(mut t) = Test::new(origin, Some(near_lamp(origin)), materials) else {
         return;
     };
-    for render in ["Ribbon(blend: Alpha", "Beam(blend: Alpha", "Mesh("] {
-        let mut shots = Vec::new();
+    let tilt = [0.48, 0.36, 0.8];
+    t.tilt("test.px.0", tilt);
+    for shape in [RIBBON, BEAM, BOX, PRISM] {
+        let render = shape.1;
+        // Clear of a solid's faces.
+        let off = match mesh_of(render) {
+            Some(_) => Vec3::new(0.25, 0.3, 0.6),
+            None => Vec3::new(0.0, 0.1, 0.25),
+        };
+        t.set_lamps(vec![Lamp {
+            at: origin.offset(CENTRE + off),
+            intensity: 1.0,
+        }]);
         let pre = t.shot();
-        for name in ["test.lit.0", "test.px.0"] {
-            let system =
-                cloud(&format!("{render}, material: Some(\"{name}\"))").replace("(,", "("));
-            let id = t.spawn(&system, CENTRE);
-            t.frame();
-            t.frame();
-            shots.push(t.shot());
-            assert_eq!(t.lit_runs(), (1, 0), "{render} {name}");
-            assert_eq!(t.rig.counter(MaterialFeature::NAME, "particle.fallback"), 0);
-            t.stop(id);
-            t.frame();
+        let id = t.show(shape, "test.px.0", COLOR);
+        assert_eq!(t.lit_runs(), (1, 1), "{render}");
+        assert_eq!(t.rig.counter(MaterialFeature::NAME, "particle.fallback"), 0);
+        let post = t.rig.read().hdr();
+        let tris = t.tris(id, render);
+        t.stop(id);
+        t.frame();
+        let id = t.show(shape, "test.lit.0", COLOR);
+        assert_eq!(t.lit_runs(), (1, 0), "{render}");
+        let lit = t.rig.read().hdr();
+        t.stop(id);
+        t.frame();
+
+        let lamps = t.lamps.lock().unwrap().clone().unwrap();
+        let light = lamp_light(&t.rig, &lamps);
+        let eye = t.rig.view.position.relative_to(origin);
+        let (mut worst, mut unlike) = (0.0f32, 0);
+        let pixels = insides(&t.rig.view, &tris);
+        for (i, seen) in &pixels {
+            let n = perturb_normal(seen.n, seen.t, tilt);
+            let l = light(seen.p, n, (eye - seen.p).normalize_or_zero());
+            let rgb = [COLOR[0], COLOR[1], COLOR[2]];
+            let want = over(pre[*i], shade(PIXEL, rgb, [0.0; 3], COLOR[3], l, 1.0));
+            assert!(
+                within(post[*i], want),
+                "{render}: pixel {i}: gpu {:?} twin {want:?}",
+                post[*i]
+            );
+            worst = worst.max(error(post[*i], want));
+            unlike += usize::from(!within(post[*i], lit[*i]));
         }
-        let drawn = pre
-            .iter()
-            .zip(&shots[0])
-            .filter(|(a, b)| !within(**b, **a))
-            .count();
-        println!("{render}: {drawn} pixels drawn");
-        assert!(drawn >= 100, "{render}: {drawn}");
-        assert_same_bits(&shots[1], &shots[0], render);
+        println!(
+            "{render}: {} pixels, worst {worst:.3} of the tolerance, {unlike} unlike Lit",
+            pixels.len()
+        );
+        assert!(pixels.len() >= 100 && unlike >= 100, "{render}");
+    }
+    assert_eq!(t.rig.r.device().take_validation_errors(), Vec::new());
+}
+
+/// With a lamp in front of a part's middle, a map that leans one way makes the side bright from
+/// which the lamp is that way, by the uvs alone, and the flipped map the other.
+fn assert_the_map_turns_it(t: &mut Test, tris: &[Tri], part: usize, what: &str) {
+    let of: Vec<&Tri> = tris.iter().filter(|tri| tri.part == part).collect();
+    let corners = of.iter().flat_map(|tri| tri.p);
+    let middle = corners.fold(Vec3::ZERO, |sum, p| sum + p) * (1.0 / (3 * of.len()) as f32);
+    let lamp = middle + of[0].n[0] * 0.15;
+    t.set_lamps(vec![Lamp {
+        at: WorldPos::ORIGIN.offset(lamp),
+        intensity: 1.0,
+    }]);
+    let pixels = insides(&t.rig.view, tris);
+    for (axis, way) in of[0].ways().into_iter().enumerate() {
+        for sign in [1.0, -1.0] {
+            let mut tilt = [0.0, 0.0, 0.8];
+            tilt[axis] = 0.6 * sign;
+            t.tilt("test.px.0", tilt);
+            let shot = t.again();
+            // The mean light of the side the map leans from, and of the other.
+            let mut sides = [(0.0, 0); 2];
+            for (i, seen) in pixels.iter().filter(|(_, seen)| seen.part == part) {
+                let side = &mut sides[usize::from((seen.p - middle).dot(way) * sign > 0.0)];
+                *side = (side.0 + luminance(shot[*i]), side.1 + 1);
+            }
+            let [bright, dark] = sides.map(|(sum, n)| sum / n as f32);
+            let enough = sides[0].1 >= 25 && sides[1].1 >= 25;
+            assert!(enough, "{what} {tilt:?}: {sides:?}");
+            assert!(bright > 1.2 * dark, "{what} {tilt:?}: {bright} {dark}");
+        }
+    }
+}
+
+#[test]
+fn a_turned_map_turns_the_light() {
+    let origin = WorldPos::ORIGIN;
+    let materials = vec![material(
+        "test.px",
+        ParticleLighting::LitPerPixel,
+        Normal::Tilt,
+    )];
+    let Some(mut t) = Test::new(origin, Some(near_lamp(origin)), materials) else {
+        return;
+    };
+    let opaque = [0.8, 0.7, 0.6, 1.0];
+    let id = t.show(BEAM, "test.px.0", opaque);
+    let tris = t.tris(id, BEAM.1);
+    assert_the_map_turns_it(&mut t, &tris, 0, "beam");
+    t.stop(id);
+
+    // The segments whose ends agree with them on which way `u` runs.
+    let id = t.show(RIBBON, "test.px.0", opaque);
+    let tris = t.tris(id, RIBBON.1);
+    let mut ways = [0, 0];
+    for part in 0..tris.len() / 2 {
+        let tri = &tris[2 * part];
+        let u = tri.ways()[0];
+        if tri.t.iter().all(|(along, _)| along.dot(u) > 0.9) {
+            let forward = tri.uv[1][0] > tri.uv[0][0];
+            ways[usize::from(forward)] += 1;
+            assert_the_map_turns_it(&mut t, &tris, part, &format!("segment {part}"));
+        }
+    }
+    println!("{ways:?} segments with u running back and forward");
+    assert!(ways[0] > 0 && ways[1] > 0, "{ways:?}");
+    t.stop(id);
+
+    for (shape, faces) in [(BOX, 6), (PRISM, 8)] {
+        let id = t.show(shape, "test.px.0", opaque);
+        let solid = mesh_of(shape.1).unwrap();
+        // Every face's own normal, turned as the particle is: seen from far off along each.
+        let s = t.rig.particles(id)[0];
+        let mut normals: Vec<Vec3> = Vec::new();
+        for way in [Vec3::new(1.0, 1.0, 1.0), Vec3::new(-1.0, -1.0, -1.0)] {
+            for turn in [
+                Vec3::ZERO,
+                Vec3::new(0.0, 0.0, -2.0),
+                Vec3::new(-2.0, 0.0, 0.0),
+            ] {
+                let eye = s.position + (way + turn * way.x) * 50.0;
+                let seen = mesh_triangles(
+                    eye, solid, s.position, s.velocity, s.size, STRETCH, 0.0, s.age, s.random,
+                );
+                for tri in seen {
+                    if !normals.contains(&tri.normal) {
+                        normals.push(tri.normal);
+                    }
+                }
+            }
+        }
+        assert_eq!(normals.len(), faces);
+        for (k, n) in normals.into_iter().enumerate() {
+            let eye = s.position + n * 0.85 + Vec3::new(0.05, 0.03, 0.04);
+            t.rig.view = View::perspective(ViewId(0), origin.offset(eye), 1.0, 128, 128)
+                .looking_at(origin.offset(s.position));
+            let tris = t.tris(id, shape.1);
+            let part = tris.iter().find(|tri| tri.n[0] == n).unwrap().part;
+            assert_the_map_turns_it(&mut t, &tris, part, &format!("{solid:?} face {k}"));
+        }
+        t.rig.view = hero_view(origin, 128);
+        t.stop(id);
     }
 }
