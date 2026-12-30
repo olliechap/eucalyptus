@@ -2501,8 +2501,9 @@ blurs). In the
 |---|---|---|---|
 | P5 | S | UI-28 | blocked: AccessKit#881 |
 
-**Goal.** The Linux screen-reader adapter leaves `zbus` 5, which gets no fix for RUSTSEC-2026-0724: one bad D-Bus message
-cuts the screen reader off from the game until a restart.
+**Goal.** The Linux screen-reader adapter leaves `zbus` 5, whose helper crates are marked unmaintained (RUSTSEC-2026-0370
+to 0372). The fault it was filed for, RUSTSEC-2026-0724, is fixed in `zbus` 5.19.1; the engine has 5.19.2 since 2026-12-30,
+which also fixes RUSTSEC-2026-0740 and 0741, and 0724 is gone from `engine/deny.toml`.
 
 **Scope.** Upgrade AccessKit once a release accepts `zbus` 6.9. That brings `zruntime`, which needs a new answer from Ollie
 first (UI-28). If none has come by 2027-01-27, the question goes back for a ruling.
