@@ -17,9 +17,10 @@
 //! keys) never reads a key that is gone; once the pair is loaded, the rest are dropped. Lighting
 //! keeps at most the pair of each cell on the GPU.
 //!
-//! An interior's `baked_lighting` (WPART-46) is an atlas for its own meshes. It is placed, read and
-//! taken away as a cell's is, as the interior comes and goes. It has no probes: what is lit by
-//! probes in a room is lit by its leaf cells', and an index with some is refused.
+//! An interior's `baked_lighting` (WPART-46) is an atlas for its own meshes and probes of its own
+//! (LGT-67, `LightingHandle::set_probe_room`), which light what is in its bounds in place of its
+//! leaf cells'. It is placed, read and taken away as a cell's is, as the interior comes and goes.
+//! Without probes, as those baked before LGT-67 are, its leaf cells' light the room.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -29,7 +30,8 @@ use euc_ecs::World;
 use euc_lighting::time_keys::{held_key_blend, KeyBlend};
 use euc_lighting::{
     BakedCellLighting, BakedChannelLight, BakedKeyLighting, LightKey, LightingHandle, LightmapId,
-    LightmapReceiver, ProbeCellDesc, BAKED_LIGHTING_KEY_NAME, BAKED_LIGHTING_NAME,
+    LightmapReceiver, ProbeCellDesc, ProbeRoomDesc, ProbeVolume, BAKED_LIGHTING_KEY_NAME,
+    BAKED_LIGHTING_NAME,
 };
 use euc_math::Vec3;
 use euc_renderer::InstanceId;
@@ -97,6 +99,59 @@ impl Place {
         match self {
             Place::Cell(cell) => statics.instance(cell, None, index),
             Place::Interior(interior, _) => statics.interior_instance(interior, index),
+        }
+    }
+
+    /// Places its probes in lighting; false where it cannot.
+    fn place_probes<B: AsRef<[u8]>>(
+        self,
+        lighting: &LightingHandle,
+        manifest: &WorldManifest<B>,
+        keys: Vec<Vec3>,
+        points: Vec<LightKey>,
+    ) -> bool {
+        match self {
+            Place::Cell(cell) => {
+                let bounds = cell.bounds(manifest.grid());
+                let desc = ProbeCellDesc {
+                    footprint_min: bounds.min,
+                    footprint_max: bounds.max,
+                    keys,
+                    points,
+                };
+                lighting.set_probe_cell(cell.to_bits(), desc).is_ok()
+            }
+            Place::Interior(interior, _) => {
+                manifest.find_interior(interior).is_some_and(|record| {
+                    let desc = ProbeRoomDesc {
+                        bounds_min: record.bounds.min,
+                        bounds_max: record.bounds.max,
+                        keys,
+                        points,
+                    };
+                    lighting.set_probe_room(interior.0.into(), desc).is_ok()
+                })
+            }
+        }
+    }
+
+    fn set_probe_key(
+        self,
+        lighting: &LightingHandle,
+        key: usize,
+        volume: Option<ProbeVolume>,
+    ) -> Result<(), String> {
+        match self {
+            Place::Cell(cell) => lighting.set_probe_cell_key(cell.to_bits(), key, volume),
+            Place::Interior(room, _) => lighting.set_probe_room_key(room.0.into(), key, volume),
+        }
+        .map_err(|e| e.to_string())
+    }
+
+    fn remove_probes(self, lighting: &LightingHandle) {
+        match self {
+            Place::Cell(cell) => lighting.remove_probe_cell(cell.to_bits()),
+            Place::Interior(interior, _) => lighting.remove_probe_room(interior.0.into()),
         }
     }
 
@@ -271,7 +326,6 @@ impl WorldBakedLighting {
             }
         }
         // Cells that came.
-        let grid = *partition.manifest().grid();
         for (place, staged) in &state.staged {
             if !staged.wanted || state.live.contains_key(place) {
                 continue;
@@ -289,17 +343,9 @@ impl WorldBakedLighting {
                 .enumerate()
                 .map(|(i, l)| lights(l).unwrap_or_else(|| unknown_light(i)))
                 .collect();
-            // An interior's index has none: it was refused otherwise.
-            let cell = place.cell();
             let probes = index.probes.is_some_and(|p| {
-                let bounds = cell.bounds(&grid);
-                let desc = ProbeCellDesc {
-                    footprint_min: bounds.min,
-                    footprint_max: bounds.max,
-                    keys: index.keys.clone(),
-                    points: points[..p.shadow_points as usize].to_vec(),
-                };
-                lighting.set_probe_cell(cell.to_bits(), desc).is_ok()
+                let points = points[..p.shadow_points as usize].to_vec();
+                place.place_probes(lighting, partition.manifest(), index.keys.clone(), points)
             });
             let atlas = index.lightmap.as_ref().and_then(|l| {
                 lighting
@@ -330,7 +376,6 @@ impl WorldBakedLighting {
         let mut reading: usize = state.live.values().map(|l| l.reads.len()).sum();
         let budget = settings.stream_key_reads.max(1) as usize;
         for (place, live) in &mut state.live {
-            let bits = place.cell().to_bits();
             let all = vec![true; live.index.keys.len()];
             let mut pair = held_key_blend(
                 live.held,
@@ -358,7 +403,7 @@ impl WorldBakedLighting {
                     IoPoll::Ready(bytes) => {
                         live.reads.remove(&key);
                         reading -= 1;
-                        match hand_over(bits, key, &bytes, live, lighting) {
+                        match hand_over(*place, key, &bytes, live, lighting) {
                             Ok(()) => {
                                 live.loaded[key] = true;
                                 state.counters.read_done += 1;
@@ -392,7 +437,7 @@ impl WorldBakedLighting {
             if ready {
                 for key in 0..live.loaded.len() {
                     if live.loaded[key] && !wanted.contains(&key) {
-                        drop_key(bits, key, live, lighting);
+                        drop_key(*place, key, live, lighting);
                         state.counters.dropped += 1;
                     }
                 }
@@ -503,7 +548,7 @@ impl WorldBakedLighting {
 
 /// Decodes a key's payload and hands its halves to lighting.
 fn hand_over(
-    bits: u64,
+    place: Place,
     key: usize,
     bytes: &[u8],
     live: &Live,
@@ -515,9 +560,7 @@ fn hand_over(
     }
     live.index.check_key(&decoded).map_err(|e| e.to_string())?;
     if live.probes {
-        lighting
-            .set_probe_cell_key(bits, key, decoded.probes)
-            .map_err(|e| e.to_string())?;
+        place.set_probe_key(lighting, key, decoded.probes)?;
     }
     if let Some(atlas) = live.atlas {
         lighting
@@ -527,9 +570,9 @@ fn hand_over(
     Ok(())
 }
 
-fn drop_key(bits: u64, key: usize, live: &mut Live, lighting: &LightingHandle) {
+fn drop_key(place: Place, key: usize, live: &mut Live, lighting: &LightingHandle) {
     if live.probes {
-        let _ = lighting.set_probe_cell_key(bits, key, None);
+        let _ = place.set_probe_key(lighting, key, None);
     }
     if let Some(atlas) = live.atlas {
         let _ = lighting.set_lightmap_key(atlas, key, None);
@@ -551,7 +594,7 @@ fn take_out(
         counters.read_cancelled += 1;
     }
     if live.probes {
-        lighting.remove_probe_cell(place.cell().to_bits());
+        place.remove_probes(lighting);
     }
     if let Some(atlas) = live.atlas {
         lighting.remove_lightmap(atlas);
@@ -589,15 +632,11 @@ impl BakedLightingKind {
 
 /// The index in `bytes`, loaded for `cell` or an interior it hosts.
 fn decode(cell: CellId, bytes: &[u8]) -> Result<BakedCellLighting, WorldError> {
-    BakedCellLighting::decode(bytes).map_err(|e| refused(cell, e.to_string()))
-}
-
-fn refused(cell: CellId, reason: String) -> WorldError {
-    WorldError::PayloadDecode {
+    BakedCellLighting::decode(bytes).map_err(|e| WorldError::PayloadDecode {
         cell,
         kind: BAKED_LIGHTING_NAME,
-        reason,
-    }
+        reason: e.to_string(),
+    })
 }
 
 impl CellPayloadKind for BakedLightingKind {
@@ -654,10 +693,6 @@ impl CellPayloadKind for BakedLightingKind {
         _world: &mut World,
     ) -> Result<(), WorldError> {
         let index = decode(host, bytes)?;
-        if index.probes.is_some() {
-            let why = "an interior's index has probes; a room is lit by its leaf cells'";
-            return Err(refused(host, format!("interior {}: {why}", interior.0)));
-        }
         let place = Place::Interior(interior, host);
         self.baked.lock().stage(place, index);
         Ok(())

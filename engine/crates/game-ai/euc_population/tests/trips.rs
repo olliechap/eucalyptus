@@ -1006,6 +1006,87 @@ fn the_same_with_workers() {
     });
 }
 
+/// A town of 400 junctions with a street apart from it, 100 cars on trips and 20 that are sent to that
+/// street: the hash of each tick, and the longest wait for a plan in ticks, of the 100 and of the 20.
+fn others_and_a_street_apart(backwards: bool) -> (Vec<u64>, [u32; 2]) {
+    let mut r = grid(20, 100.0);
+    r.street(
+        End::Open(600.0, -200.0),
+        End::Open(1_200.0, -200.0),
+        TWO_WAY,
+    );
+    let again = Again {
+        side: 20,
+        ..Again::default()
+    };
+    // However far they go, they stay alive.
+    let mut rules = anywhere();
+    rules.distances.minimal_m = 5_000.0;
+    let mut town = Town::new(r.graph(), rules, again.clone());
+    town.sources(everywhere(950.0, 950.0));
+    let place = |id: u64| {
+        let (row, x) = (id / 10, 150.0 + 100.0 * (id % 10) as f64);
+        at(x, 100.0 * row as f64 + 1.75)
+    };
+    let mut ids: Vec<u64> = (0..120).collect();
+    if backwards {
+        ids.reverse();
+    }
+    for id in &ids {
+        town.add(record(*id, 1, place(*id), 3));
+    }
+    for _ in 0..2 * SECOND {
+        town.populate();
+    }
+    assert_eq!(town.live().len(), 120);
+    for id in &ids {
+        let to = if *id < 100 {
+            again.next(*id, 0)
+        } else {
+            at(900.0, -205.0)
+        };
+        send(&mut town, *id, to);
+    }
+    let mut waits = [0u32; 120];
+    let mut longest = [0; 2];
+    let mut had_plan = [false; 120];
+    let hashes = (0..10 * MINUTE).map(|_| {
+        town.populate();
+        for id in 0..120 {
+            let of = id as usize;
+            let now = trip(&town, id);
+            let waits_now = now.is_some_and(|t| t.junctions_left.is_none());
+            waits[of] = if waits_now { waits[of] + 1 } else { 0 };
+            had_plan[of] |= now.is_some_and(|t| t.junctions_left.is_some());
+            let group = &mut longest[usize::from(id >= 100)];
+            *group = waits[of].max(*group);
+        }
+        town.flow().state_hash()
+    });
+    let hashes = hashes.collect();
+    assert!(had_plan[..100].iter().all(|had| *had));
+    let ended = again.ended.lock().unwrap();
+    let gave_up = (100..120).filter(|id| ended.get(id).is_some_and(|e| e[1] > 0));
+    assert_eq!(gave_up.count(), 20);
+    assert!((0..100).all(|id| ended.get(&id).is_none_or(|e| e[1] == 0)));
+    (hashes, longest)
+}
+
+#[test]
+fn others_plan_meanwhile() {
+    let runs = Mutex::new(Vec::new());
+    side_by_side(&[false, true], |backwards| {
+        let run = others_and_a_street_apart(backwards);
+        runs.lock().unwrap().push(run);
+    });
+    let runs = runs.into_inner().unwrap();
+    let longest = runs[0].1.map(|ticks| ticks as f32 / HZ as f32);
+    println!("the longest wait for a plan: {longest:?} s");
+    assert!(longest[0] <= 60.0);
+    let differs = runs[0].0.iter().zip(&runs[1].0).position(|(a, b)| a != b);
+    assert_eq!(differs, None);
+}
+
 /// Three rows of streets along x with one car on the first, and its chunks to take out and put
 /// back.
 fn long_streets() -> (Town, Told, Vec<LaneChunk>) {

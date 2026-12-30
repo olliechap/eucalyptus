@@ -21,6 +21,8 @@ mod slab;
 const WORLD: AssetId = AssetId(0xe0c4_1157);
 /// The room with a lightmapped slab, over cell (9, 8).
 const ROOM: InteriorId = InteriorId(1);
+/// The room with nothing in it, over cell (10, 8).
+const LOFT: InteriorId = InteriorId(2);
 
 fn cell(x: u32) -> CellId {
     CellId::new(0, x, 8, 0).unwrap()
@@ -242,15 +244,15 @@ fn a_cooked_folder_is_baked_and_listed() {
     let bake = bake_text(&[DAY], "");
     let report = folder.bake(&bake, &[]).unwrap();
     let after = folder.files();
-    // Three leaves' index and key, and the room's; the loft has no lightmapped mesh.
-    assert_eq!(listed(&report), (8, 0));
+    // Three leaves' index and key, the room's, and the loft's: its probes, without a mesh.
+    assert_eq!(listed(&report), (10, 0));
     let lines = report.lines();
     let [.., said, total] = lines.as_slice() else {
         panic!("{lines:?}")
     };
     assert_eq!(
         said,
-        "listed 8 payloads in the world's manifest, removed 0 files"
+        "listed 10 payloads in the world's manifest, removed 0 files"
     );
     assert!(total.starts_with("light bake: 3 cells"), "{lines:?}");
     let (old, new) = (manifest(&before), manifest(&after));
@@ -266,6 +268,12 @@ fn a_cooked_folder_is_baked_and_listed() {
     ] {
         expected.insert(asset, Place::Room(ROOM));
     }
+    for asset in [
+        interior_baked_lighting_asset(WORLD, LOFT),
+        interior_baked_lighting_key_asset(WORLD, LOFT, 0),
+    ] {
+        expected.insert(asset, Place::Room(LOFT));
+    }
     let places: BTreeMap<_, _> = found.iter().map(|(id, (place, _))| (*id, *place)).collect();
     assert_eq!(places, expected);
     for (asset, (_, record)) in &found {
@@ -279,7 +287,7 @@ fn a_cooked_folder_is_baked_and_listed() {
     }
 
     let again = folder.bake(&bake, &[]).unwrap();
-    assert_eq!(listed(&again), (8, 0));
+    assert_eq!(listed(&again), (10, 0));
     let total = again.lines().pop().unwrap();
     assert!(total.contains(" 0 baked"), "{total}");
     assert!(folder.files() == after, "a second run changes nothing");
@@ -358,13 +366,13 @@ fn one_cell_replaces_only_its_own() {
 fn payloads_that_are_no_more_lose_their_files() {
     let folder = Folder::cooked("fewer");
     let two = folder.bake(&bake_text(&[DAY, EVENING], ""), &[]).unwrap();
-    assert_eq!(listed(&two), (12, 0));
+    assert_eq!(listed(&two), (15, 0));
     // Named like a payload, and listed by nobody.
     let stray = format!("{:032x}.mblk", 0x57a7);
     std::fs::write(folder.world().join(&stray), b"mine").unwrap();
     let before = folder.files();
     let one = folder.bake(&bake_text(&[DAY], ""), &[]).unwrap();
-    assert_eq!(listed(&one), (8, 4));
+    assert_eq!(listed(&one), (10, 5));
     let after = folder.files();
     assert!(after.contains_key(&stray));
     let gone: BTreeSet<_> = before
@@ -376,12 +384,13 @@ fn payloads_that_are_no_more_lose_their_files() {
         .map(|x| baked_lighting_key_asset(WORLD, cell(x), 1))
         .into();
     second.insert(interior_baked_lighting_key_asset(WORLD, ROOM, 1));
+    second.insert(interior_baked_lighting_key_asset(WORLD, LOFT, 1));
     let second: BTreeSet<_> = second
         .iter()
         .map(|asset| format!("{:032x}.mblk", asset.0))
         .collect();
     assert_eq!(gone, second);
-    assert_eq!(lighting(&manifest(&after)).len(), 8);
+    assert_eq!(lighting(&manifest(&after)).len(), 10);
 }
 
 #[test]
@@ -392,8 +401,9 @@ fn the_world_cook_says_what_it_drops() {
     folder.bake(&bake, &[]).unwrap();
     let before = folder.files();
     let report = folder.hlod(&world);
-    assert_eq!((report.lighting_dropped, report.shelter_dropped), (8, 0));
-    let line = "the new manifest leaves out 8 baked lighting payloads: run `eucalyptus-cook light \
+    assert_eq!((report.lighting_dropped, report.shelter_dropped), (10, 0));
+    let line =
+        "the new manifest leaves out 10 baked lighting payloads: run `eucalyptus-cook light \
                 bake --list` again";
     assert!(
         report.lines().iter().any(|l| l == line),
@@ -468,7 +478,7 @@ fn masks_and_baked_lighting_keep_each_other() {
     let mask_last = folder.files();
     assert!(mask_first == mask_last, "either order, the same folder");
     let both = manifest(&mask_last);
-    assert_eq!(lighting(&both).len(), 8);
+    assert_eq!(lighting(&both).len(), 10);
     let at = both.find(cell(8)).unwrap();
     assert!(both.payloads(&at).any(|payload| payload == mask));
 }

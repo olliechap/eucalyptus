@@ -8,7 +8,7 @@ use std::hash::BuildHasherDefault;
 
 use euc_math::{Vec3, WorldPos};
 
-use crate::geom::{centroid, dist_xz, side};
+use crate::geom::{centroid, closest_on_segment, dist_xz, side};
 use crate::{LinkId, NavLayer, NavLinkKind, NavMesh, PathFailure, PathGoal, PolyRef, QueryFilter};
 
 /// Polygons a single path search may hold.
@@ -894,7 +894,10 @@ fn funnel(start: Vec3, portals: &[(Vec3, Vec3)]) -> Vec<Vec3> {
     let mut points = vec![start];
     let (mut apex, mut left, mut right) = (start, start, start);
     let (mut left_i, mut right_i) = (0usize, 0usize);
-    let mut i = 0;
+    // Who stands on a portal is through it. Its two ends lie in opposite directions from there, which
+    // is no funnel, and gives a way by way of both.
+    let on = |(l, r): &(Vec3, Vec3)| dist_xz(closest_on_segment(*l, *r, start).0, start) < 1e-3;
+    let mut i = portals.iter().take_while(|p| on(p)).count();
     let mut guard = 0;
     while i < portals.len() && guard < portals.len() * 4 + 16 {
         guard += 1;
@@ -1071,8 +1074,12 @@ impl PathCorridor {
         else {
             return CorridorEvent::Invalidated;
         };
+        let before = self.polys.first().copied();
         self.merge_start(&visited);
         self.pos = moved;
+        if self.polys.first().copied() != before {
+            self.cut_across(mesh, filter);
+        }
         if self.steps.is_empty() && dist_xz(self.target.relative_to(self.pos), Vec3::ZERO) < 0.25 {
             CorridorEvent::ReachedGoal
         } else {
@@ -1098,6 +1105,49 @@ impl PathCorridor {
         steps.extend_from_slice(&self.steps[j..]);
         self.polys = polys;
         self.steps = steps;
+    }
+
+    /// Leaves out the way back into the corridor where the polygon that the agent slid into, past a
+    /// corner, also borders a later one of it and that way is shorter. Without it the agent walks
+    /// back to the corner it has just passed. A cut never leads over dearer ground than the cheapest
+    /// that it leaves out: the search may have gone round it.
+    fn cut_across(&mut self, mesh: &NavMesh, filter: &QueryFilter) {
+        /// How many polygons of the corridor it looks at.
+        const CUT_POLYS: usize = 8;
+        let cost = |p: &PolyRef| filter.cost(mesh.area_at(*p));
+        // As far as the goal or the next link's start. What lies between the two ways may make the
+        // one that is shorter up to some polygon on it the longer one.
+        let (limit, end) = match self.next_link() {
+            None => (self.polys.len(), self.target),
+            Some((i, link, reverse)) => match mesh.link_ends(link) {
+                Some((_, a, _, b)) => (i + 1, if reverse { b } else { a }),
+                None => return,
+            },
+        };
+        let end = end.relative_to(self.pos);
+        let long = |polys: &[PolyRef]| -> f64 {
+            let steps = vec![CorridorStep::Portal; polys.len() - 1];
+            let way = straight_path(mesh, self.pos, polys, &steps, Vec3::ZERO, end, usize::MAX);
+            way.windows(2).map(|w| w[0].pos.distance(w[1].pos)).sum()
+        };
+        for k in (2..limit.min(CUT_POLYS)).rev() {
+            if portal(mesh, self.pos, self.polys[0], self.polys[k]).is_none() {
+                continue;
+            }
+            let cheapest = self.polys[1..k]
+                .iter()
+                .map(cost)
+                .fold(f32::INFINITY, f32::min);
+            if cost(&self.polys[0]).max(cost(&self.polys[k])) > cheapest {
+                continue;
+            }
+            let cut = [&self.polys[..1], &self.polys[k..limit]].concat();
+            if long(&cut) < long(&self.polys[..limit]) {
+                self.polys.drain(1..k);
+                self.steps.drain(1..k);
+                return;
+            }
+        }
     }
 
     /// Takes a shortcut when the mesh is open in a straight line from the agent to `towards`.

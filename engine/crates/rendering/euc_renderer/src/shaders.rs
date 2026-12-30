@@ -1511,6 +1511,10 @@ const FWD_PROBES_PAGED: u32 = 32u;
 const FWD_PAGE_HEADER: u32 = 3u;
 const FWD_PAGE_SEAMS: u32 = 1u;
 const FWD_NO_PAGE: u32 = 0xffffffffu;
+const FWD_ROOMS_PER_CELL: u32 = 16u;
+// How far a room's box is drawn in, and how far in front of a surface the box is looked for.
+const FWD_ROOM_INSET_M: f32 = 0.05;
+const FWD_ROOM_FRONT_M: f32 = 0.1;
 const FWD_CHANNEL_SUN: u32 = 0xffffffffu;
 const FWD_KIND_SPOT: u32 = 1u;
 const FWD_KIND_QUAD: u32 = 2u;
@@ -1766,6 +1770,16 @@ struct ForwardDirect {
 // streamed cell's page; a page is FWD_PAGE_HEADER entries (its probe (0, 0, 0) relative to the
 // table's corner and spacing; the bits of its dims and flags; the bits of what each shadow
 // channel holds), then its probes. The renderer's forward_light::twin reads it term for term.
+
+// The normal of the surface that is lit, for fwd_own_page: fwd_direct and fwd_ambient_irradiance
+// set it; zero where nothing has one.
+var<private> fwd_probe_normal: vec3<f32>;
+// What fwd_own_page found last, and for what.
+var<private> fwd_own_known: bool;
+var<private> fwd_own_q: vec3<f32>;
+var<private> fwd_own_normal: vec3<f32>;
+var<private> fwd_own_found: u32;
+
 fn fwd_page_at(q: vec3<f32>) -> u32 {
     let cell = fwd_view_light.probe_origin.w;
     let t = floor(q.xz / cell);
@@ -1778,6 +1792,50 @@ fn fwd_page_at(q: vec3<f32>) -> u32 {
         return FWD_NO_PAGE;
     }
     return bitcast<u32>(fwd_probes[i].x);
+}
+// The page that a read at q (relative to the table's corner) begins with (LGT-67): the first room
+// of its leaf cell's list that holds it, else the cell's own. A room holds what is in its box drawn
+// in a little, and what stands on a surface that faces into the box: a wall's face may lie in the
+// box's side, and the position alone does not tell its two sides apart.
+fn fwd_find_own_page(q: vec3<f32>) -> u32 {
+    let t = floor(q.xz / fwd_view_light.probe_origin.w);
+    let dims = fwd_view_light.probe_dims;
+    if (t.x < 0.0 || t.y < 0.0 || t.x >= f32(dims.x) || t.y >= f32(dims.z)) {
+        return FWD_NO_PAGE;
+    }
+    let i = u32(t.y) * dims.x + u32(t.x);
+    if (i >= arrayLength(&fwd_probes)) {
+        return FWD_NO_PAGE;
+    }
+    let entry = bitcast<vec4<u32>>(fwd_probes[i]);
+    let faces = any(fwd_probe_normal != vec3<f32>(0.0));
+    let front = q + fwd_probe_normal * FWD_ROOM_FRONT_M;
+    for (var k = 0u; k < min(entry.z, FWD_ROOMS_PER_CELL); k = k + 1u) {
+        let at = entry.y + 2u * k;
+        if (at + 2u > arrayLength(&fwd_probes)) {
+            break;
+        }
+        let lo = fwd_probes[at];
+        let hi = fwd_probes[at + 1u].xyz;
+        let inset = vec3<f32>(FWD_ROOM_INSET_M);
+        let holds = all(q >= lo.xyz + inset) && all(q <= hi - inset);
+        if (holds || (faces && all(front >= lo.xyz) && all(front <= hi))) {
+            return bitcast<u32>(lo.w);
+        }
+    }
+    return entry.x;
+}
+
+// fwd_find_own_page, looked up once for a point and its normal: a surface is read for its light and
+// for the shadow of each light that the probes hold.
+fn fwd_own_page(q: vec3<f32>) -> u32 {
+    if (!fwd_own_known || any(fwd_own_q != q) || any(fwd_own_normal != fwd_probe_normal)) {
+        fwd_own_found = fwd_find_own_page(q);
+        fwd_own_q = q;
+        fwd_own_normal = fwd_probe_normal;
+        fwd_own_known = true;
+    }
+    return fwd_own_found;
 }
 fn fwd_page_dims(page: u32) -> vec3<u32> {
     return bitcast<vec4<u32>>(fwd_probes[page + 1u]).xyz;
@@ -1861,7 +1919,7 @@ fn fwd_page_sh(page: u32, q: vec3<f32>) -> array<vec4<f32>, 9> {
 fn fwd_paged_sh(p: vec3<f32>) -> array<vec4<f32>, 9> {
     var total: array<vec4<f32>, 9>;
     let q = p - fwd_view_light.probe_origin.xyz;
-    let own = fwd_page_at(q);
+    let own = fwd_own_page(q);
     if (own == FWD_NO_PAGE) {
         return total;
     }
@@ -1902,7 +1960,7 @@ fn fwd_paged_sh(p: vec3<f32>) -> array<vec4<f32>, 9> {
 // without a channel for it or without a valid probe near p, and where no page covers p.
 fn fwd_paged_visibility(p: vec3<f32>, code: u32) -> f32 {
     let q = p - fwd_view_light.probe_origin.xyz;
-    let own = fwd_page_at(q);
+    let own = fwd_own_page(q);
     if (own == FWD_NO_PAGE || code == 0u) {
         return 1.0;
     }
@@ -1995,6 +2053,7 @@ fn fwd_probe_sun(p: vec3<f32>) -> f32 {
 // Each times n.l.
 fn fwd_direct(p: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pixel: vec2<f32>, base: vec3<f32>, roughness: f32, metallic: f32) -> ForwardDirect {
     var out: ForwardDirect;
+    fwd_probe_normal = n;
     let view_depth = fwd_view_distance(p);
     let phi = fwd_ign(pixel, 3.0) * 2.0 * FWD_PI;
     let dirs = min(fwd_light.counts.x, 4u);
@@ -2136,6 +2195,7 @@ fn fwd_reflection_from(sh: array<vec4<f32>, 9>, d: vec3<f32>, roughness: f32) ->
     return mix(fwd_light.sky_down.rgb, fwd_light.sky_up.rgb, refl_sky_share(d.y, roughness));
 }
 fn fwd_ambient_irradiance(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    fwd_probe_normal = n;
     return fwd_irradiance_from(fwd_probe_sh(p), n);
 }
 fn fwd_ambient_radiance(p: vec3<f32>, d: vec3<f32>) -> vec3<f32> {
