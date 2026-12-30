@@ -59,7 +59,7 @@ disallowed_methods = "allow"
 disallowed_types = "allow"
 
 [[test]]
-name = "materials"
+name = "ui_materials"
 required-features = ["materials"]
 
 [[test]]

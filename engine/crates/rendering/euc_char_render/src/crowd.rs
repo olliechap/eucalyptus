@@ -44,7 +44,7 @@ use euc_math::{Quat, Vec3, WorldPos};
 use euc_renderer::mesh::{SKINNED_STRIDE, SKINNED_TANGENT_OFFSET};
 use euc_renderer::{
     GeometryId, GpuScene, InstanceDesc, InstanceId, InstanceOverrides, Mat4Ext, MaterialId,
-    MeshData, RenderError, View, ViewId, ViewKind, FLAG_HIDDEN, FLAG_USER_ALL,
+    MeshData, RenderError, View, ViewId, ViewKind, FLAG_HIDDEN, FLAG_MOVES, FLAG_USER_ALL,
     MATERIAL_FLAG_TRANSLUCENT,
 };
 use euc_rhi::{
@@ -1242,7 +1242,7 @@ impl Crowds {
             .get(desc.mesh.0 as usize)
             .ok_or(CharacterError::UnknownCrowdMesh(desc.mesh))?
             .geometry;
-        let flags = FLAG_HIDDEN | (desc.user_flags & FLAG_USER_ALL);
+        let flags = FLAG_HIDDEN | FLAG_MOVES | (desc.user_flags & FLAG_USER_ALL);
         let instance = scene.spawn(InstanceDesc {
             position: desc.position,
             rotation: desc.rotation,

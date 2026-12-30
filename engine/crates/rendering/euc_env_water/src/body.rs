@@ -7,6 +7,7 @@ use std::sync::Arc;
 use euc_math::{DAabb, DVec3, Spline, SplineKind as CurveKind, Vec3, WorldPos};
 use euc_terrain::{SplineKind, SplineRoad};
 
+use crate::rocks::{PlacedRock, RiverRock, Rocks};
 use crate::WaterError;
 
 /// Identifies a water body in a [`crate::WaterWorld`]. The caller picks it (from the body's
@@ -30,7 +31,7 @@ pub const MAX_OUTLINE_POINTS: usize = 65_536;
 pub const MAX_RIVER_POINTS: usize = 4_096;
 /// Widest a river may be, in metres.
 pub const MAX_RIVER_WIDTH_M: f32 = 1_024.0;
-/// Metres between the points a river's curve is cut into: the spec's 2 m flow-map texel.
+/// Metres between the points a river's curve is cut into.
 pub const RIVER_STEP_M: f32 = 2.0;
 
 /// One control point of a river.
@@ -178,7 +179,7 @@ impl WaterShape {
     }
 }
 
-/// An authored water body. What it looks like (material, absorption, scattering, flow map)
+/// An authored water body. What it looks like (material, absorption, scattering)
 /// is the renderer's, keyed by the same [`WaterBodyId`]; the query reads only this.
 #[derive(Clone, PartialEq, Debug)]
 pub struct WaterBody {
@@ -460,6 +461,8 @@ const RIVER_CELL_M: f64 = 32.0;
 pub(crate) struct CompiledRiver {
     samples: Arc<[RiverSection]>,
     cells: BTreeMap<(i64, i64), Vec<u32>>,
+    /// `None` for a river with no list of rocks, whose answers it does not touch.
+    rocks: Option<Rocks>,
 }
 
 impl CompiledRiver {
@@ -517,6 +520,7 @@ impl CompiledRiver {
         Ok(CompiledRiver {
             samples: samples.into(),
             cells,
+            rocks: None,
         })
     }
 
@@ -560,11 +564,18 @@ impl CompiledRiver {
         let profile = 1.0 - across * across;
         let speed = f64::from(a.speed_mps + (b.speed_mps - a.speed_mps) * u as f32) * profile;
         let len = (ex * ex + ey * ey + ez * ez).sqrt();
-        let flow = Vec3::new(
+        let mut flow = Vec3::new(
             (ex / len * speed) as f32,
             (ey / len * speed) as f32,
             (ez / len * speed) as f32,
         );
+        if let Some(rocks) = &self.rocks
+            && let Some([vx, vz]) = rocks.round([x, z], i, [ex / len * speed, ez / len * speed])
+        {
+            // It stays on the surface, which falls along the river only.
+            let vy = slope * (vx * tx + vz * tz);
+            flow = Vec3::new(vx as f32, vy as f32, vz as f32);
+        }
         let depth = f64::from(a.depth_m + (b.depth_m - a.depth_m) * u as f32) * profile;
         Some(BodyHit {
             surface_m,
@@ -629,6 +640,25 @@ impl Compiled {
         let deepest = river.samples.iter().fold(0.0, |d: f32, s| d.max(s.depth_m));
         let dry = rise_m < 0.0 && f64::from(deepest) + rise_m <= 0.0;
         (!dry).then(|| river.samples.clone())
+    }
+
+    /// Gives a river its rocks, in place of those it had; none for an empty list. An error for
+    /// other bodies is the caller's.
+    pub fn set_rocks(&mut self, rocks: &[RiverRock]) -> Result<(), WaterError> {
+        if let Compiled::River(river) = self {
+            river.rocks = Rocks::new(rocks, &river.samples)?;
+        }
+        Ok(())
+    }
+
+    /// The rocks a river has; empty for other bodies.
+    pub fn rocks(&self) -> Arc<[PlacedRock]> {
+        match self {
+            Compiled::River(CompiledRiver {
+                rocks: Some(rocks), ..
+            }) => rocks.placed(),
+            _ => Arc::default(),
+        }
     }
 
     /// Bounds of a still body or river, from the bed to the surface. `None` for the ocean.

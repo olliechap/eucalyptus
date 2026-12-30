@@ -15,8 +15,8 @@ use euc_env_render::{
     AnalyticSky, Ripples, SkyBrightness, SkyGradient, WaterLook, OCEAN_COPY_PASS, WATER_PASS,
 };
 use euc_env_water::{
-    OceanSettings, OceanWind, RiverPoint, RiverSection, WaterBody, WaterBodyId, WaterQuery,
-    WaterShape, WaterWorld,
+    OceanSettings, OceanWind, RiverPoint, RiverRock, RiverSection, WaterBody, WaterBodyId,
+    WaterQuery, WaterShape, WaterWorld,
 };
 use euc_lighting::LightDesc;
 use euc_math::{Quat, Vec2, Vec3, Vec4};
@@ -1006,6 +1006,331 @@ fn a_parallel_view_draws_the_river_too() {
     assert!((50..=52).contains(&wet), "{wet}");
 }
 
+// ----- white water (ENV-40) -----
+
+/// The even sky's light, in nits, that white water is held against.
+const EVEN: f32 = 1_000.0;
+
+/// 160 m of river along +x at height `y`, 30 m wide.
+fn wide(y: f64, depth_m: f32, speed_mps: f32) -> WaterBody {
+    river(
+        &[[-80.0, y, 0.0], [0.0, y, 0.0], [80.0, y, 0.0]],
+        30.0,
+        depth_m,
+        speed_mps,
+    )
+}
+
+fn without_foam(look: WaterLook) -> WaterLook {
+    WaterLook { foam: 0.0, ..look }
+}
+
+#[test]
+fn slow_rivers_keep_their_bits() {
+    let looks = [WaterLook::river(), without_foam(WaterLook::river())];
+    // A renderer each: lighting takes many frames to settle to the bit.
+    let shots = looks.map(|look| {
+        let mut rig = Rig::new()?;
+        day(&mut rig);
+        let water = valley(&mut rig);
+        rig.env.set_water_look(RIVER, Some(look));
+        rig.env.draw_water(&water, TICK, 0.0);
+        let view = shot_from(at(9.5, 3.6, -5.5), at(13.0, 1.8, -28.0));
+        Some(rig.settle(&view).hdr)
+    });
+    // The brook runs at under half the speed of its waves.
+    assert!(shots[0] == shots[1]);
+}
+
+#[test]
+fn rapids_are_white() {
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    rig.even_sky([EVEN; 3]);
+    let water = world([(RIVER, wide(0.0, 0.3, 3.0))]);
+    let view = camera(at(0.0, 5.0, 5.0), at(0.0, 0.0, 0.0));
+    let mut light = |look| {
+        rig.env.set_water_look(RIVER, Some(look));
+        rig.env.draw_water(&water, TICK, 0.0);
+        let frame = rig.settle(&view);
+        let mut middle: Vec<f32> = (0..frame.hdr.len())
+            .filter(|i| seen_at(&view, &frame, *i).is_some_and(|p| (p[2] + 5.0).abs() < 3.0))
+            .map(|i| luma(frame.hdr[i]))
+            .collect();
+        middle.sort_by(f32::total_cmp);
+        let tenth = mean(middle[middle.len() * 9 / 10..].iter().copied());
+        (tenth, middle[middle.len() - 1])
+    };
+    let white = light(WaterLook::river());
+    let plain = light(without_foam(WaterLook::river()));
+    println!("the brightest tenth and the brightest: {white:?} nits, {plain:?} without foam");
+    assert!((white.0 / 800.0 - 1.0).abs() <= 0.05, "{white:?}");
+    assert!(white.1 <= EVEN && plain.0 < 400.0);
+}
+
+/// The white patches of a quick river half a second either side of the moment one copy of the
+/// pattern is all there is: the same ones, as far on as the current goes.
+#[test]
+fn foam_goes_with_the_river() {
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    rig.even_sky([EVEN; 3]);
+    let speed = 3.0f64;
+    // Near 1 for its Froude number, so half of it is white.
+    let water = world([(RIVER, wide(0.0, 0.9, speed as f32))]);
+    rig.env.set_water_look(
+        RIVER,
+        Some(WaterLook {
+            ripples: mirror().ripples,
+            ..WaterLook::river()
+        }),
+    );
+    let period = 0.6 * 15.0 / speed;
+    let middle = ((800.5 * period) * 60.0).round() as u64;
+    let mut view = down_from(0.0, 12.0, 0.0);
+    (view.width, view.height) = (256, 256);
+    let [before, after] = [middle - 30, middle + 30].map(|tick| {
+        rig.env.draw_water(&water, tick, 0.0);
+        rig.settle(&view)
+    });
+    let light = |f: &Frame, x: i32, y: i32| f64::from(luma(f.hdr[(y * 256 + x) as usize]));
+    let place = |x: usize| {
+        let d = pixel_dir(&view, 128 * 256 + x);
+        12.0 * f64::from(d.x / -d.y)
+    };
+    let pixel = place(129) - place(128);
+    let alike = |shift: i32| {
+        let (mut ab, mut aa, mut bb, mut a, mut b, mut n) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        for y in 108..148 {
+            for x in shift.max(0)..256 + shift.min(0) {
+                let (p, q) = (light(&before, x - shift, y), light(&after, x, y));
+                (ab, aa, bb) = (ab + p * q, aa + p * p, bb + q * q);
+                (a, b, n) = (a + p, b + q, n + 1.0);
+            }
+        }
+        (ab - a * b / n) / ((aa - a * a / n) * (bb - b * b / n)).sqrt()
+    };
+    let most = (5.0 / pixel.abs()) as i32;
+    let best = (-most..=most).max_by(|a, b| alike(*a).total_cmp(&alike(*b)));
+    let best = best.unwrap();
+    let on = f64::from(best) * pixel;
+    println!(
+        "the foam is {on:.2} m on after a second at {speed} m/s, {:.2} alike",
+        alike(best)
+    );
+    assert!(alike(best) > 0.5 && (on - speed).abs() <= 0.3, "{on}");
+}
+
+/// A river along +x at `z` that ends at x 0, `drop` metres over height 0.
+fn falls_into(drop: f64, z: f64) -> WaterBody {
+    river(
+        &[[-30.0, drop + 0.2, z], [-10.0, drop, z], [0.0, drop, z]],
+        4.0,
+        1.0,
+        1.0,
+    )
+}
+
+#[test]
+fn the_foot_of_a_fall_is_white() {
+    is_white_under_a_fall(|| WaterBody::lake(square(20.0, 0.0, 40.0), 0.0, 5.0));
+}
+
+/// The sea takes the falls that lakes do (ENV-32).
+#[test]
+fn the_sea_is_white_under_a_fall_too() {
+    is_white_under_a_fall(|| WaterBody::new(WaterShape::Ocean));
+}
+
+fn is_white_under_a_fall(lake: impl Fn() -> WaterBody) {
+    let view = down_from(3.0, 12.0, 0.0);
+    // A renderer each: lighting takes many frames to settle to the bit.
+    let shoot = |water: &WaterWorld| {
+        let mut rig = Rig::new()?;
+        rig.even_sky([EVEN; 3]);
+        let look = WaterLook {
+            ripples: mirror().ripples,
+            ..WaterLook::lake()
+        };
+        rig.env.set_water_look(LAKE, Some(look));
+        rig.env.draw_water(water, TICK, 0.0);
+        Some(rig.settle(&view))
+    };
+    let Some(none) = shoot(&world([(LAKE, lake())])) else {
+        return;
+    };
+    let calm = luma(none.hdr[centre(&view)]);
+    let mut whites = Vec::new();
+    for drop in [0.05, 0.3, 2.0] {
+        let with = shoot(&world([(RIVER, falls_into(drop, 0.0)), (LAKE, lake())])).unwrap();
+        let radius = 2.0 + 0.5 * drop;
+        let (mut middle, mut far) = (Vec::new(), 0);
+        for i in 0..with.hdr.len() {
+            let Some(p) = seen_at(&view, &with, i) else {
+                continue;
+            };
+            let (x, z) = (3.0 + p[0], p[2]);
+            // Off the river itself, which ends at 0.
+            if x > 0.6 && x.hypot(z) < 0.4 * radius {
+                middle.push(luma(with.hdr[i]));
+                assert_eq!(with.hdr[i] == none.hdr[i], drop < 0.1, "a drop of {drop} m");
+            } else if x > 0.6 && x.hypot(z) > 1.1 * radius {
+                far += 1;
+                assert_eq!(with.hdr[i], none.hdr[i], "the water {} m off", x.hypot(z));
+            }
+        }
+        assert!(middle.len() > 3 && far > 500, "{} and {far}", middle.len());
+        whites.push(mean(middle.into_iter()));
+    }
+    println!("under drops of 0.05, 0.3 and 2 m: {whites:?} nits; the water alone {calm}");
+    assert!(whites[1] > 1.2 * calm && whites[2] > 2.0 * calm && whites[2] > whites[1]);
+}
+
+#[test]
+fn the_nearest_sixteen_falls() {
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    rig.even_sky([EVEN; 3]);
+    // Twenty brooks over one shore, 5 m apart.
+    let lake = |id| (id, WaterBody::lake(square(140.0, 100.0, 150.0), 0.0, 5.0));
+    let brooks = (0..20).map(|i| (WaterBodyId(10 + i), falls_into(1.0, 5.0 * f64::from(i))));
+    let water = world(brooks.chain([lake(LAKE)]));
+    let plain = world([lake(LAKE)]);
+    let mut view = camera(at(90.0, 70.0, 20.0), at(0.0, 0.0, 47.0));
+    (view.width, view.height) = (256, 256);
+    let [with, none] = [&water, &plain].map(|water| {
+        rig.env.draw_water(water, TICK, 0.0);
+        rig.settle(&view)
+    });
+    let mut white = [0; 20];
+    for i in 0..with.hdr.len() {
+        let Some(p) = seen_at(&view, &with, i) else {
+            continue;
+        };
+        let (x, z) = (90.0 + p[0], 20.0 + p[2]);
+        let brook = (z / 5.0).round();
+        if x > 0.5 && x < 2.0 && (z - 5.0 * brook).abs() < 1.0 && (0.0..20.0).contains(&brook) {
+            white[brook as usize] += u32::from(with.hdr[i] != none.hdr[i]);
+        }
+    }
+    println!("changed pixels at each fall's foot: {white:?}");
+    // The eye is by the fifth.
+    assert!(white[..16].iter().all(|n| *n > 0) && white[16..].iter().all(|n| *n == 0));
+    assert!(rig.env.undrawn_water().is_empty());
+}
+
+// ----- rocks (ENV-41) -----
+
+fn with_rocks(mut water: WaterWorld, id: WaterBodyId, rocks: &[RiverRock]) -> WaterWorld {
+    water.set_rocks(id, rocks).unwrap();
+    water
+}
+
+/// White before a rock and behind it, in a river too deep to break by itself; past the rock's
+/// reach the river has the bits it has with no list.
+#[test]
+fn a_rock_wears_foam() {
+    let rock = RiverRock {
+        x: 0.0,
+        z: 0.0,
+        radius_m: 1.0,
+    };
+    let brisk = || world([(RIVER, wide(0.0, 3.0, 1.5))]);
+    let view = down_from(2.0, 14.0, 0.0);
+    // A renderer each: lighting takes many frames to settle to the bit.
+    let shoot = |water: WaterWorld| {
+        let mut rig = Rig::new()?;
+        rig.even_sky([EVEN; 3]);
+        rig.env.set_water_look(RIVER, Some(WaterLook::river()));
+        rig.env.draw_water(&water, TICK, 0.0);
+        Some(rig.settle(&view))
+    };
+    let Some(none) = shoot(brisk()) else {
+        return;
+    };
+    let with = shoot(with_rocks(brisk(), RIVER, &[rock])).unwrap();
+    let (mut collar, mut slack, mut river, mut past) = (vec![], vec![], vec![], 0);
+    for i in 0..with.hdr.len() {
+        let Some(p) = seen_at(&view, &with, i) else {
+            continue;
+        };
+        let (x, z) = (2.0 + p[0], p[2]);
+        let r = x.hypot(z);
+        if x < -0.5 * r && (1.0..1.15).contains(&r) {
+            collar.push(luma(with.hdr[i]));
+        } else if z.abs() < 0.4 && (1.2..2.2).contains(&x) {
+            slack.push(luma(with.hdr[i]));
+        } else if r > 6.1 {
+            past += 1;
+            river.push(luma(with.hdr[i]));
+            assert_eq!(with.hdr[i], none.hdr[i], "{r} m from the rock");
+        }
+    }
+    assert!(collar.len() > 10 && slack.len() > 10 && past > 500);
+    let [collar, slack, river] = [collar, slack, river].map(|v| mean(v.into_iter()));
+    println!("before the rock {collar} nits, behind it {slack}, the river {river}");
+    assert!(collar > 1.5 * river && slack > 1.2 * river);
+}
+
+#[test]
+fn the_nearest_sixty_four_rocks() {
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    rig.even_sky([EVEN; 3]);
+    // Two rivers of 40 rocks each, 3 m apart, side by side.
+    let two = || {
+        let [a, b] = [-18.0, 18.0].map(|z| {
+            river(
+                &[[-70.0, 0.0, z], [0.0, 0.0, z], [70.0, 0.0, z]],
+                30.0,
+                3.0,
+                1.5,
+            )
+        });
+        world([(RIVER, a), (WaterBodyId(7), b)])
+    };
+    let place = |i: i32| 3.0 * f64::from(i) - 58.5;
+    let row = |z| -> Vec<_> {
+        let rock = |i| RiverRock {
+            x: place(i),
+            z,
+            radius_m: 0.6,
+        };
+        (0..40).map(rock).collect()
+    };
+    let mut water = with_rocks(two(), RIVER, &row(-18.0));
+    water.set_rocks(WaterBodyId(7), &row(18.0)).unwrap();
+    let mut view = camera(at(-70.0, 60.0, 0.0), at(0.0, 0.0, 0.0));
+    (view.width, view.height) = (384, 384);
+    let [with, none] = [&water, &two()].map(|water| {
+        rig.env.draw_water(water, TICK, 0.0);
+        rig.settle(&view)
+    });
+    let mut white = [[0; 40]; 2];
+    for i in 0..with.hdr.len() {
+        let Some(p) = seen_at(&view, &with, i) else {
+            continue;
+        };
+        let (x, z) = (p[0] - 70.0, p[2]);
+        let rock = ((x + 58.5) / 3.0).round();
+        let near = (x - (3.0 * rock - 58.5)).hypot(z.abs() - 18.0) < 0.8;
+        if near && (0.0..40.0).contains(&rock) && luma(with.hdr[i]) > 1.2 * luma(none.hdr[i]) {
+            white[usize::from(z > 0.0)][rock as usize] += 1;
+        }
+    }
+    println!("whiter pixels at each rock: {white:?}");
+    for row in white {
+        // The first four are under the edge of the picture.
+        let (seen, not) = (&row[4..36], [&row[..4], &row[36..]].concat());
+        assert!(seen.iter().all(|n| *n > 0) && not.iter().all(|n| *n == 0));
+    }
+    assert!(rig.env.undrawn_water().is_empty());
+}
+
 // ----- the country -----
 
 /// A brook that comes down 1 in 14 through two bends and runs into a lake at height 0.
@@ -1237,4 +1562,67 @@ fn river_mouth_golden() {
     let frame = rig.settle(&view);
     let image = tonemap(&view, &frame.hdr, 0.18 / 5_000.0);
     against_golden(rig.r.device(), "river_mouth", &image);
+}
+
+/// Beside rapids that end in a fall of a metre and a half, looking down them (ENV-40).
+#[test]
+fn river_rapids_golden() {
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    rig.quality("high");
+    day(&mut rig);
+    let reach = [
+        ([-20.0, 6.4, -62.0], 7.0, 1.2, 1.2),
+        ([-6.0, 5.8, -42.0], 6.0, 0.8, 2.0),
+        ([5.0, 4.0, -26.0], 5.0, 0.45, 2.7),
+        ([5.5, 3.0, -12.0], 6.0, 0.7, 2.4),
+        ([2.0, 1.9, 2.0], 5.0, 0.5, 2.6),
+        ([1.0, 1.5, 13.0], 5.0, 0.6, 2.6),
+    ];
+    let points = reach.map(|([x, y, z], width_m, depth_m, speed_mps)| RiverPoint {
+        pos: at(x, y, z),
+        width_m,
+        depth_m,
+        speed_mps,
+    });
+    let course = WaterBody::new(WaterShape::River {
+        points: points.to_vec(),
+    });
+    let lake = WaterBody::lake(round(2.0, 32.0, 21.0), 0.0, 3.0);
+    let water = world([(RIVER, course), (LAKE, lake)]);
+    fn open(x: f64, z: f64) -> f64 {
+        let hill = 2.2 + 0.075 * (13.0 - z).max(0.0) + 0.5 * (0.09 * x).sin() * (0.07 * z).cos();
+        // The lake's basin, with a cliff for a shore.
+        let r = (x - 2.0).hypot(z - 32.0) / 20.0;
+        hill.min(24.0 * (r - 1.0)).max(-3.0)
+    }
+    let country = Country {
+        sections: sections(&water, RIVER),
+        open,
+    };
+    let sand = matt(&mut rig, [0.24, 0.21, 0.17]);
+    let grass = matt(&mut rig, [0.09, 0.15, 0.045]);
+    country.add(&mut rig, [0.0, 0.0], sand, grass);
+    let rock = matt(&mut rig, [0.2, 0.19, 0.18]);
+    for (x, z, size) in [
+        (4.0, -22.0, 1.3f32),
+        (6.4, -17.5, 1.0),
+        (3.8, -6.5, 1.2),
+        (5.0, -3.5, 0.8),
+        (0.6, 4.0, 1.1),
+        (2.7, 9.0, 0.9),
+        (-2.6, 15.5, 1.6),
+        (5.0, 15.0, 1.4),
+    ] {
+        let axis = Vec3::new(0.3, 0.9, 0.2).normalize_or_zero();
+        let turn = Quat::from_axis_angle(axis, size);
+        let place = at(x, country.height(x, z) + 0.3 * f64::from(size), z);
+        rig.add_turned_box(place, Vec3::ONE * size, turn, rock);
+    }
+    rig.env.draw_water(&water, TICK, 0.0);
+    let view = shot_from(at(8.8, 4.6, 1.0), at(0.6, 0.2, 13.5));
+    let frame = rig.settle(&view);
+    let image = tonemap(&view, &frame.hdr, 0.18 / 5_000.0);
+    against_golden(rig.r.device(), "river_rapids", &image);
 }

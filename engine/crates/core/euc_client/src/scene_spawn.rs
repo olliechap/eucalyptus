@@ -519,6 +519,7 @@ pub fn pbr_from_ir(material: &MaterialIr, name: impl Fn(u32) -> String) -> PbrMa
         keep_normal: false,
         light_through: 0.0,
         fog: 1.0,
+        weather: Default::default(),
     }
 }
 

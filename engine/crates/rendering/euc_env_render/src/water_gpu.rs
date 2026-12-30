@@ -19,28 +19,30 @@ use euc_renderer::deferred::create_pipeline;
 use euc_renderer::shaders::{FORWARD_LIGHT_WGSL, FULLSCREEN_WGSL, VIEW_WGSL};
 use euc_renderer::{
     forward_light_layout_entries, BufferRead, BuildContext, DebugView, ForwardLightReads,
-    GraphTextureDesc, InsertionPoint, PassKind, PrepareContext, RenderError, RenderGraph,
-    ResourceUse, TextureRead, UseKind, View, ViewId, ViewKind, GBUFFER_DEPTH, GBUFFER_MOTION,
-    GBUFFER_NORMAL, SCENE_HDR,
+    GraphTextureDesc, InsertionPoint, PassKind, PrepareContext, Projection, RenderError,
+    RenderGraph, ResourceUse, TextureRead, UseKind, View, ViewId, ViewKind, GBUFFER_DEPTH,
+    GBUFFER_MOTION, GBUFFER_NORMAL, SCENE_HDR,
 };
 use euc_rhi::{
     BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource, BindingType,
     Buffer, BufferDesc, BufferUsage, ColorTarget, DepthState, Device, Format, GraphicsPipelineDesc,
-    IndexFormat, LoadOp, PipelineDesc, PipelineHandle, SampleKind, ShaderStages, StoreOp, Texture,
-    TextureDesc, TextureDimension, TextureUsage, VertexAttribute, VertexBufferLayout, VertexFormat,
-    VertexStepMode, ViewDimension,
+    IndexFormat, LoadOp, PipelineDesc, PipelineHandle, RhiError, SampleKind, Sampler, SamplerKind,
+    ShaderStages, StoreOp, Texture, TextureDesc, TextureDimension, TextureUsage, VertexAttribute,
+    VertexBufferLayout, VertexFormat, VertexStepMode, ViewDimension,
 };
 
 use crate::atmosphere_gpu::{ENV_FOG_WGSL, ENV_PARAMS_WGSL};
 use crate::feature::ANALYTIC_SKY_WGSL;
 use crate::ocean::{anchor, extent, OceanLook};
+use crate::ocean_detail::{detail_sampler, no_detail, DETAIL_REACH_M, DETAIL_TEXTURE};
 use crate::ocean_gpu::Ocean;
 use crate::river::{join, Lakes, Sea};
 use crate::river_gpu::Rivers;
+use crate::sea_mask::{Basin, SeaMask, SEA_MASK};
 use crate::settings::WaterQuality;
 use crate::water::{
-    body_uniform, by_precedence, drawn_levels, screen_part, seen_from, stood, Overlaps, Shape,
-    Stood, WaterLook, MAX_BODIES, RIPPLES, STILL_UNIFORM_BYTES,
+    body_uniform, by_precedence, drawn_levels, screen_part, seen_from, stood, view_head, Overlaps,
+    Shape, Stood, WaterLook, MAX_BODIES, MAX_FALLS, RIPPLES, STILL_UNIFORM_BYTES,
 };
 
 /// Copies the lit scene and its depth, once a view, for the water to refract.
@@ -66,6 +68,98 @@ fn fs_water_copy(@builtin(position) pos: vec4<f32>) -> CopyOut {
     out.scene = textureLoad(hdr_tex, px, 0);
     out.depth = textureLoad(depth_tex, px, 0);
     return out;
+}
+"#;
+
+/// White water, whoever finds it (ENV-40): how much of a pixel it covers. Its pattern is
+/// world noise that repeats each 64 m. `water_shade` lights it (`water_foam_light`).
+pub(crate) const WATER_FOAM_WGSL: &str = r#"
+fn foam_lattice(at: vec2<i32>, count: i32, seed: u32) -> f32 {
+    let wrapped = ((at % vec2<i32>(count)) + vec2<i32>(count)) % vec2<i32>(count);
+    var h = (u32(wrapped.x) * 0x8da6b343u) ^ (u32(wrapped.y) * 0xd8163841u) ^ seed;
+    h = (h ^ (h >> 15u)) * 0x2c1b3c6du;
+    h = (h ^ (h >> 12u)) * 0x297a2d39u;
+    h = h ^ (h >> 15u);
+    return f32(h >> 8u) / 16777216.0;
+}
+
+// Noise of `count` cells to 64 m.
+fn foam_noise(q: vec2<f32>, count: i32, seed: u32) -> f32 {
+    let at = q * (f32(count) / 64.0);
+    let whole = floor(at);
+    let i = vec2<i32>(whole);
+    let f = at - whole;
+    let u = f * f * (vec2<f32>(3.0) - 2.0 * f);
+    let a = foam_lattice(i, count, seed);
+    let b = foam_lattice(i + vec2<i32>(1, 0), count, seed);
+    let c = foam_lattice(i + vec2<i32>(0, 1), count, seed);
+    let d = foam_lattice(i + vec2<i32>(1, 1), count, seed);
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+// How much of a pixel `wide` metres wide at `q`, metres on the pattern, is foam where a share
+// `amount` of the water about it is. Where the pattern is finer than the pixel it is that share.
+fn water_foam(q: vec2<f32>, amount: f32, wide: f32) -> f32 {
+    let fine = 1.0 - smoothstep(0.1, 0.4, wide);
+    if (amount >= 1.0 || fine <= 0.0) {
+        return clamp(amount, 0.0, 1.0);
+    }
+    // Clumps 90 cm across, strands and bubbles.
+    let n = 0.5 * foam_noise(q, 72, 0x9e3779b9u) + 0.3 * foam_noise(q, 200, 0x7f4a7c15u) + 0.2 * foam_noise(q, 556, 0x51a7e3b9u);
+    // Spread so that every value from 0 to 1 is about as common.
+    let even = smoothstep(0.25, 0.75, n);
+    // How far a ramp 0.3 wide comes down those values for its mean to be the share asked for.
+    let part = min(amount, 1.0 - amount);
+    let down = select(part + 0.15, sqrt(0.6 * part), part < 0.15);
+    let cover = clamp((even + select(down, 1.3 - down, amount > 0.5) - 1.0) / 0.3, 0.0, 1.0);
+    return mix(amount, cover, fine);
+}
+"#;
+
+/// Foam that runs over the water it is on.
+pub(crate) const WATER_FOAM_RUNNING_WGSL: &str = r#"
+// The foam a fall leaves, of `foot` as `water_foot` has it, running out from it: two copies of the
+// pattern, each put back every 2 s while the other is all there is. `clock` is where the anchor is on
+// the pattern, and seconds.
+fn water_foam_running(q: vec2<f32>, foot: vec3<f32>, clock: vec3<f32>, wide: f32) -> f32 {
+    var out = 0.0;
+    for (var i = 0u; i < 2u; i = i + 1u) {
+        let turns = 0.5 * clock.z + 0.5 * f32(i);
+        let share = fract(turns);
+        let put = f32(i32(floor(turns)) % 8 + 8 * i32(i)) * vec2<f32>(11.3, 7.7);
+        let at = q - foot.yz * (2.0 * share - 1.0) + put + clock.xy;
+        out = out + (1.0 - abs(2.0 * share - 1.0)) * water_foam(at, foot.x, wide);
+    }
+    return out;
+}
+"#;
+
+/// The foam where rivers fall into the water being drawn, over `still.falls`.
+pub(crate) const WATER_FALLS_WGSL: &str = r#"
+// The share of `body` that is white at `q` metres from the anchor for the falls into it, and the
+// way their water runs out there, in m/s.
+fn water_foot(body: u32, q: vec2<f32>) -> vec3<f32> {
+    var calm = 1.0;
+    var most = 0.0;
+    var runs = vec2<f32>(0.0);
+    for (var i = 0u; i < min(still.counts.z, 16u); i = i + 1u) {
+        let fall = still.falls[2u * i];
+        if (still.falls[2u * i + 1u].x != f32(body)) {
+            continue;
+        }
+        let off = q - fall.xy;
+        let r = length(off);
+        if (r >= fall.z) {
+            continue;
+        }
+        let share = fall.w * (1.0 - smoothstep(0.3, 1.0, r / fall.z));
+        calm = calm * (1.0 - share);
+        if (share > most) {
+            most = share;
+            runs = 0.6 * off / max(r, 0.5);
+        }
+    }
+    return vec3<f32>(1.0 - calm, runs);
 }
 "#;
 
@@ -123,6 +217,8 @@ const WATER_IOR: f32 = 1.333;
 // The length of water with no bed under it.
 const NO_BED_M: f32 = 1.0e6;
 const WATER_MAX_NITS: f32 = 60000.0;
+const WATER_FOAM_ALBEDO: f32 = 0.8;
+const WATER_FOAM_ROUGHNESS: f32 = 0.9;
 // Places looked at for the bed where a bent look meets it. Two do over a flat one.
 const WATER_STEPS: i32 = 12;
 // How much of the picture's height the bed's fall is read over, where its track leaves the view.
@@ -152,6 +248,8 @@ struct WaterMedium {
     sky_share: f32,
     // Which sky: `SKY_FROM_*`; from `SKY_FROM_CUBE` up, the cubemap, whose mips less one it adds.
     sky_from: u32,
+    // How much of the pixel is foam, 0 to 1 (ENV-40).
+    foam: f32,
 };
 var<private> medium: WaterMedium;
 const SKY_FROM_AMBIENT: u32 = 0u;
@@ -966,6 +1064,13 @@ fn water_underside(p: vec3<f32>, pixel: vec2<f32>) -> vec3<f32> {
     return light * hue * (medium.underside / FWD_PI);
 }
 
+// The light foam gives back: a rough white solid's, so never more than comes down on it.
+fn water_foam_light(p: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pixel: vec2<f32>) -> vec3<f32> {
+    let white = vec3<f32>(WATER_FOAM_ALBEDO);
+    let direct = fwd_direct(p, n, v, pixel, white, WATER_FOAM_ROUGHNESS, 0.0).diffuse;
+    return direct + white * fwd_ambient_irradiance(p, n) / FWD_PI;
+}
+
 struct WaterOut {
     @location(0) color: vec4<f32>,
     @location(1) normal: vec4<f32>,
@@ -987,6 +1092,7 @@ fn water_shade(p: vec3<f32>, up: vec3<f32>, lost: f32, above: bool, pos: vec4<f3
     let roughness = clamp(sqrt(sqrt(smooth_alpha * smooth_alpha + lost)), 0.02, 1.0);
     let f0 = vec3<f32>(WATER_F0);
     var color: vec3<f32>;
+    var foam = 0.0;
     let plain = reflect(-v, n);
     var r = plain;
     if (above) {
@@ -1008,6 +1114,11 @@ fn water_shade(p: vec3<f32>, up: vec3<f32>, lost: f32, above: bool, pos: vec4<f3
         let through = seen.color * exp(-sigma * seen.path);
         let scattered = water_scatter(p, clamp(-t.y, 0.0, 1.0), seen.path, pos.xy);
         color = color + (1.0 - fresnel * shore) * (through + scattered);
+        // Foam hides what is under it and mirrors nothing.
+        foam = medium.foam * shore;
+        if (foam > 0.0) {
+            color = mix(color, water_foam_light(p, n, v, pos.xy), foam);
+        }
     } else {
         // From below: the air above through the surface, and the deep water it mirrors, which
         // is all there is past the critical angle.
@@ -1030,6 +1141,9 @@ fn water_shade(p: vec3<f32>, up: vec3<f32>, lost: f32, above: bool, pos: vec4<f3
     var out: WaterOut;
     out.color = vec4<f32>(color, 1.0);
     out.normal = vec4<f32>(water_oct_encode(n), roughness, 0.0);
+    if (foam > 0.0) {
+        out.normal.z = mix(roughness, WATER_FOAM_ROUGHNESS, foam);
+    }
     // The camera's motion only.
     let cur = cur_clip.xy / cur_clip.w;
     let prev = prev_clip.xy / prev_clip.w;
@@ -1044,7 +1158,8 @@ struct StillBody {
     // The body's own origin at its surface, from the scene origin; the sky's share of what it
     // mirrors.
     place: vec4<f32>,
-    // The body's origin from the anchor the ripples' phases are at; how steep each ripple is.
+    // The body's origin from the anchor the ripples' phases are at; how steep each ripple is; how
+    // much of the white water a fall makes in it shows.
     ripple: vec4<f32>,
     // Absorption per metre, the surface's roughness.
     absorption: vec4<f32>,
@@ -1054,8 +1169,12 @@ struct StillBody {
     waves: array<vec4<f32>, 16>,
 };
 struct StillView {
-    // The sky the water mirrors (`SKY_FROM_*`), and the bits of the scene origin's height.
+    // The sky the water mirrors (`SKY_FROM_*`), the bits of the scene origin's height, the falls.
     counts: vec4<u32>,
+    // The anchor on the foam's pattern, and seconds on its clock.
+    foam: vec4<f32>,
+    // Each fall's place from the anchor, radius and strength; then the body it is in.
+    falls: array<vec4<f32>, 32>,
     bodies: array<StillBody, 64>,
 };
 @group(1) @binding(0) var<uniform> still: StillView;
@@ -1088,6 +1207,16 @@ fn still_ripples(body: u32, q: vec2<f32>, sa: vec2<f32>, sb: vec2<f32>) -> Still
 "#;
 
 const STILL_DRAW_WGSL: &str = r#"
+// The foam a fall leaves on still water.
+fn still_foam(body: u32, q: vec2<f32>, wide: f32) -> f32 {
+    let foot = water_foot(body, q);
+    let amount = foot.x * still.bodies[body].ripple.w;
+    if (amount <= 0.0) {
+        return 0.0;
+    }
+    return water_foam_running(q, vec3<f32>(amount, foot.yz), still.foam.xyz, wide);
+}
+
 struct StillVertex {
     @builtin(position) clip: vec4<f32>,
     // On the ground: from the scene origin, then from the ripples' anchor.
@@ -1123,6 +1252,9 @@ fn fs_still(in: StillVertex) -> WaterOut {
     medium.shore_m = 0.02;
     medium.sky_share = place.w;
     medium.sky_from = still.counts.x;
+    if (still.counts.z > 0u) {
+        medium.foam = still_foam(in.body, q, max(length(dpdx(q)), length(dpdy(q))));
+    }
     let p = vec3<f32>(in.ground.x, place.y, in.ground.y);
     let up = normalize(vec3<f32>(r.slope.x, 1.0, r.slope.y));
     // The eye's side, not the triangle's: one with no area may face either way.
@@ -1169,7 +1301,7 @@ pub(crate) fn surface_wgsl(surface: &str, quality: WaterQuality, mirrors_scene: 
     format!(
         "{VIEW_WGSL}{ENV_PARAMS_WGSL}{WATER_HEAD_WGSL}{ANALYTIC_SKY_WGSL}\
          {FORWARD_LIGHT_WGSL}{WATER_SHADE_WGSL}{WATER_BED_WGSL}{through}{mirror}\
-         {WATER_LIGHT_WGSL}{surface}"
+         {WATER_FOAM_WGSL}{WATER_LIGHT_WGSL}{surface}"
     )
 }
 
@@ -1182,6 +1314,22 @@ pub(crate) struct WaterShared {
     forward_layout: BindGroupLayout,
     /// A black cube, bound while no cubemap is mirrored.
     no_cube: Texture,
+    /// Bound for a surface with no grid of short waves.
+    no_short: Texture,
+    /// Bound for a surface without the sea's finest waves.
+    no_detail: Texture,
+    detail_sampler: Sampler,
+}
+
+/// One texel for a surface with no grid of short waves.
+pub(crate) fn no_short(device: &Device) -> Result<Texture, RhiError> {
+    device.create_texture(&TextureDesc::d2(
+        "env.ocean_no_short",
+        1,
+        1,
+        Format::R32Float,
+        TextureUsage::SAMPLED,
+    ))
 }
 
 /// Triangles of a surface: `count` indices, into `points` where the shader reads any.
@@ -1197,6 +1345,14 @@ pub(crate) struct SurfaceDraw {
     pub sky: MirroredSky,
     /// The analytic sky's `params`, and its sun for when lighting has none.
     pub env: (Buffer, Buffer),
+    /// The sea's grids of short waves (ENV-33).
+    pub short: Option<Texture>,
+    /// The sea's finest waves (ENV-32).
+    pub detail: Option<Texture>,
+    /// The view's map of the sea's foam (ENV-32).
+    pub foam: Option<Texture>,
+    /// Whether the pass reads [`SEA_MASK`] (ENV-42).
+    pub masked: bool,
     pub parts: Vec<SurfacePart>,
 }
 
@@ -1258,6 +1414,14 @@ impl WaterShared {
                 (f, BindingType::TEXTURE_2D),
                 (f, BindingType::TEXTURE_2D_UNFILTERED),
                 (f, cube),
+                (ShaderStages::VERTEX | f, BindingType::TEXTURE_2D_UNFILTERED),
+                (ShaderStages::VERTEX | f, DETAIL_TEXTURE),
+                (
+                    ShaderStages::VERTEX | f,
+                    BindingType::Sampler(SamplerKind::Filtering),
+                ),
+                (f, BindingType::TEXTURE_2D_UNFILTERED),
+                (f, BindingType::TEXTURE_2D_UNFILTERED),
             ],
         )?;
         let forward_layout = device.create_bind_group_layout(&BindGroupLayoutDesc::new(
@@ -1279,7 +1443,15 @@ impl WaterShared {
             draw_layout,
             forward_layout,
             no_cube: device.create_texture(&desc)?,
+            no_short: no_short(device)?,
+            no_detail: no_detail(device)?,
+            detail_sampler: detail_sampler(device)?,
         })
+    }
+
+    /// Repeats and filters, for the sea's layers.
+    pub fn detail_sampler(&self) -> Sampler {
+        self.detail_sampler
     }
 
     /// The pipeline of a surface: `source` is [`surface_wgsl`]'s, and `stages` its entry points.
@@ -1383,6 +1555,11 @@ impl WaterShared {
             MirroredSky::Cube(cube) => cube.texture,
             _ => self.no_cube,
         };
+        let short = draw.short.unwrap_or(self.no_short);
+        let detail = draw.detail.unwrap_or(self.no_detail);
+        let detail_sampler = self.detail_sampler;
+        let foam = draw.foam.unwrap_or(self.no_short);
+        let no_mask = self.no_short;
         let bindings = ctx.scene.forward_bindings();
         graph.add_pass(
             draw.pass,
@@ -1396,6 +1573,9 @@ impl WaterShared {
                 let lit_sun = pass
                     .buffer(SUN)
                     .map(|b| pass.read_buffer(b, BufferRead::Uniform));
+                let mask = (pass.texture(SEA_MASK))
+                    .filter(|_| draw.masked)
+                    .map(|t| pass.read_texture(t, TextureRead::Sampled));
                 let forward = ForwardLightReads::declare(pass);
                 let targets = [SCENE_HDR, GBUFFER_NORMAL, GBUFFER_MOTION];
                 for (slot, name) in targets.into_iter().enumerate() {
@@ -1414,6 +1594,7 @@ impl WaterShared {
                         return;
                     };
                     let (params, own_sun) = draw.env;
+                    let mask = mask.and_then(|t| ctx.texture(t)).unwrap_or(no_mask);
                     let sun = lit_sun.and_then(|b| ctx.buffer(b)).unwrap_or(own_sun);
                     for part in &draw.parts {
                         let (uniform, bytes) = &part.uniform;
@@ -1441,6 +1622,11 @@ impl WaterShared {
                                 BindingResource::Texture(scene),
                                 BindingResource::Texture(depth),
                                 BindingResource::Texture(cube),
+                                BindingResource::Texture(short),
+                                BindingResource::Texture(detail),
+                                BindingResource::Sampler(detail_sampler),
+                                BindingResource::Texture(foam),
+                                BindingResource::Texture(mask),
                             ],
                         );
                         let entries = forward.bind_entries(ctx, &bindings);
@@ -1464,6 +1650,8 @@ impl WaterShared {
     /// Handles are not freed on drop.
     pub fn destroy(self, device: &Device) {
         device.destroy_texture(self.no_cube);
+        device.destroy_texture(self.no_short);
+        device.destroy_texture(self.no_detail);
     }
 }
 
@@ -1548,6 +1736,27 @@ struct Still {
 }
 
 impl Still {
+    /// The lakes and pools that a query prefers to a sea of this priority and that stand lower than
+    /// `highest_m` (ENV-42).
+    fn basins(&self, priority: i16, highest_m: f64) -> impl Iterator<Item = Basin> + '_ {
+        let preferred = move |id: &WaterBodyId| {
+            let stood = self.settled.0.iter().find(|s| s.0 == *id);
+            stood.is_some_and(|s| s.1 > priority)
+        };
+        (self.frame.iter())
+            .filter(move |d| d.level_m < highest_m && preferred(&d.id))
+            .filter_map(|d| self.meshes.get(&d.id)?.made.as_ref().ok())
+            .map(|mesh| Basin {
+                low: mesh.shape.low,
+                high: mesh.shape.high,
+                origin: mesh.shape.origin,
+                points: mesh.points,
+                river_rise_m: None,
+                indices: mesh.indices,
+                count: mesh.shape.indices.len() as u32,
+            })
+    }
+
     /// Takes the frame's bodies: makes the meshes of new outlines, frees those of bodies that
     /// are not in the world any more, and says which cannot be drawn. `in_world` has the ids of
     /// all bodies that are, also of those that are hidden or drained: they may come back. A river
@@ -1620,9 +1829,15 @@ impl Still {
         water: &WaterShared,
         quality: WaterQuality,
     ) -> Result<(), RenderError> {
-        const _: () = assert!(RIPPLES == 16 && MAX_BODIES == 64, "StillView");
+        const _: () = assert!(
+            RIPPLES == 16 && MAX_BODIES == 64 && MAX_FALLS == 16,
+            "StillView"
+        );
         if self.pipeline.is_none_or(|(made, _)| made != quality) {
-            let surface = format!("{WATER_SIN_COS_WGSL}{STILL_WGSL}{STILL_DRAW_WGSL}");
+            let surface = format!(
+                "{WATER_SIN_COS_WGSL}{STILL_WGSL}{WATER_FALLS_WGSL}\
+                     {WATER_FOAM_RUNNING_WGSL}{STILL_DRAW_WGSL}"
+            );
             let source = surface_wgsl(&surface, quality, true);
             let points = VertexBufferLayout {
                 stride: 8,
@@ -1675,15 +1890,27 @@ impl Still {
         flowing.retain(|id| !left_out.contains(id));
 
         let (anchor, origin) = (anchor(view.position), ctx.scene.origin());
-        let head = [f32::from_bits(sky.code()), origin.0.y as f32, 0.0, 0.0];
-        let river = rivers.part(ctx.device, view, &flowing, head, anchor, origin);
+        // Of a fall's water, in either uniform, only what this view draws counts.
+        let still_at = |id| seen.iter().position(|(_, drawn, _)| drawn.id == id);
+        let feet = rivers.feet(view.position, |into| {
+            into.is_some_and(|id| flowing.contains(&id) || still_at(id).is_some())
+        });
+        let river = rivers.part(
+            ctx.device,
+            view,
+            &flowing,
+            sky.code(),
+            &feet,
+            anchor,
+            origin,
+        );
         let (river, river_covers) = river.unzip();
         let mut parts: Vec<SurfacePart> = river.into_iter().collect();
         let pipeline = self.pipeline.filter(|_| !seen.is_empty());
         if pipeline.is_none() && parts.is_empty() {
             return left_out;
         }
-        let mut lanes = vec![head];
+        let mut lanes = view_head(sky.code(), origin, anchor, self.time_s, &feet, still_at);
         for (_, drawn, mesh) in &seen {
             let (level, look) = (drawn.level_m, &drawn.look);
             let body = body_uniform(&mesh.shape, level, look, self.time_s, anchor, origin);
@@ -1720,6 +1947,10 @@ impl Still {
             pass: WATER_PASS,
             sky,
             env,
+            short: None,
+            detail: None,
+            foam: None,
+            masked: false,
             parts,
         };
         if quality == WaterQuality::Low {
@@ -1771,6 +2002,9 @@ pub(crate) struct Water {
     still: Still,
     rivers: Rivers,
     quality: WaterQuality,
+    mask: SeaMask,
+    /// The frame's basins that the sea stays out of.
+    basins: Vec<Basin>,
 }
 
 /// The water to draw this frame.
@@ -1783,6 +2017,10 @@ pub(crate) struct WaterFrame {
     pub in_world: HashMap<WaterBodyId, WaterBodyKind>,
     pub time_s: f64,
     pub quality: WaterQuality,
+    /// Layers of the sea's finest waves.
+    pub ocean_layers: u32,
+    /// Draw those layers in place of the sea.
+    pub show_layers: bool,
 }
 
 impl Water {
@@ -1807,21 +2045,33 @@ impl Water {
                 scattering_per_m: look.scattering_per_m,
                 roughness: look.roughness,
                 underside: look.underside,
+                foam: 0.0,
                 ..WaterLook::river()
             };
             let [_, highest_m] = extent(sea);
             Sea {
+                priority: sea.priority,
                 level_m: sea.now.sea_level_m,
                 highest_m,
                 look,
             }
         });
+        let seas_reach = frame.ocean.as_ref().map(|s| (extent(s), s.priority));
         self.ocean.set(ctx.device, frame.ocean, frame.ocean_look);
         let undrawn = self
             .still
             .set(ctx.device, frame.still, &frame.in_world, frame.time_s)?;
         self.set_rivers(ctx.device, frame.rivers, &frame.in_world, sea, frame.time_s)?;
         self.quality = frame.quality;
+        self.basins.clear();
+        if let Some(([_, highest_m], priority)) = seas_reach.filter(|_| self.ocean.has_sea()) {
+            self.basins
+                .extend(self.still.basins(priority, highest_m + DETAIL_REACH_M));
+            self.basins
+                .extend(self.rivers.basins(priority, highest_m + DETAIL_REACH_M));
+        }
+        let masked = !self.basins.is_empty();
+        self.mask.make(ctx, masked)?;
         let (sea, still) = (self.ocean.has_sea(), !self.still.frame.is_empty());
         let rivers = !self.rivers.is_empty();
         if sea || still || rivers {
@@ -1830,7 +2080,9 @@ impl Water {
                 none => none.insert(WaterShared::new(ctx)?),
             };
             if sea {
-                self.ocean.make(ctx, shared, frame.quality)?;
+                self.ocean
+                    .make(ctx, shared, frame.quality, frame.ocean_layers, masked)?;
+                self.ocean.show_layers(frame.show_layers);
             }
             if still {
                 self.still.make(ctx, shared, frame.quality)?;
@@ -1893,8 +2145,16 @@ impl Water {
         if !has_targets(view, graph, ctx) {
             return Vec::new();
         }
-        self.ocean.build(shared, view, graph, ctx, sky, env);
         let rivers = &mut self.rivers;
+        let feet = rivers.feet(view.position, |into| into.is_none());
+        let at = anchor(view.position);
+        let eye = (view.id, view.position);
+        let perspective = matches!(view.projection, Projection::Perspective { .. });
+        let mask = (!self.basins.is_empty() && perspective)
+            .then(|| self.mask.build(&self.basins, eye, at, graph, ctx))
+            .flatten();
+        self.ocean
+            .build(shared, view, graph, ctx, sky, env, &feet, mask);
         let quality = self.quality;
         let still = &mut self.still;
         let left_out = still.build(rivers, shared, view, graph, ctx, sky, env, quality);
@@ -1903,11 +2163,12 @@ impl Water {
 
     pub fn views(&self) -> impl Iterator<Item = &ViewId> {
         let still = self.still.views.keys().chain(self.rivers.views());
-        self.ocean.views().chain(still)
+        self.ocean.views().chain(still).chain(self.mask.views())
     }
 
     pub fn forget_view(&mut self, device: &Device, view: ViewId) {
         self.ocean.forget_view(device, view);
+        self.mask.forget_view(device, view);
         self.rivers.forget_view(device, view);
         if let Some(buffer) = self.still.views.remove(&view) {
             device.destroy_buffer(buffer);
@@ -1932,27 +2193,39 @@ type Point = [f32; 4];
 
 /// Runs the compute shader `source`, whose `main` takes a point of `probe_in` at a time to one of
 /// `probe_out`, over `points` (`vec4`s) with `uniform` at group 1. The surface's own functions are
-/// held against their CPU copies this way.
+/// held against their CPU copies this way. `short` is the sea's grids, for a source that reads them.
 #[cfg(test)]
-pub(crate) fn probe(device: &Device, source: &str, uniform: &[u8], points: &[u8]) -> Vec<Point> {
-    use euc_rhi::{BindGroupDesc, ComputePassDesc, ComputePipelineDesc, ShaderLibrary};
+pub(crate) fn probe(
+    device: &Device,
+    source: &str,
+    uniform: &[u8],
+    short: Option<Texture>,
+    points: &[u8],
+) -> Vec<Point> {
+    use euc_rhi::{
+        BindGroupDesc, BindGroupEntry, ComputePassDesc, ComputePipelineDesc, ShaderLibrary,
+    };
 
     const POINTS: &str = "\
         @group(0) @binding(0) var<storage, read> probe_in: array<vec4<f32>>;
         @group(0) @binding(1) var<storage, read_write> probe_out: array<vec4<f32>>;
         ";
-    let layout = |types: &[BindingType]| {
+    let layout = |types: &[(u32, BindingType)]| {
         let entries = types
             .iter()
-            .enumerate()
-            .map(|(i, ty)| BindGroupLayoutEntry::new(i as u32, ShaderStages::COMPUTE, *ty))
+            .map(|(i, ty)| BindGroupLayoutEntry::new(*i, ShaderStages::COMPUTE, *ty))
             .collect();
         device
             .create_bind_group_layout(&BindGroupLayoutDesc::new("test.probe", entries))
             .unwrap()
     };
-    let read_only = [true, false].map(|read_only| BindingType::StorageBuffer { read_only });
-    let layouts = [layout(&read_only), layout(&[BindingType::UniformBuffer])];
+    let storage = |read_only| BindingType::StorageBuffer { read_only };
+    let mut own = vec![(0, BindingType::UniformBuffer)];
+    own.extend(short.map(|_| (6, BindingType::TEXTURE_2D_UNFILTERED)));
+    let layouts = [
+        layout(&[(0, storage(true)), (1, storage(false))]),
+        layout(&own),
+    ];
     let library = ShaderLibrary::new();
     let pipeline = device.pipeline_cache().get_or_create_blocking(
         &PipelineDesc::Compute(ComputePipelineDesc {
@@ -1971,21 +2244,25 @@ pub(crate) fn probe(device: &Device, source: &str, uniform: &[u8], points: &[u8]
     let input = buffer(points.len(), BufferUsage::STORAGE | BufferUsage::COPY_DST);
     let output = buffer(points.len(), BufferUsage::STORAGE | BufferUsage::COPY_SRC);
     let own = buffer(uniform.len(), BufferUsage::UNIFORM | BufferUsage::COPY_DST);
+    let result = output;
     device.write_buffer(input, 0, points).unwrap();
     device.write_buffer(own, 0, uniform).unwrap();
-    let group = |layout, buffers: &[Buffer]| {
-        let bound = buffers.iter().map(|b| BindingResource::buffer(*b));
-        device
-            .create_bind_group(&BindGroupDesc::sequential(
-                "test.probe",
-                layout,
-                bound.collect(),
-            ))
-            .unwrap()
+    let group = |layout, bound: Vec<(u32, BindingResource)>| {
+        let entries = bound.into_iter();
+        let entry = |(binding, resource)| BindGroupEntry { binding, resource };
+        let desc = BindGroupDesc {
+            label: "test.probe".into(),
+            layout,
+            entries: entries.map(entry).collect(),
+        };
+        device.create_bind_group(&desc).unwrap()
     };
+    let [input, output, own] = [input, output, own].map(BindingResource::buffer);
+    let mut second = vec![(0, own)];
+    second.extend(short.map(|t| (6, BindingResource::Texture(t))));
     let groups = [
-        group(layouts[0], &[input, output]),
-        group(layouts[1], &[own]),
+        group(layouts[0], vec![(0, input), (1, output)]),
+        group(layouts[1], second),
     ];
     device.submit_with("test.probe", |encoder| {
         encoder.begin_compute_pass(&ComputePassDesc::new("test.probe"));
@@ -1995,7 +2272,7 @@ pub(crate) fn probe(device: &Device, source: &str, uniform: &[u8], points: &[u8]
         encoder.dispatch((points.len() as u32 / 16).div_ceil(64), 1, 1);
         encoder.end_compute_pass();
     });
-    let read = device.read_buffer(output, 0, points.len() as u64).unwrap();
+    let read = device.read_buffer(result, 0, points.len() as u64).unwrap();
     let floats: Vec<f32> = read
         .as_chunks::<4>()
         .0
@@ -2010,7 +2287,9 @@ mod tests {
     use euc_math::{DVec3, Rng, StreamId, WorldPos};
 
     use super::*;
-    use crate::water::{body_uniform, twin, Shape, WaterLook, STILL_UNIFORM_BYTES};
+    use crate::water::{
+        body_uniform, twin, Shape, WaterLook, STILL_UNIFORM_BYTES, VIEW_HEAD_BYTES,
+    };
 
     #[test]
     fn the_shaders_ripples_are_the_twins() {
@@ -2047,11 +2326,11 @@ mod tests {
         for look in [WaterLook::lake(), WaterLook::pool()] {
             let body = body_uniform(&shape, 2.0, &look, 9_876.5, [40.0, 70.0], origin);
             // The second body of the block, the first left empty.
-            let mut uniform = vec![0u8; 16 + 16 * body.len()];
+            let mut uniform = vec![0u8; VIEW_HEAD_BYTES as usize + 16 * body.len()];
             uniform.extend(bytes(&body));
             uniform.resize(STILL_UNIFORM_BYTES as usize, 0);
             let source = format!("{WATER_SIN_COS_WGSL}{STILL_WGSL}{MAIN}");
-            let got = probe(&device, &source, &uniform, &bytes(&points));
+            let got = probe(&device, &source, &uniform, None, &bytes(&points));
             let mut worst = 0.0f32;
             for ([x, z, sx, sz], got) in points.iter().zip(got) {
                 let (slope, lost) = twin::ripples(&body, [*x, *z], [[*sx, 0.0], [0.0, *sz]]);

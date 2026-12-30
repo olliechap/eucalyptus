@@ -124,8 +124,10 @@ impl Kernel {
         kernel
     }
 
-    /// The surface above world `(x, z)`, `base` holding each wave's phase at the instant.
-    pub fn eval(&self, base: &[f64; MAX_WAVES], x: f64, z: f64) -> SurfacePoint {
+    /// The surface above world `(x, z)`, `base` holding each wave's phase at the instant. Its normal
+    /// is made unit where `UNIT`; what is laid over it (ENV-33) does that itself.
+    #[inline(always)]
+    pub fn eval<const UNIT: bool>(&self, base: &[f64; MAX_WAVES], x: f64, z: f64) -> SurfacePoint {
         let n = self.n.min(MAX_WAVES);
         let mut anchors = [0.0_f32; MAX_WAVES];
         for i in 0..n {
@@ -139,7 +141,7 @@ impl Kernel {
             at = newton(&self.sums::<STEP, STEP_SINES>(&self.step, &s, &c), at);
         }
         self.sin_cos_at(&anchors, at, &mut s, &mut c);
-        finish(&self.sums::<FINISH, FINISH_SINES>(&self.finish, &s, &c))
+        finish::<UNIT>(&self.sums::<FINISH, FINISH_SINES>(&self.finish, &s, &c))
     }
 
     #[inline(always)]
@@ -178,7 +180,7 @@ impl Kernel {
     /// [`Kernel::eval`] at [`BLOCK`] points at once: the same bits, point for point. The
     /// innermost loops run across the points, so each is a plain loop over arrays that the
     /// compiler vectorises.
-    pub fn eval_block(
+    pub fn eval_block<const UNIT: bool>(
         &self,
         base: &[f64; MAX_WAVES],
         x: &[f64; BLOCK],
@@ -203,7 +205,7 @@ impl Kernel {
         }
         let sums = self.block_sums::<FINISH, FINISH_SINES>(&self.finish, &anchors, &dx, &dz);
         for (p, out) in out.iter_mut().enumerate() {
-            *out = finish(&sums.map(|ch| ch[p]));
+            *out = finish::<UNIT>(&sums.map(|ch| ch[p]));
         }
     }
 
@@ -266,14 +268,15 @@ fn newton(sums: &[f32; STEP], (dx, dz): (f32, f32)) -> (f32, f32) {
 
 /// The surface from its sums at the undisplaced point.
 #[inline(always)]
-fn finish(sums: &[f32; FINISH]) -> SurfacePoint {
+fn finish<const UNIT: bool>(sums: &[f32; FINISH]) -> SurfacePoint {
     // The surface's tangents along the undisplaced x0 and z0; their cross product is the
     // normal.
     let tx = Vec3::new(1.0 - sums[FXX], -sums[HX], -sums[FXZ]);
     let tz = Vec3::new(-sums[FXZ], -sums[HZ], 1.0 - sums[FZZ]);
+    let up = tz.cross(tx);
     SurfacePoint {
         height_m: f64::from(sums[H]),
-        normal: tz.cross(tx).normalize_or_zero(),
+        normal: if UNIT { up.normalize_or_zero() } else { up },
         velocity: Vec3::new(sums[VX], sums[VY], sums[VZ]),
     }
 }

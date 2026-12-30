@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use euc_renderer::MaterialWeather;
 use serde::{Deserialize, Serialize};
 
 use crate::graph::{MaterialDomain, MaterialGraph, NodeId, NodeOp};
@@ -279,6 +280,11 @@ pub struct Material {
     /// and Masked domains only (ENV-45).
     #[serde(default = "all")]
     pub fog: f32,
+    /// What the surface takes of the weather: how much water it soaks up, and whether water,
+    /// puddles and snow lie on it. By default all of it, but no puddles or snow on what is
+    /// skinned. An instance may override it. Surface and Masked domains only (ENV-35).
+    #[serde(default)]
+    pub weather: MaterialWeather,
     /// Decal domain only; ignored by other domains.
     #[serde(default)]
     pub decal: DecalOptions,
@@ -302,6 +308,7 @@ impl Material {
             keep_normal: false,
             light_through: 0.0,
             fog: 1.0,
+            weather: MaterialWeather::default(),
             decal: DecalOptions::default(),
             particle: ParticleOptions::default(),
             decal_receiver: DecalReceiver::default(),
@@ -360,6 +367,9 @@ pub struct MaterialInstance {
     /// Overrides the material's `fog`.
     #[serde(default)]
     pub fog: Option<f32>,
+    /// Overrides the material's `weather`, all of it.
+    #[serde(default)]
+    pub weather: Option<MaterialWeather>,
 }
 
 impl MaterialInstance {
@@ -439,6 +449,11 @@ pub struct PbrMaterialData {
     /// only.
     #[serde(default = "all")]
     pub fog: f32,
+    /// What the surface takes of the weather: how much water it soaks up, and whether water,
+    /// puddles and snow lie on it. By default all of it, but no puddles or snow on what is
+    /// skinned. Opaque and masked materials only.
+    #[serde(default)]
+    pub weather: MaterialWeather,
 }
 
 impl Default for PbrMaterialData {
@@ -463,6 +478,7 @@ impl Default for PbrMaterialData {
             keep_normal: false,
             light_through: 0.0,
             fog: 1.0,
+            weather: MaterialWeather::default(),
         }
     }
 }
@@ -499,6 +515,7 @@ impl PbrMaterialData {
         finite("occlusion_strength", &[self.occlusion_strength])?;
         finite("light_through", &[self.light_through])?;
         finite("fog", &[self.fog])?;
+        finite("weather.porosity", self.weather.porosity.as_slice())?;
         let texture = |name: &Option<String>, fallback: BuiltinTexture| {
             ParameterValue::Texture(match name {
                 Some(name) => TextureRef::Named(name.clone()),
@@ -555,6 +572,7 @@ impl PbrMaterialData {
         instance.light_through =
             (self.light_through > 0.0).then_some(self.light_through.clamp(0.0, 1.0));
         instance.fog = (self.fog < 1.0).then_some(self.fog.max(0.0));
+        instance.weather = (self.weather != MaterialWeather::default()).then_some(self.weather);
         Ok(instance)
     }
 }

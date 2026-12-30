@@ -870,9 +870,9 @@ CVars owned:
 - `euc_env_render` (accepted by environment, its What to build 16): upload `WindField` (from
   time-weather) to a global wind texture bound per frame, so foliage shaders read wind without
   `euc_terrain` depending on time-weather. The only edge between the two is the cook's, `euc_terrain_cook` to `euc_weather` (TERR-39).
-- `euc_env_render`: snow and wetness accumulation from `SurfaceWetness` is applied in the terrain
-  material domain by environment rendering's global parameters; terrain only exposes
-  `accepts_wetness`/`accepts_snow` per layer.
+- `euc_env_render` (answered, ENV-35): snow and wetness from `SurfaceWetness` are applied to the finished
+  G-buffer by environment rendering; terrain writes what its layers' `accepts_wetness` and `accepts_snow`
+  refuse, blended by weight, into the model word's parameter.
 - `euc_memory`: add `MemTag::Terrain` (built as `MemTag::WorldTerrain`, `World.Terrain`, under
   `World`, for terrain kept outside cell arenas; TERR-33).
 - `euc_renderer` (answered): `VirtualTextureSystem::create_runtime` registers terrain's

@@ -288,6 +288,7 @@ fn a_rebuild_draws_with_the_last_pipelines_until_the_new_ones_settle() {
             uses_metallic_slot: false,
             param_bits: 4,
             lit_from_behind: false,
+            weather: euc_renderer::ModelWeather::DRY,
             extra_gbuffer_bytes: 0,
             wgsl: "fn late_direct() {}".into(),
             direct_entry: "late_direct".into(),

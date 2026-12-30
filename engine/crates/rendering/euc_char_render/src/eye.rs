@@ -39,7 +39,7 @@
 //! graph's metallic as the iris mask, but no iris, pupil or parallax: only this crate's draw
 //! makes those, from the profile.
 
-use euc_renderer::{MaterialParams, ShadingModelDesc};
+use euc_renderer::{MaterialParams, ModelWeather, ShadingModelDesc};
 
 /// The eye model's id in the model word.
 pub const EYE_MODEL_ID: u8 = 2;
@@ -92,6 +92,7 @@ pub fn eye_shading_model() -> ShadingModelDesc {
         uses_metallic_slot: true,
         param_bits: EYE_PARAM_BITS,
         lit_from_behind: false,
+        weather: ModelWeather::DRY,
         extra_gbuffer_bytes: 0,
         wgsl: EYE_WGSL.into(),
         direct_entry: "eye_direct".into(),

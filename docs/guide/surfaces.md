@@ -53,6 +53,8 @@ number movement cannot use is skipped, so call `validate()` on the ones you load
 
 ## A river from the water itself
 
+The flow a query gives already goes round the rocks and piers you gave the river (`WaterWorld::set_rocks`, [water.md](water.md)).
+
 `MovementPush` is for what the game works out. The engine does not decide how strongly water or
 wind moves your player; you do:
 

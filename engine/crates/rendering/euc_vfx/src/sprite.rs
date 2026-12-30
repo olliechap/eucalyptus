@@ -297,16 +297,19 @@ fn vs_vfx_sprite_volume_isotropic(@builtin(vertex_index) v: u32) -> ParticleVary
 }
 "#;
 
-/// The sprite stage's pixel part (VFX-17), appended after [`SPRITE_STAGE_WGSL`] to a
-/// LitPerPixel material's module only.
-pub const SPRITE_PIXEL_WGSL: &str = r#"
+/// `vfx_quad_tangent`, which every stage's pixel part starts with.
+pub const QUAD_TANGENT_WGSL: &str = r#"
 // The tangent of a quad seen from `to_cam`, whose uv.x increases along `du` and uv.y along
 // `dv`: xyz is `du`, and w the sign that makes cross(n, xyz) * w point against `dv` for a
 // normal n toward the camera (mat_perturb_normal's convention).
 fn vfx_quad_tangent(to_cam: vec3<f32>, du: vec3<f32>, dv: vec3<f32>) -> vec4<f32> {
     return vec4<f32>(normalize(du), select(1.0, -1.0, dot(cross(to_cam, du), dv) > 0.0));
 }
+"#;
 
+/// The sprite stage's pixel part (VFX-17) after [`QUAD_TANGENT_WGSL`]: the two are appended after
+/// [`SPRITE_STAGE_WGSL`] to a LitPerPixel material's module only.
+pub const SPRITE_PIXEL_WGSL: &str = r#"
 // The lit entry's corner with its bent normal and the quad's tangent, lit by the fragment.
 @vertex
 fn vs_vfx_sprite_pixel(@builtin(vertex_index) v: u32) -> ParticlePixelVarying {
@@ -363,7 +366,7 @@ pub fn sprite_stage() -> ParticleVertexStage {
             isotropic: "vs_vfx_sprite_volume_isotropic".into(),
         }),
         pixel: Some(ParticlePixelStage {
-            wgsl: SPRITE_PIXEL_WGSL.into(),
+            wgsl: format!("{QUAD_TANGENT_WGSL}{SPRITE_PIXEL_WGSL}"),
             entry: "vs_vfx_sprite_pixel".into(),
         }),
         layout: stage_layout(),
@@ -729,24 +732,26 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn only_the_sprite_stage_has_a_pixel_part_and_it_lights_nothing() {
-        use crate::renderers::{beam_stage, mesh_stage, ribbon_stage};
-        for stage in [ribbon_stage(), beam_stage(), mesh_stage()] {
-            assert_eq!(stage.pixel, None, "{}", stage.name);
-        }
-        let stage = sprite_stage();
-        let pixel = stage.pixel.expect("a pixel part");
-        assert!(pixel
-            .wgsl
-            .contains(&format!("@vertex\nfn {}(", pixel.entry)));
-        assert!(!pixel.wgsl.contains("fwd_"), "the fragment lights it");
-        // Every other material's module is the stage without it.
-        assert!(!stage.wgsl.contains("ParticlePixelVarying"));
-        for name in top_level_names(&pixel.wgsl) {
-            assert!(
-                ["vfx_", "vs_vfx_"].iter().any(|p| name.starts_with(p)),
-                "{name}"
-            );
+    fn every_stage_has_a_pixel_part_and_none_lights() {
+        for stage in crate::renderers::particle_stages() {
+            let pixel = stage.pixel.expect("a pixel part");
+            assert_eq!(pixel.entry, format!("{}_pixel", stage.entry));
+            assert!(pixel
+                .wgsl
+                .contains(&format!("@vertex\nfn {}(", pixel.entry)));
+            let lights = pixel.wgsl.contains("fwd_") || pixel.wgsl.contains("vfx_light");
+            assert!(!lights, "{}: the fragment lights it", stage.name);
+            // Every other material's module is the stage without it.
+            assert!(!stage.wgsl.contains("ParticlePixelVarying"));
+            let names = top_level_names(&pixel.wgsl);
+            let of_stage = top_level_names(&stage.wgsl);
+            for name in &names {
+                assert!(
+                    ["vfx_", "vs_vfx_"].iter().any(|p| name.starts_with(p)),
+                    "{name}"
+                );
+                assert!(!of_stage.contains(name), "{}: {name} twice", stage.name);
+            }
         }
     }
 

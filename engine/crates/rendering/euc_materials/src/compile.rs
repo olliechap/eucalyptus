@@ -28,7 +28,7 @@ use euc_renderer::shaders::{
     FORWARD_FOG_WGSL, FORWARD_LIGHT_WGSL, FORWARD_VOLUME_WGSL, SCENE_WGSL, TRANSLUCENT_WGSL,
     VIEW_WGSL, VIS_FETCH_WGSL, VIS_RESOLVE_WGSL,
 };
-use euc_renderer::GBUFFER_MODEL_WGSL;
+use euc_renderer::{GBUFFER_MODEL_WGSL, PARAM_NO_PUDDLES};
 use euc_renderer_vt::{VT_FEEDBACK_WGSL, VT_RESIDENCY_WGSL, VT_WGSL};
 use euc_rhi::ContentHash;
 
@@ -2267,8 +2267,15 @@ fn fragment_entry(
             };
             let cut = "    if (m.opacity_mask < m.alpha_cutoff) {\n        discard;\n    }\n";
             format!(
-                "\n@fragment\nfn {FS_FOLIAGE}(in: FoliageVarying, @builtin(front_facing) front: bool) -> MatFoliageOut {{\n    let s = mat_foliage_surface(in, front);\n    let m = evaluate_material(s);\n    let n = {normal};\n{cut}    return mat_foliage_gbuffer(m, n, in.cur_clip, in.prev_clip, gb_model_word({}u, 0u));\n}}\n\n@fragment\nfn {FS_FOLIAGE_DEPTH}(in: FoliageVarying, @builtin(front_facing) front: bool) {{\n    let s = mat_foliage_surface(in, front);\n    let m = evaluate_material(s);\n{cut}}}\n",
-                model.0
+                "\n@fragment\nfn {FS_FOLIAGE}(in: FoliageVarying, @builtin(front_facing) front: bool) -> MatFoliageOut {{\n    let s = mat_foliage_surface(in, front);\n    let m = evaluate_material(s);\n    let n = {normal};\n{cut}    return mat_foliage_gbuffer(m, n, in.cur_clip, in.prev_clip, gb_model_word({}u, {}u));\n}}\n\n@fragment\nfn {FS_FOLIAGE_DEPTH}(in: FoliageVarying, @builtin(front_facing) front: bool) {{\n    let s = mat_foliage_surface(in, front);\n    let m = evaluate_material(s);\n{cut}}}\n",
+                model.0,
+                // Its normals face up whatever the leaves do, so no puddle lies on it. Another
+                // model's parameter is its own.
+                if model == ShadingModelId::STANDARD {
+                    PARAM_NO_PUDDLES
+                } else {
+                    0
+                },
             )
         }
         // Their templates hold the entries; a terrain stage holds both of its own.
@@ -3395,7 +3402,7 @@ mod tests {
             assert!(surface < cut, "{body}");
         }
         assert!(wgsl.contains(
-            "return mat_foliage_gbuffer(m, n, in.cur_clip, in.prev_clip, gb_model_word(0u, 0u));"
+            "return mat_foliage_gbuffer(m, n, in.cur_clip, in.prev_clip, gb_model_word(0u, 64u));"
         ));
     }
 
@@ -3871,6 +3878,8 @@ mod tests {
     /// material header's `mat_keeps_normal`; surface ones (opaque, masked, translucent) write its model
     /// word in the emissive target's alpha and can keep a back face's normal; the UI one clips
     /// to rounded corners. A diff of the twelve modules before and after shows nothing else.
+    /// ENV-35 changed foliage alone, on purpose: its model word says that no puddle lies on it. It
+    /// was 5713767471136691348.
     const STANDARD_HASHES_BEFORE_VT: [&str; 12] = [
         "standard.opaque Raster ContentHash(4851558184392409367)",
         "standard.opaque Resolve ContentHash(10851228329411148978)",
@@ -3882,7 +3891,7 @@ mod tests {
         "standard.post Raster ContentHash(3858334359480215664)",
         "standard.ui Raster ContentHash(7153226559036862813)",
         "standard.volume Raster ContentHash(16077330712902400683)",
-        "standard.foliage Raster ContentHash(5713767471136691348)",
+        "standard.foliage Raster ContentHash(11443625382182211740)",
         "standard.terrain Raster ContentHash(5396310197115702833)",
     ];
 

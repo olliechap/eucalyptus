@@ -1,5 +1,5 @@
 //! The environment module's cook side (environment spec, Crate(s)): today the cloud noise set
-//! (ENV-21); ocean spectra and river flow maps come with their features.
+//! (ENV-21); ocean spectra come with their feature.
 //!
 //! The clouds' three noises (shape 128³, detail 32³, coverage 256²) are made by one cook step,
 //! [`CloudNoiseStep`] (`euc.env.cloud_noise`), keyed by its one input, the [`CloudNoiseRecipe`]:

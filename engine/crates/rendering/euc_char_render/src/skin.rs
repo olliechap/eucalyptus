@@ -17,7 +17,7 @@
 //! ring is `exp(−d/s) + exp(−d/3s)`, `r·R(r)` of a Burley-shaped profile, with `s` the family's
 //! mean free path per channel and no albedo scaling; CHAR-14 aligns it with CHAR-09's kernel.
 
-use euc_renderer::{ShadingModelDesc, ShadingModelResource};
+use euc_renderer::{ModelWeather, ShadingModelDesc, ShadingModelResource};
 
 /// The skin model's id in the model word, assigned by the CHAR-02 review.
 pub const SKIN_MODEL_ID: u8 = 1;
@@ -77,6 +77,12 @@ pub fn skin_shading_model() -> ShadingModelDesc {
         uses_metallic_slot: true,
         param_bits: SKIN_PARAM_BITS,
         lit_from_behind: false,
+        // Skin holds no water: it only shines.
+        weather: ModelWeather {
+            darkens: 0,
+            smooths: 40,
+            snow: false,
+        },
         extra_gbuffer_bytes: 0,
         wgsl: SKIN_WGSL.into(),
         direct_entry: "skin_direct".into(),

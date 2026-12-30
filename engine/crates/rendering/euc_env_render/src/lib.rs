@@ -20,10 +20,13 @@ mod fog_gpu;
 mod fog_share;
 pub mod noise_set;
 mod ocean;
+mod ocean_detail;
+mod ocean_foam;
 mod ocean_gpu;
 mod rain_map;
 mod river;
 mod river_gpu;
+mod sea_mask;
 pub mod settings;
 pub mod sky;
 pub mod stars;
@@ -79,6 +82,7 @@ pub use noise_set::{
 pub use ocean::OceanLook;
 pub use ocean_gpu::OCEAN_PASS;
 pub use rain_map::{RAIN_MAP_PASS, RAIN_MAP_VIEW};
+pub use sea_mask::SEA_MASK_PASS;
 pub use settings::{CloudMode, EnvDebugView, EnvSettings, WaterQuality};
 pub use sky::{
     composite, fog_amount_ray, fog_inscatter, fog_optical_depth, sky_ambient, sky_light_sh,
