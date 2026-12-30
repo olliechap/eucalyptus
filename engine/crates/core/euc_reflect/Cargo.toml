@@ -28,6 +28,11 @@ thiserror = { workspace = true }
 # tests/binary_alloc.rs bounds what a damaged input makes `from_binary` ask for (REFL-13).
 euc_memory = { workspace = true }
 
+# It counts the bytes in use, so libtest does not run around it.
+[[test]]
+name = "binary_alloc"
+harness = false
+
 [lints.rust]
 unsafe_code = "forbid"
 

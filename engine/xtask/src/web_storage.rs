@@ -35,7 +35,9 @@
 //! - `--native` runs either without the profile, for the profile-only comparison.
 //!
 //! Both read the test binaries `cargo test --workspace` builds, so after ci's test step nothing
-//! compiles. First the step checks the source (`scan`, `reviews/p4w-pr914-review.md`):
+//! compiles. The pre-merge step asks cargo only for the programs it runs ([`selection`], VER-78):
+//! where they were deleted to free disk, it links those again and not the workspace's 1,200.
+//! First the step checks the source (`scan`, `reviews/p4w-pr914-review.md`):
 //! - K2: test code in those crates makes its devices through `euc_rhi`'s test constructors,
 //!   which alone take the profile;
 //! - N1: no other code calls those constructors;
@@ -507,6 +509,14 @@ impl Targets {
         ron::from_str(text).map_err(|err| format!("{TARGETS}: {err}"))
     }
 
+    /// The (package, target) pairs that hold a target test.
+    fn programs(&self) -> BTreeSet<(String, String)> {
+        self.tests
+            .iter()
+            .map(|test| (test.package.clone(), test.target.clone()))
+            .collect()
+    }
+
     pub fn exempt_labels(&self) -> BTreeSet<String> {
         self.exempt.iter().map(|e| e.label.clone()).collect()
     }
@@ -890,7 +900,7 @@ pub fn render_features(root: &Path) -> BTreeSet<String> {
 
 /// G1: the crates with a normal dependency on `euc_renderer` whose tests make a device and that
 /// are neither in [`CRATES`] nor exempt in the targets file.
-fn metadata(cargo: &OsStr, root: &Path) -> Result<Vec<scan::Package>, String> {
+fn metadata(cargo: &OsStr, root: &Path) -> Result<serde_json::Value, String> {
     let output = Command::new(cargo)
         .args(["metadata", "--no-deps", "--format-version", "1"])
         .current_dir(root)
@@ -900,9 +910,8 @@ fn metadata(cargo: &OsStr, root: &Path) -> Result<Vec<scan::Package>, String> {
     if !output.status.success() {
         return Err("web-storage: cargo metadata failed".into());
     }
-    let metadata: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .map_err(|err| format!("web-storage: cargo metadata: {err}"))?;
-    Ok(scan::packages(&metadata))
+    serde_json::from_slice(&output.stdout)
+        .map_err(|err| format!("web-storage: cargo metadata: {err}"))
 }
 
 /// VER-51 condition 6: a string literal starting `test.` in the non-test code (outside test code
@@ -934,7 +943,12 @@ pub fn check_test_literals(root: &Path, packages: &[scan::Package]) -> Vec<Strin
 }
 
 /// The source checks, before anything runs. Returns what failed.
-fn source_checks(cargo: &OsStr, root: &Path, targets: &Targets, full: bool) -> Vec<String> {
+fn source_checks(
+    root: &Path,
+    targets: &Targets,
+    packages: &[scan::Package],
+    full: bool,
+) -> Vec<String> {
     let mut problems = Vec::new();
     let skipping = check_test_devices(root);
     if !skipping.is_empty() {
@@ -952,30 +966,24 @@ fn source_checks(cargo: &OsStr, root: &Path, targets: &Targets, full: bool) -> V
             outside.join("\n  ")
         ));
     }
-    let packages = metadata(cargo, root);
-    let unknown = packages.as_ref().map(|packages| {
-        scan::unknown_renderer_crates(packages, CRATES, &targets.exempt_crates(), scan::read_crate)
-    });
-    if let Ok(packages) = &packages {
-        let literals = check_test_literals(root, packages);
-        if !literals.is_empty() {
-            problems.push(format!(
-                "non-test code of a crate that can make a pipeline holds a literal starting \
-                 `{TEST_PREFIX}`, the prefix of test-only pipelines the step ignores; rename it \
-                 (VER-51 condition 6):\n  {}",
-                literals.join("\n  ")
-            ));
-        }
+    let unknown =
+        scan::unknown_renderer_crates(packages, CRATES, &targets.exempt_crates(), scan::read_crate);
+    let literals = check_test_literals(root, packages);
+    if !literals.is_empty() {
+        problems.push(format!(
+            "non-test code of a crate that can make a pipeline holds a literal starting \
+             `{TEST_PREFIX}`, the prefix of test-only pipelines the step ignores; rename it \
+             (VER-51 condition 6):\n  {}",
+            literals.join("\n  ")
+        ));
     }
-    match unknown {
-        Ok(unknown) if !unknown.is_empty() => problems.push(format!(
+    if !unknown.is_empty() {
+        problems.push(format!(
             "{} depend on euc_renderer and their tests make a device, but the step does not run \
              them: add them to CRATES (xtask/src/web_storage.rs) and run --full, or exempt them \
              in {TARGETS} with a reason (G1)",
             unknown.join(", ")
-        )),
-        Ok(_) => {}
-        Err(err) => problems.push(err.clone()),
+        ));
     }
     if let Some(problem) = check_listed_helpers(root) {
         problems.push(problem);
@@ -1052,9 +1060,86 @@ struct Binary {
     manifest_dir: PathBuf,
 }
 
-/// Builds the workspace's test binaries as ci's test step does (nothing compiles after it) and
-/// returns those of [`CRATES`]' lib and integration-test targets.
-fn build(cargo: &OsStr, root: &Path) -> Result<Vec<Binary>, String> {
+/// The features a package has on by default, from its `cargo metadata` entry.
+fn default_features(package: &serde_json::Value) -> BTreeSet<&str> {
+    let mut on = BTreeSet::new();
+    let mut next = vec!["default"];
+    while let Some(feature) = next.pop() {
+        // `dep:x` and `x/y` are no features of the package itself.
+        let Some(turns_on) = package["features"][feature].as_array() else {
+            continue;
+        };
+        if on.insert(feature) {
+            next.extend(turns_on.iter().filter_map(|f| f.as_str()));
+        }
+    }
+    on
+}
+
+/// The `cargo test --workspace` arguments that build the `wanted` (package, target) pairs and as
+/// little else as cargo allows, or the test name that cannot be asked for (VER-78).
+///
+/// Cargo unifies features over the packages it is given, so `-p` would compile the engine again
+/// with other features: the whole workspace stays selected, and the names narrow it. A name takes
+/// in every crate's test target of that name, and cargo refuses one whose required features are
+/// off in any of them. `--lib` takes in every crate's unit tests.
+fn selection(
+    metadata: &serde_json::Value,
+    wanted: &BTreeSet<(String, String)>,
+) -> Result<Vec<String>, String> {
+    // Each test name: the packages with a target of that name, and whether each can be built.
+    let mut named: BTreeMap<&str, Vec<(&str, bool)>> = BTreeMap::new();
+    for package in metadata["packages"].as_array().into_iter().flatten() {
+        let on = default_features(package);
+        for target in package["targets"].as_array().into_iter().flatten() {
+            let is_test = target["kind"]
+                .as_array()
+                .is_some_and(|kinds| kinds.iter().any(|kind| kind == "test"));
+            let (Some(owner), Some(name)) = (package["name"].as_str(), target["name"].as_str())
+            else {
+                continue;
+            };
+            if is_test {
+                let builds = target["required-features"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .all(|f| f.as_str().is_some_and(|f| on.contains(f)));
+                named.entry(name).or_default().push((owner, builds));
+            }
+        }
+    }
+    let mut lib = false;
+    let mut names = BTreeSet::new();
+    for (package, target) in wanted {
+        let Some(name) = target.strip_prefix("test:") else {
+            lib = true;
+            continue;
+        };
+        // A target the package does not have is left to the caller, which finds no binary for it.
+        let owners = named.get(name).map_or(&[][..], Vec::as_slice);
+        if !owners.iter().any(|(owner, _)| owner == package) {
+            continue;
+        }
+        if owners.iter().any(|(_, builds)| !builds) {
+            return Err(name.to_string());
+        }
+        names.insert(name);
+    }
+    let mut args: Vec<String> = names
+        .into_iter()
+        .flat_map(|name| ["--test".to_string(), name.to_string()])
+        .collect();
+    if lib || args.is_empty() {
+        args.push("--lib".into());
+    }
+    Ok(args)
+}
+
+/// Builds the workspace's test binaries as ci's test step does (nothing compiles after it), only
+/// those `select` asks for when it names any, and returns those of [`CRATES`]' lib and
+/// integration-test targets.
+fn build(cargo: &OsStr, root: &Path, select: &[String]) -> Result<Vec<Binary>, String> {
     let output = Command::new(cargo)
         .args([
             "test",
@@ -1062,6 +1147,7 @@ fn build(cargo: &OsStr, root: &Path) -> Result<Vec<Binary>, String> {
             "--no-run",
             "--message-format=json-render-diagnostics",
         ])
+        .args(select)
         .current_dir(root)
         .stderr(Stdio::inherit())
         .output()
@@ -1306,38 +1392,45 @@ fn module_prefix(rel: &[String]) -> String {
     parts.iter().map(|p| format!("{p}::")).collect()
 }
 
+/// The target a test function's file belongs to (`lib` or `test:<name>`) and the module path its
+/// tests sit under there, or `None` for a file of neither (a binary's).
+fn target_of(dir: &Path, file: &Path) -> Option<(String, String)> {
+    let rel: Vec<String> = file
+        .strip_prefix(dir)
+        .unwrap_or(file)
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    match rel.first().map(String::as_str) {
+        Some("tests") if rel.len() == 2 => Some((
+            format!("test:{}", rel[1].trim_end_matches(".rs")),
+            String::new(),
+        )),
+        Some("tests") if rel.len() > 2 => {
+            Some((format!("test:{}", rel[1]), module_prefix(&rel[2..])))
+        }
+        Some("src") if rel.get(1).map(String::as_str) != Some("bin") => {
+            Some(("lib".to_string(), module_prefix(&rel[1..])))
+        }
+        _ => None,
+    }
+}
+
 /// The binary test names a test function is listed as.
 fn test_ids(
-    root: &Path,
     krate: &str,
     dir: &Path,
     test: &changed::TestFn,
     binaries: &[Binary],
     listed: &mut BTreeMap<(String, String), Vec<String>>,
 ) -> Result<Vec<TestId>, String> {
-    let rel: Vec<String> = test
-        .file
-        .strip_prefix(dir)
-        .unwrap_or(&test.file)
-        .components()
-        .map(|c| c.as_os_str().to_string_lossy().into_owned())
-        .collect();
-    let (target, prefix) = match rel.first().map(String::as_str) {
-        Some("tests") if rel.len() == 2 => (
-            format!("test:{}", rel[1].trim_end_matches(".rs")),
-            String::new(),
-        ),
-        Some("tests") if rel.len() > 2 => (format!("test:{}", rel[1]), module_prefix(&rel[2..])),
-        Some("src") if rel.get(1).map(String::as_str) != Some("bin") => {
-            ("lib".to_string(), module_prefix(&rel[1..]))
-        }
-        _ => return Ok(Vec::new()),
+    let Some((target, prefix)) = target_of(dir, &test.file) else {
+        return Ok(Vec::new());
     };
     let Some(binary) = binaries
         .iter()
         .find(|b| b.package == krate && b.target == target)
     else {
-        let _ = root;
         return Ok(Vec::new());
     };
     let key = (binary.package.clone(), binary.target.clone());
@@ -1366,13 +1459,34 @@ fn test_ids(
         .collect())
 }
 
-/// Conditions 1 to 3: the diff against `base` and the tests it reaches.
-fn change(
-    root: &Path,
-    base: &str,
-    binaries: &[Binary],
-    targets: &BTreeSet<TestId>,
-) -> Result<Change, String> {
+/// The test functions a change reaches, read from the sources alone, so the step knows which
+/// programs it needs before it builds any.
+struct Touched {
+    diff: changed::Diff,
+    dirs: BTreeMap<String, PathBuf>,
+    /// The tests the diff touches, with their crates.
+    direct: Vec<(String, changed::TestFn)>,
+    /// The tests reached through a changed helper, with their crates and the helper.
+    indirect: Vec<(String, changed::TestFn, String)>,
+}
+
+impl Touched {
+    /// The (package, target) pairs that hold a reached test.
+    fn programs(&self) -> BTreeSet<(String, String)> {
+        self.direct
+            .iter()
+            .map(|(krate, test)| (krate, test))
+            .chain(self.indirect.iter().map(|(krate, test, _)| (krate, test)))
+            .filter_map(|(krate, test)| {
+                let (target, _) = target_of(self.dirs.get(krate)?, &test.file)?;
+                Some((krate.clone(), target))
+            })
+            .collect()
+    }
+}
+
+/// Conditions 1 to 3 over the sources: the diff against `base` and the test functions it reaches.
+fn touched(root: &Path, base: &str) -> Result<Touched, String> {
     let dirs = crate_dirs(root);
     let paths: Vec<PathBuf> = scanned_crates()
         .filter_map(|name| dirs.get(name))
@@ -1383,10 +1497,8 @@ fn change(
         .iter()
         .filter_map(|name| Some((*name, scan::read_crate(dirs.get(*name)?))))
         .collect();
-    let mut listed = BTreeMap::new();
-    let mut direct = BTreeSet::new();
-    let mut indirect: BTreeMap<TestId, String> = BTreeMap::new();
-    let mut unmapped = Vec::new();
+    let mut direct = Vec::new();
+    let mut indirect = Vec::new();
     for (krate, own) in &sources {
         if !own.iter().any(|s| diff.added_lines.contains_key(&s.path)) {
             continue;
@@ -1397,26 +1509,49 @@ fn change(
             .flat_map(|(_, s)| s.iter().cloned())
             .collect();
         let reached = changed::reached(own, &others, &diff);
-        let dir = &dirs[*krate];
-        for test in &reached.direct {
-            let ids = test_ids(root, krate, dir, test, binaries, &mut listed)?;
-            if ids.is_empty() {
-                unmapped.push(format!("{} in {}", test.name, shown(root, &test.file)));
-            }
-            direct.extend(ids);
-        }
-        for (test, helper) in &reached.indirect {
+        direct.extend(reached.direct.into_iter().map(|t| (krate.to_string(), t)));
+        for (test, helper) in reached.indirect {
             let krate_of = sources
                 .iter()
                 .find(|(_, s)| s.iter().any(|s| s.path == test.file))
                 .map_or(*krate, |(k, _)| *k);
-            let ids = test_ids(root, krate_of, &dirs[krate_of], test, binaries, &mut listed)?;
-            if ids.is_empty() {
-                unmapped.push(format!("{} in {}", test.name, shown(root, &test.file)));
-            }
-            for id in ids {
-                indirect.entry(id).or_insert_with(|| helper.clone());
-            }
+            indirect.push((krate_of.to_string(), test, helper));
+        }
+    }
+    Ok(Touched {
+        diff,
+        dirs,
+        direct,
+        indirect,
+    })
+}
+
+/// The reached test functions as the tests of the built binaries.
+fn change(
+    root: &Path,
+    touched: Touched,
+    binaries: &[Binary],
+    targets: &BTreeSet<TestId>,
+) -> Result<Change, String> {
+    let dirs = &touched.dirs;
+    let mut listed = BTreeMap::new();
+    let mut direct = BTreeSet::new();
+    let mut indirect: BTreeMap<TestId, String> = BTreeMap::new();
+    let mut unmapped = Vec::new();
+    for (krate, test) in &touched.direct {
+        let ids = test_ids(krate, &dirs[krate], test, binaries, &mut listed)?;
+        if ids.is_empty() {
+            unmapped.push(format!("{} in {}", test.name, shown(root, &test.file)));
+        }
+        direct.extend(ids);
+    }
+    for (krate, test, helper) in &touched.indirect {
+        let ids = test_ids(krate, &dirs[krate], test, binaries, &mut listed)?;
+        if ids.is_empty() {
+            unmapped.push(format!("{} in {}", test.name, shown(root, &test.file)));
+        }
+        for id in ids {
+            indirect.entry(id).or_insert_with(|| helper.clone());
         }
     }
     indirect.retain(|id, _| !direct.contains(id));
@@ -1443,7 +1578,7 @@ fn change(
         None
     };
     Ok(Change {
-        diff,
+        diff: touched.diff,
         direct: direct.len(),
         indirect: indirect.len(),
         run,
@@ -1693,7 +1828,8 @@ pub fn run(root: &Path, cargo: &OsStr, args: &Args) -> Result<String, String> {
         &std::fs::read_to_string(root.join(TARGETS))
             .map_err(|err| format!("web-storage: cannot read {TARGETS}: {err}"))?,
     )?;
-    let problems = source_checks(cargo, root, &targets, args.full);
+    let metadata = metadata(cargo, root)?;
+    let problems = source_checks(root, &targets, &scan::packages(&metadata), args.full);
     if !problems.is_empty() {
         return Err(format!(
             "web-storage: {}",
@@ -1709,8 +1845,22 @@ pub fn run(root: &Path, cargo: &OsStr, args: &Args) -> Result<String, String> {
         .base
         .clone()
         .unwrap_or_else(|| DEFAULT_BASE.to_string());
+    let touched = touched(root, &base)?;
     let started = Instant::now();
-    let binaries = build(cargo, root)?;
+    let select = if args.full {
+        Vec::new()
+    } else {
+        let mut wanted = touched.programs();
+        wanted.extend(targets.programs());
+        selection(&metadata, &wanted).unwrap_or_else(|name| {
+            println!(
+                "web-storage: a test target named {name} needs a feature that is off by default, \
+                 so cargo refuses the name and every test program is built (VER-78)"
+            );
+            Vec::new()
+        })
+    };
+    let binaries = build(cargo, root, &select)?;
     let built = started.elapsed();
     println!(
         "web-storage: {} test binaries of {} crates built or found in {}s",
@@ -1719,7 +1869,7 @@ pub fn run(root: &Path, cargo: &OsStr, args: &Args) -> Result<String, String> {
         built.as_secs()
     );
     let target_set: BTreeSet<TestId> = targets.tests.iter().cloned().collect();
-    let change = change(root, &base, &binaries, &target_set)?;
+    let change = change(root, touched, &binaries, &target_set)?;
     println!(
         "web-storage: base {} (merge-base of {base} and HEAD); the change reaches {} tests \
          directly and {} more through helpers ({} reached tests are already targets)",
@@ -2197,6 +2347,64 @@ mod tests {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
         if let Some(problem) = check_listed_helpers(&root) {
             panic!("{problem}");
+        }
+    }
+
+    fn wanted(list: &[(&str, &str)]) -> BTreeSet<(String, String)> {
+        list.iter()
+            .map(|(p, t)| (p.to_string(), t.to_string()))
+            .collect()
+    }
+
+    /// VER-78: the step asks cargo for the programs it runs and no others, and for all of them
+    /// when cargo would refuse a name.
+    #[test]
+    fn the_step_builds_only_the_programs_it_runs() {
+        let metadata = serde_json::json!({ "packages": [
+            { "name": "a", "features": { "default": ["world"], "world": ["dep:x"], "extra": [] },
+              "targets": [
+                { "name": "a", "kind": ["lib"] },
+                { "name": "gpu", "kind": ["test"] },
+                { "name": "page", "kind": ["test"], "required-features": ["world"] },
+                { "name": "both", "kind": ["test"] },
+                { "name": "demo", "kind": ["example"] } ] },
+            { "name": "b", "features": { "extra": [] }, "targets": [
+                { "name": "gpu", "kind": ["test"] },
+                { "name": "both", "kind": ["test"], "required-features": ["extra"] } ] } ] });
+        let select = |list: &[(&str, &str)]| selection(&metadata, &wanted(list));
+        assert_eq!(
+            select(&[("a", "test:gpu"), ("b", "test:gpu"), ("a", "test:page")]).unwrap(),
+            ["--test", "gpu", "--test", "page"]
+        );
+        assert_eq!(
+            select(&[("a", "lib"), ("a", "test:gpu")]).unwrap(),
+            ["--test", "gpu", "--lib"]
+        );
+        // A feature that is off in another crate's target of the name.
+        assert_eq!(select(&[("a", "test:both")]).unwrap_err(), "both");
+        // No such target in the package: the caller reports the test as unmapped.
+        assert_eq!(select(&[("b", "test:page")]).unwrap(), ["--lib"]);
+    }
+
+    /// VER-78: cargo can be asked for every target by name, so the step on main never falls back
+    /// to building every test program.
+    #[test]
+    fn the_targets_can_be_built_by_name() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+        let metadata = metadata(&cargo, &root).unwrap();
+        let targets =
+            Targets::parse(&std::fs::read_to_string(root.join(TARGETS)).unwrap()).unwrap();
+        let args = selection(&metadata, &targets.programs()).unwrap_or_else(|name| {
+            panic!(
+                "{TARGETS} runs a test target named {name}, and a crate has one of that name \
+                 behind a feature that is off by default; rename that one"
+            )
+        });
+        for (_, target) in targets.programs() {
+            if let Some(name) = target.strip_prefix("test:") {
+                assert!(args.iter().any(|arg| arg == name), "{name} is not built");
+            }
         }
     }
 
@@ -2920,7 +3128,7 @@ mod tests {
         let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
         let targets =
             Targets::parse(&std::fs::read_to_string(root.join(TARGETS)).unwrap()).unwrap();
-        let packages = metadata(&cargo, &root).unwrap();
+        let packages = scan::packages(&metadata(&cargo, &root).unwrap());
         assert_eq!(
             scan::unknown_renderer_crates(
                 &packages,
