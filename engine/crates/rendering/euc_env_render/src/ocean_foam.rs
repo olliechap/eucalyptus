@@ -10,7 +10,9 @@
 //! what is left of it, fixed to the world and wrapped round as the eye moves. It is dropped when the
 //! eye or the time jumps and when the sea changes. Off the map foam is only where the folds are now.
 //!
-//! The pattern and its light are the rivers' and lakes' (ENV-40).
+//! Its light is the rivers' and lakes' (ENV-40) and its pattern its own ([`SEA_FOAM_WGSL`], ENV-49):
+//! strands about holes, drawn out along the wind. Where all the water is white the holes are still
+//! there, so [`mean_cover`] of it is.
 
 use euc_renderer::deferred::create_pipeline;
 use euc_renderer::RenderError;
@@ -101,6 +103,65 @@ pub(crate) fn fold_gain(white: f64, folds: f64) -> f64 {
     high / folds.sqrt()
 }
 
+/// How far the pattern is drawn out along the wind.
+pub(crate) const STREAK: f64 = 2.2;
+/// The part of wholly white water that is its holes. Water a little white has all its white in strands.
+const HOLES: f64 = 0.35;
+/// How white the bubbles under fresh foam make the water in its holes.
+const BUBBLES: f64 = 0.12;
+
+/// The sea's foam: a net of strands with holes of 80 cm, 30 cm and 11 cm, longer along the wind. Fresh
+/// foam has small holes, and as it dries they open and the strands between them thin.
+pub(crate) const SEA_FOAM_WGSL: &str = r#"
+// 1 on the lines where the noise passes its middle, falling away on both sides.
+fn foam_strand(q: vec2<f32>, count: i32, seed: u32) -> f32 {
+    return 1.0 - abs(2.0 * foam_noise(q, count, seed) - 1.0);
+}
+
+// How much of a pixel `wide` metres wide is foam where a share `amount` of the water is white. `q` is
+// on the pattern, its x along the wind and in units of FOAM_STREAK metres. Holes finer than the pixel
+// are left out, and past the widest it is their mean.
+fn sea_foam(q: vec2<f32>, amount: f32, wide: f32) -> f32 {
+    let fresh = smoothstep(0.2, 1.0, amount);
+    let white = clamp(amount, 0.0, 1.0);
+    let strands = white * (1.0 - FOAM_HOLES * white);
+    let shown = vec3<f32>(1.0) - smoothstep(vec3<f32>(0.4, 0.15, 0.06), vec3<f32>(1.6, 0.6, 0.24), vec3<f32>(wide));
+    var cover = strands;
+    if (shown.x > 0.0 && amount > 0.0) {
+        let bent = q + 0.8 * (vec2<f32>(foam_noise(q, 48, 0x3c6ef372u), foam_noise(q, 48, 0xdaa66d2bu)) - vec2<f32>(0.5));
+        let part = mix(vec3<f32>(0.55, 0.3, 0.15), vec3<f32>(0.15, 0.4, 0.45), fresh) * shown;
+        var over = part.x * (foam_strand(bent, 80, 0x9e3779b9u) - 0.64);
+        if (shown.y > 0.0) {
+            over = over + part.y * (foam_strand(bent, 210, 0x7f4a7c15u) - 0.64);
+        }
+        if (shown.z > 0.0) {
+            over = over + part.z * (foam_strand(bent, 560, 0x51a7e3b9u) - 0.64);
+        }
+        // Spread so that every value from 0 to 1 is about as common, whichever scales are in it.
+        let even = smoothstep(-0.34, 0.34, 0.625 * over / length(part));
+        // How far a ramp 0.35 wide comes down those values for its mean to be the share asked for.
+        let down = select(strands + 0.175, sqrt(0.7 * strands), strands < 0.175);
+        cover = mix(strands, clamp((even + down - 1.0) / 0.35, 0.0, 1.0), shown.x);
+    }
+    return 1.0 - (1.0 - cover) * (1.0 - FOAM_BUBBLES * fresh);
+}
+"#;
+
+pub(crate) fn sea_foam_wgsl() -> String {
+    format!(
+        "const FOAM_STREAK: f32 = {STREAK};\nconst FOAM_HOLES: f32 = {HOLES};\n\
+         const FOAM_BUBBLES: f32 = {BUBBLES};\n{SEA_FOAM_WGSL}"
+    )
+}
+
+/// The mean of [`SEA_FOAM_WGSL`]'s `sea_foam` where a share `amount` of the water is white.
+#[cfg(test)]
+pub(crate) fn mean_cover(amount: f64) -> f64 {
+    let fresh = ((amount - 0.2) / 0.8).clamp(0.0, 1.0);
+    let fresh = fresh * fresh * (3.0 - 2.0 * fresh);
+    1.0 - (1.0 - amount * (1.0 - HOLES * amount)) * (1.0 - BUBBLES * fresh)
+}
+
 const MAP_WGSL: &str = r#"
 struct FoamFrame {
     // As `OceanView` has them.
@@ -165,6 +226,13 @@ fn foam_kept(q: vec2<f32>) -> vec2<f32> {
     return vec2<f32>(mix(mix(white.x, white.y, t.x), mix(white.z, white.w, t.x), t.y), part);
 }
 
+// The foam at `q` along the wind of the sea now, `i` 0, or of the one it turns from.
+fn foam_along(i: u32, q: vec2<f32>, amount: f32, wide: f32) -> f32 {
+    let s = ocean.streaks[i];
+    let at = vec2<f32>(dot(q, s.xy) / FOAM_STREAK, dot(q, vec2<f32>(-s.y, s.x)));
+    return sea_foam(at + s.zw, amount, wide);
+}
+
 // How much of the pixel is foam: that of the folds `s` has now, and of those that were.
 fn ocean_white(s: OceanPoint, q: vec2<f32>, wide: f32) -> f32 {
     var amount = 0.0;
@@ -174,10 +242,13 @@ fn ocean_white(s: OceanPoint, q: vec2<f32>, wide: f32) -> f32 {
         amount = max(amount, kept.x * kept.y);
     }
     let foot = water_foot(0u, q);
-    let place = q + ocean.foam.xy;
     var white = 0.0;
     if (amount > 0.0) {
-        white = water_foam(place, amount, wide);
+        white = foam_along(0u, q, amount, wide);
+        let turning = ocean.level.z;
+        if (turning > 0.0 && any(ocean.streaks[0].xy != ocean.streaks[1].xy)) {
+            white = mix(white, foam_along(1u, q, amount, wide), turning);
+        }
     }
     if (foot.x > 0.0) {
         white = 1.0 - (1.0 - white) * (1.0 - water_foam_running(q, foot, ocean.foam.xyz, wide));
@@ -409,7 +480,7 @@ mod tests {
     use super::*;
     use crate::ocean::detail_lanes;
     use crate::ocean_detail::{detail_sampler, Detail};
-    use crate::water_gpu::probe;
+    use crate::water_gpu::{probe, WATER_FOAM_WGSL};
 
     /// The ramp's mean over the spread, summed.
     fn white(fold: f64, lost: f64) -> f64 {
@@ -453,6 +524,82 @@ mod tests {
                 got[0]
             );
         }
+    }
+
+    /// The pattern covers [`mean_cover`] of the water, seen from near or far, and goes round without
+    /// a seam. In wholly white water it still has holes, and it is longer along the wind.
+    #[test]
+    fn a_seas_foam_covers_its_share_and_keeps_its_holes() {
+        let Some(device) = Device::headless_for_test() else {
+            return;
+        };
+        const MAIN: &str = "
+            @compute @workgroup_size(64)
+            fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+                if (id.x < arrayLength(&probe_in)) {
+                    let a = probe_in[id.x];
+                    probe_out[id.x] = vec4<f32>(sea_foam(a.xy, a.z, a.w), sea_foam(a.xy + vec2<f32>(64.0, -128.0), a.z, a.w), 0.0, 0.0);
+                }
+            }";
+        let source = format!("{WATER_FOAM_WGSL}{}{MAIN}", sea_foam_wgsl());
+        let ask = |points: &[[f32; 4]]| {
+            let bytes = points.iter().flatten().flat_map(|v| v.to_le_bytes());
+            probe(
+                &device,
+                &source,
+                &[0; 16],
+                None,
+                &bytes.collect::<Vec<u8>>(),
+            )
+        };
+        const SIDE: usize = 256;
+        // Every 25 cm of the pattern.
+        let over = |amount: f32, wide: f32| -> Vec<[f32; 4]> {
+            (0..SIDE * SIDE)
+                .map(|i| {
+                    [
+                        (i % SIDE) as f32 * 0.25,
+                        (i / SIDE) as f32 * 0.25,
+                        amount,
+                        wide,
+                    ]
+                })
+                .collect()
+        };
+        for wide in [0.001, 0.12, 0.3, 0.8, 2.0] {
+            for amount in [0.0, 0.1, 0.3, 0.5, 0.7, 0.9, 1.0] {
+                let got = ask(&over(amount, wide));
+                let cover = got.iter().map(|g| g[0]).sum::<f32>() / got.len() as f32;
+                let want = mean_cover(f64::from(amount)) as f32;
+                println!("{amount} of the water, {wide} m a pixel: {cover:.3} for {want:.3}");
+                assert!((cover - want).abs() <= 0.06, "{cover} for {want}");
+                let round = got.iter().map(|g| (g[0] - g[1]).abs()).fold(0.0, f32::max);
+                assert!(round <= 1e-2, "{round}");
+            }
+        }
+        let whole: Vec<f32> = ask(&over(1.0, 0.001)).iter().map(|g| g[0]).collect();
+        let share = |of: &dyn Fn(f32) -> bool| {
+            whole.iter().filter(|v| of(**v)).count() as f32 / whole.len() as f32
+        };
+        let (holes, strands) = (share(&|v| v < 0.4), share(&|v| v > 0.9));
+        println!("wholly white water: {holes:.3} holes, {strands:.3} strands");
+        assert!(holes > 0.15 && strands > 0.4);
+        // Half dried, the mean change over 20 cm along the wind and across it.
+        let mut points = Vec::new();
+        for [x, y, amount, wide] in over(0.5, 0.001) {
+            let along = 0.2 / STREAK as f32;
+            points
+                .extend([[x, y], [x + along, y], [x, y + 0.2]].map(|[x, y]| [x, y, amount, wide]));
+        }
+        let got = ask(&points);
+        let change = |i: usize| {
+            let steps = got.chunks(3).map(|c| (c[i][0] - c[0][0]).abs());
+            steps.sum::<f32>() / (got.len() / 3) as f32
+        };
+        let (along, across) = (change(1), change(2));
+        println!("20 cm along the wind changes it by {along:.3}, across it by {across:.3}");
+        assert!(across > 1.3 * along);
+        assert_eq!(device.take_validation_errors(), Vec::new());
     }
 
     fn world(speed_mps: f32, grid: bool) -> WaterWorld {
@@ -534,19 +681,21 @@ mod tests {
             let shares = [false, true].map(|grid| {
                 let world = world(speed, grid);
                 // Until it neither gains nor loses, two crests a second.
-                let mut share = 0.0;
+                let mut map = Vec::new();
                 for i in 0..12 {
-                    share = mean(&sea.map(&world, 600 + 30 * i, [0.0; 2]));
+                    map = sea.map(&world, 600 + 30 * i, [0.0; 2]);
                 }
-                share
+                let drawn = map.iter().map(|w| mean_cover(f64::from(*w)) as f32);
+                [mean(&map), drawn.sum::<f32>() / map.len() as f32]
             });
             let seen = white_share(f64::from(speed)) as f32;
             println!("{speed} m/s: {shares:?} of the sea is white, {seen} by observation");
-            assert!(shares[0] > 1.5 * last);
-            for share in shares {
+            assert!(shares[0][0] > 1.5 * last);
+            // The white water, and what is drawn of it.
+            for share in shares.as_flattened() {
                 assert!((0.7..1.7).contains(&(share / seen)), "{speed}");
             }
-            last = shares[0];
+            last = shares[0][0];
         }
     }
 

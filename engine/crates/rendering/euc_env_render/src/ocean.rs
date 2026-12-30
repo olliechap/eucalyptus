@@ -18,7 +18,7 @@ use euc_math::{DVec3, Vec3, WorldPos};
 use euc_renderer::{Projection, View};
 
 use crate::ocean_detail::{DetailDraw, LAYERS, RES};
-use crate::ocean_foam::FoamAt;
+use crate::ocean_foam::{FoamAt, STREAK};
 use crate::water::{Foot, FOAM_CYCLE, MAX_FALLS};
 
 /// Grid cells away from the eye and across the view.
@@ -32,7 +32,7 @@ const PROJECTOR_LIFT_M: f64 = 10.0;
 /// Sets of waves the shader holds: the sea now and the one it is turning from.
 const SETS: usize = 2;
 /// `vec4`s of the `OceanView` uniform before its waves.
-const HEAD_VECS: usize = 23 + 2 * MAX_FALLS;
+const HEAD_VECS: usize = 25 + 2 * MAX_FALLS;
 pub(crate) const OCEAN_UNIFORM_BYTES: u64 = (HEAD_VECS + 2 * SETS * MAX_WAVES) as u64 * 16;
 
 const TAU: f64 = std::f64::consts::TAU;
@@ -348,6 +348,25 @@ pub(crate) struct SeaView<'a> {
     pub mask: Option<[f32; 4]>,
 }
 
+/// The way the wind blows over the sea now and over the one it turns from, and where `anchor` is on the
+/// foam's pattern: along the wind in units of [`STREAK`] metres, and across it.
+fn streaks(surface: &OceanSurface, anchor: [f64; 2]) -> [[f32; 4]; 2] {
+    let way = |s: &OceanWaveState| {
+        let wind = s.wind_sea?.wind.direction;
+        let (x, z) = (f64::from(wind.x), f64::from(wind.y));
+        let long = x.hypot(z);
+        (long > 0.0).then(|| [x / long, z / long])
+    };
+    let now = way(&surface.now).unwrap_or([1.0, 0.0]);
+    let from = (surface.from.as_ref()).and_then(|(from, _)| way(from));
+    [now, from.unwrap_or(now)].map(|[x, z]| {
+        let along = (anchor[0] * x + anchor[1] * z) / STREAK;
+        let across = anchor[1] * x - anchor[0] * z;
+        let on = |v: f64| v.rem_euclid(FOAM_CYCLE) as f32;
+        [x as f32, z as f32, on(along), on(across)]
+    })
+}
+
 /// The `OceanView` uniform of `surface` for a view: `origin` is the scene's, and `sky` which sky
 /// it mirrors (`MirroredSky::code`). `detail` is the finest waves' layers, drawn only, and
 /// `of_view` what is the view's own.
@@ -412,6 +431,7 @@ pub(crate) fn ocean_uniform(
         gain,
     ]);
     lanes.push(of_view.foam.unwrap_or_default());
+    lanes.extend(streaks(surface, anchor));
     lanes.push(of_view.mask.unwrap_or_default());
     let feet = lanes.len();
     lanes.extend(of_view.feet.iter().flat_map(|foot| foot.lanes(anchor, 0)));

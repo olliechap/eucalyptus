@@ -1185,6 +1185,28 @@ fn ocean_sunset_golden() {
 /// The shore's bed falls one metre in this many.
 const SHORE_SLOPE: f32 = 8.0;
 
+/// Foam in a gale from a low deck (ENV-49): strands and holes near the eye, streaked along the wind,
+/// some of it drying.
+#[test]
+fn ocean_gale_golden() {
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    under_the_sky(&mut rig, 40.0, 150.0);
+    let world = water(wind_sea(0.0, 20.0));
+    let eye = at(0.0, 7.0, 0.0);
+    let view = View::perspective(ViewId(0), eye, 0.9, 512, 320).looking_at(at(8.0, 0.0, -14.0));
+    // Four seconds of folds, each no longer than the map outlasts.
+    for i in 0..16 {
+        rig.env
+            .set_ocean(world.ocean_surface(TICK - 15 * (15 - i), 0.0));
+        rig.frame(std::slice::from_ref(&view));
+    }
+    let frame = shoot(&mut rig, &view);
+    let image = tonemap(&view, &frame.hdr, 0.18 / 5_000.0);
+    against_golden(rig.r.device(), "ocean_gale", &image);
+}
+
 #[test]
 fn ocean_shore_golden() {
     let Some(mut rig) = Rig::new() else {
