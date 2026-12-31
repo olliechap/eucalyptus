@@ -9383,15 +9383,21 @@ merge check.
 
 **Review.** The figures, the four pictures, and what the doorway looks like.
 
-**Built** (2026-12-31). As planned, with these additions. No reader of a point light's direction was found, in the
-shaders or on the CPU. The places of a pixel (its page's and that of the page behind an opening) are read once and not
-once a lamp (`places_at`). `r.shadow.max_local_lights` lamps are taken from the front of the whole list of candidates, so
-that the frame knows whether a lamp of the view goes without a map; only then are the probes' channels read under
-`cascaded`. `a_lamp_with_a_map_is_as_before` has a second, tiny lamp without a map, or the bit would never be looked at.
-The gate takes the lamp's own light on the floor, with less without, since the white walls send far more back. The old
-order of a bake is had with lumens that grow faster than the square of the distance, so that both orders put the far
-lamps first. The volumetric fog lights itself with the local lights (`euc_env_render`) and does not ask for this rule: a
-lamp without a map still lights fog behind a wall. It is in the spec's limits.
+**Built** (2026-12-31). As planned, with these additions.
+
+- No reader of a point light's direction was found, in the shaders or on the CPU.
+- The places of a pixel (its page's and that of the page behind an opening) are read once and not once a lamp
+  (`places_at`).
+- The frame lists every candidate for a shadow map and gives maps to the first `r.shadow.max_local_lights`, so that it
+  knows whether a lamp of the view goes without. Only then are the probes' channels read under `cascaded`.
+- A lamp in a room that has no page (baked without probes, or none read yet) counts as outside, since the room reads the
+  outdoor page; in a room that some leaf cell's full list left out, its place counts as not known. The review found
+  that such a room went dark.
+- `a_lamp_with_a_map_is_as_before` has a second, tiny lamp without a map, or the bit would never be looked at. The gate
+  takes the lamp's own light on the floor, with less without, since the white walls send far more back. The old order of
+  a bake is had with lumens that grow faster than the square of the distance, so that both orders put the far lamps
+  first.
+- Fog and translucent things do not ask for this rule: LGT-75.
 
 **Figures** (lavapipe, except where it says so).
 
@@ -9401,7 +9407,8 @@ lamp without a map still lights fog behind a wall. It is in the spec's limits.
 | The lit room's far wall, no maps against 4 | 18.756 to 18.784, 18.759 to 18.785 |
 | The lamp's own light on the floor, in the table's shadow and beside it | 0.99, 1.74 |
 | Six rooms, five lamps, the near ones in the dark room's channels: the dark room, the one beside it | 0.0000, 18.4 |
-| The same with the far ones | 0.0000, 1.09 |
+| The same with the far ones, where the lamp beside it has 50 lm and not 800 | 0.0000, 1.09 |
+| A room without probes, a lamp the bake does not know: its far wall with no maps, with 4, the next room | 4.62, 4.62, 0.0000 |
 
 `lighting.resolve` against LGT-72, in turn, ms: lavapipe with a 256² view, SwiftShader with a 128² one.
 
@@ -9412,11 +9419,15 @@ lamp without a map still lights fog behind a wall. It is in the spec's limits.
 | 8 lamps, none with a map | 8.2 to 8.5 | 13.6 | 177.6 | 190.6 |
 | The same, behind the doors of 16 rooms | 11.6 to 11.8 | 15.0 to 15.3 | 187.3 | 201.2 |
 
-On lavapipe a lamp without a map costs about a quarter of one with a map.
+Eight lamps without maps cost 62 % more than before on lavapipe, when their light was wrong; such a lamp costs about a
+quarter of one with a map. One run of an earlier form gave 24.4 against 22.2 ms for the 4 lamps, the others 22.5 to
+22.9 against 22.1 to 22.5: taken for noise. `xtask web-3d` settled in 264 s with its colours right; its picture is blank
+in this container, so nobody has seen the page yet.
 
-**By hand, all fail as told:** the sun taken for a lamp with the bit; the place shifted by one; 1 for a missing channel; a
-lamp that is not listed not blended at an opening; the bit read although there is a map, in the twin's test and in the
-picture; the bake's order of before; the brightest first; no channel for a lamp without a map; no place in the shader.
+**By hand, all fail as told:** the sun taken for a lamp with the bit; the place shifted by one; 1 for a missing
+channel; a lamp that is not listed not blended at an opening; the bit read although there is a map, in the twin's test
+and in the picture; the bake's order of before; the brightest first; no channel for a lamp without a map; no place in
+the shader; a room without a page keeping its place, and one left out of a list. Review: `reviews/lgt73-review.md`.
 
 ### LGT-74 Area lamps where light comes from ray tracing
 
@@ -9431,3 +9442,15 @@ leaves the lamp's direct light out, as it does a point's, by letting a path's fi
 over it; what a low tier then pays for many panels, and which of them cast shadows; whether captures still show the
 lamp; and that worlds baked before must be baked again.
 
+### LGT-75 Fog and glass stop a lamp at walls
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | LGT-73 | todo |
+
+**Scope.** Outline, filed by `reviews/lgt73-review.md`. The volumetric fog (`fog_gpu.rs`, `cs_fog_light`) and the
+forward shading of glass and particles take every local light unshadowed, so a lamp lights the fog of the closed room
+next door, with a shadow map or without. Both read the probe pages already for their ambient light, and the packed
+light has its place. To settle when expanding: whether they ask for the place alone or for the channels too; what a
+lamp with a map does there, since its map is not bound; a fog cell that reaches through a wall; the cost for each
+froxel; and which goldens move.

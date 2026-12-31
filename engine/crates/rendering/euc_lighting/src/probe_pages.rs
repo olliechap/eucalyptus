@@ -31,6 +31,7 @@ use euc_rhi::{
     PipelineHandle, ShaderLibrary,
 };
 
+use crate::components::LightPlace;
 use crate::lightmap_pass;
 use crate::lights::LightKey;
 use crate::probes::{ProbeVolume, ShL2, SH_COEFFS};
@@ -369,8 +370,8 @@ struct RoomShape<'a> {
 struct RoomLists {
     /// By table entry, numbers of rooms.
     cells: Vec<Vec<u32>>,
-    /// Rooms that some cell has no place for.
-    left_out: u32,
+    /// The keys of the rooms that some cell has no place for.
+    left_out: Vec<u64>,
     /// How many openings each room has. All have their place, open or not, so that a door that opens
     /// moves nothing.
     openings: Vec<u32>,
@@ -379,7 +380,7 @@ struct RoomLists {
 impl RoomLists {
     fn new(table: &PageTable, rooms: &[RoomShape<'_>]) -> Self {
         let mut cells = vec![Vec::new(); table.len()];
-        let mut left_out = 0;
+        let mut left_out = Vec::new();
         let volume = |room: &RoomShape<'_>| {
             let (min, max) = room.bounds;
             room_size(min, max).iter().product::<f64>()
@@ -407,7 +408,9 @@ impl RoomLists {
                     }
                 }
             }
-            left_out += u32::from(is_out);
+            if is_out {
+                left_out.push(rooms[room].room);
+            }
         }
         Self {
             cells,
@@ -770,6 +773,27 @@ pub(crate) struct ProbePages {
 }
 
 impl ProbePages {
+    /// Where a light that says it hangs in a room is to count as hanging: a room without a page reads
+    /// the outdoor one, and one that some leaf cell's list left out, last time, reads now this and
+    /// now that (LGT-73).
+    pub(crate) fn light_place(
+        &self,
+        place: LightPlace,
+        cells: &BTreeMap<ProbePlace, ProbeCell>,
+    ) -> LightPlace {
+        let LightPlace::Room(room) = place else {
+            return place;
+        };
+        let probes = cells.get(&ProbePlace::Room(room));
+        if probes.and_then(ProbeCell::template).is_none() {
+            LightPlace::Outside
+        } else if self.lists.left_out.contains(&room) {
+            LightPlace::Unknown
+        } else {
+            place
+        }
+    }
+
     /// Frees every page's GPU keys and parameters (REND-55).
     pub(crate) fn destroy(&mut self, device: &Device) {
         for page in self.pages.values_mut() {
@@ -1127,7 +1151,7 @@ impl ProbePages {
         self.capacity = self.end;
         self.stats.cells = placed_cells;
         self.stats.rooms = placed_rooms;
-        self.stats.rooms_left_out = self.lists.left_out;
+        self.stats.rooms_left_out = self.lists.left_out.len() as u32;
         self.stats.pages = self.pages.len() as u32;
         self.stats.loaded_keys = loaded;
         self.stats.resident_keys = most_resident;

@@ -147,7 +147,10 @@ if let Some(lamp) = lamps.nearest(hit, 0.5) {
 - Your own light numbers leave the top bit clear: the world's lights have it set.
 - `r.shadow.max_local_lights` lamps cast shadows, those that matter most to the view. In a baked world
   the others are stopped by the walls of their room, and their shadow is a soft one from the baked probes, which
-  moving things do not cast. Without a bake they shine through walls.
+  moving things do not cast. Without a bake they shine through walls. A world that
+  was baked before this has to be baked again for the soft shadows of a room's own lamps.
+- Give a window or a hole in a wall a portal. Without one a lamp without a shadow map lights the room behind it only if
+  the bake gave it one of that room's few places for shadows.
 - A lamp that you set yourself shines through walls too when it has no shadow map. To stop it, say where it hangs:
   `.with_place(LightPlace::Room(room.0.into()))`, or `LightPlace::Outside`.
 - A wall or a table of the world file stops a lamp's light only with `flags: 1` on its object; without it nothing of

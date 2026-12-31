@@ -3353,6 +3353,9 @@ impl RenderFeature for LightingFeature {
                 }
             }
             let emitter_parts = (all.len() - before) as u32;
+            for (_, light) in &mut all {
+                light.place = self.probe_pages.light_place(light.place, &s.probe_cells);
+            }
             // Streamed cells' pages replace the flat volume while any has a key loaded
             // (LGT-37); the flat volume is written again the frame they go.
             let paged = s.has_probe_cells();
@@ -4286,11 +4289,11 @@ impl LightingFeature {
         // in a channel, or where it hangs (LGT-73).
         let with_maps = picked.len().min(settings.max_local_lights as usize);
         let bare_lamp = picked[with_maps..].iter().any(|(_, d)| {
-            d.kind == LightKind::Point
-                && match paged {
-                    Some(p) => p.unmapped || d.place != LightPlace::Unknown,
-                    None => probe_lights.iter().any(|c| lightmap_pass::is_unmapped(*c)),
-                }
+            let placed = d.kind == LightKind::Point && d.place != LightPlace::Unknown;
+            match paged {
+                Some(p) => p.unmapped || placed,
+                None => probe_lights.iter().any(|c| lightmap_pass::is_unmapped(*c)),
+            }
         });
         picked.truncate(with_maps);
         if keep_still {

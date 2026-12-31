@@ -1671,3 +1671,71 @@ fn lamps_without_a_map_match_their_twin() {
     }
     assert!(part > 500 && none > 500, "{part} in part, {none} dark");
 }
+
+/// LGT-73: a lamp in a room that its leaf cell's full list left out lights its floor without a map, and
+/// still does when another room has gone and the room is in the list.
+#[test]
+fn a_lamp_lights_a_room_that_has_no_place() {
+    let Some(device) = Device::headless_for_test() else {
+        return;
+    };
+    let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
+    let feature = LightingFeature::new();
+    let lighting = feature.handle();
+    r.add_feature(Box::new(feature)).unwrap();
+    lighting.set_settings(LightingSettings {
+        max_local_lights: 0,
+        ..settings(&[])
+    });
+    let scene = r.scene_mut();
+    let mesh = MeshData::cube(0.5);
+    let mesh = scene.meshes_mut().upload(&device, &mesh).unwrap();
+    let geometry = scene.meshes_mut().single(mesh).unwrap();
+    let mut ground = InstanceDesc::new(geometry, at(8.0, -0.5, 8.0));
+    ground.scale = Vec3::new(64.0, 1.0, 64.0);
+    ground.material = scene.add_material(MaterialParams::default());
+    scene.spawn(ground).unwrap();
+    lighting.set_probe_cell(1, desc(0.0, 0.0, 1)).unwrap();
+    let leaf = volume(0.0, 0.0, 2.0, 0.0);
+    lighting.set_probe_cell_key(1, 0, Some(leaf)).unwrap();
+    let last = PROBE_ROOMS_PER_CELL as usize;
+    for i in 0..=last {
+        let (x, z) = ((i % 4) as f64 * 3.0, (i / 4) as f64 * 3.0);
+        let high = 3.0 + 0.01 * i as f64;
+        let corners = ([x, 0.0, z], [x + 2.0, high, z + 2.0]);
+        let room = i as u64;
+        lighting
+            .set_probe_room(room, room_desc(corners, 1))
+            .unwrap();
+        let v = room_volume(corners.0, corners.1, 0.0);
+        lighting.set_probe_room_key(room, 0, Some(v)).unwrap();
+    }
+    // The floor of the last room, by the lamp in it, that is said to hang at `place`.
+    let mut floor = |place: LightPlace| {
+        let lamp = LightDesc::point(at(1.0, 2.0, 13.0), 800.0, 12.0).with_shadows(true);
+        lighting.set_light(7, lamp.with_place(place));
+        let view = View::perspective(ViewId(0), at(1.0, 2.5, 13.01), 0.2, 16, 16)
+            .looking_at(at(1.0, 0.0, 13.0));
+        lighting.request_capture(&[euc_lighting::LIT_HDR]);
+        for _ in 0..3 {
+            r.render(&FrameInput {
+                views: std::slice::from_ref(&view),
+                time: 0.0,
+            })
+            .expect("frame");
+        }
+        let texels = lighting.read_capture(r.device(), view.id, euc_lighting::LIT_HDR);
+        let texels = texels.expect("capture").to_f32().expect("texels");
+        texels.iter().map(|t| t[1]).sum::<f32>() / texels.len() as f32
+    };
+    let room = LightPlace::Room(last as u64);
+    let elsewhere = LightPlace::Room(0);
+    for left_out in [1, 0] {
+        let (free, own) = (floor(LightPlace::Unknown), floor(room));
+        assert_eq!(lighting.probe_page_stats().rooms_left_out, left_out);
+        assert!((own / free - 1.0).abs() < 0.01, "{own} for {free}");
+        // The lamp is what lights it: another room's does not.
+        assert!(floor(elsewhere) < 0.5 * own);
+        lighting.remove_probe_room(5);
+    }
+}

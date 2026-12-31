@@ -2125,6 +2125,33 @@ fn a_lamp_without_a_map_stops_at_the_wall() {
     }
 }
 
+/// LGT-73: a room without probes of its own, as in a world baked before LGT-67 or while they are
+/// read, has its lamp's light without a map too, and a room beside it with probes stays dark.
+#[test]
+fn a_lamp_lights_a_room_without_probes() {
+    let Some(mut rig) = paper_rig("bare-room", 2, &[], 64, Paper::ByHand) else {
+        return;
+    };
+    // The bake does not know it, so no channel of the cell's page says that the wall sees it.
+    let lamp = LightDesc::point(paper_lamp(), 800.0, 12.0).with_shadows(true);
+    let lamp = lamp.with_place(LightPlace::Room(ROOM.0.into()));
+    rig.lighting.set_light(7, lamp);
+    rig.lighting.remove_probe_room(ROOM.0.into());
+    for method in [ShadowMethod::Baked, ShadowMethod::Cascaded] {
+        rig.with_maps(method, 4);
+        let mapped = rig.far_wall(0);
+        rig.with_maps(method, 0);
+        let (lit, dark) = (rig.far_wall(0), rig.far_wall(1));
+        assert_eq!(rig.lighting.probe_page_stats().rooms, 1);
+        println!("measure: B {method:?}: {lit:.4} nits, {mapped:.4} with maps, dark {dark:.4}");
+        assert!(
+            mapped > 1.0 && lit >= 0.9 * mapped,
+            "{method:?}: {lit} for {mapped}"
+        );
+        assert!(dark <= 0.01, "{method:?}: {dark}");
+    }
+}
+
 /// LGT-73's pictures: from a dark room through an open doorway into the lit one, and the lit room,
 /// with four shadow maps and with none. With `EUC_ROOM_SHOTS=<dir>` it writes them.
 #[test]

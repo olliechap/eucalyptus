@@ -2548,7 +2548,8 @@ fn build_volume(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (all(inc.e <= vec3<f32>(0.0))) {
             continue;
         }
-        let e = inc.e * local_shadow(slot, p, vec3<f32>(0.0), inc.l, inc.dist, 0.0) * static_visibility(slot, light, places, static_lights, static_mask);
+        let baked = static_visibility(slot, light, places, static_lights, static_mask);
+        let e = inc.e * local_shadow(slot, p, vec3<f32>(0.0), inc.l, inc.dist, 0.0) * baked;
         c0 = c0 + e * SH_Y0;
         c1y = c1y + e * (SH_Y1 * inc.l.y);
         c1z = c1z + e * (SH_Y1 * inc.l.z);
@@ -3017,7 +3018,8 @@ fn fs_resolve(@builtin(position) pos: vec4<f32>) -> ResolveOut {
         if (attenuation <= 0.0) {
             continue;
         }
-        var shadow = local_shadow(slot, p, shadow_side(model, n, l), l, dist, phi) * static_visibility(slot, light, places, lm_lights, lm_mask);
+        var shadow = static_visibility(slot, light, places, lm_lights, lm_mask);
+        shadow = shadow * local_shadow(slot, p, shadow_side(model, n, l), l, dist, phi);
         let mapped = slot < arrayLength(&shadow_slots) && shadow_slots[min(slot, arrayLength(&shadow_slots) - 1u)] != 0u;
         if ((flags & FLAG_LOCAL_CONTACT) != 0u && light.cone.w > 0.5 && mapped && shadow > 0.0 && dot(n, l) > 0.0) {
             let len = min(lighting.sun_bias.z, 0.95 * dist);
