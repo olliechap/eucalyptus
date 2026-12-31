@@ -1298,12 +1298,29 @@ fn measure_probe_pages() {
     };
     // `rooms` boxes of 3 m and more over the cell, all apart from the view's ground but in the list,
     // or with `around` about it; with `doors`, four a room, so wide that all of it is behind them.
-    let resolve_ms = |paged: bool, rooms: u32, around: bool, doors: bool| -> f64 {
+    // `lamps` point lamps that cast shadows hang over the ground, the first three in the page's
+    // channels, and `maps` of them have shadow maps (LGT-73).
+    let resolve_ms = |(paged, rooms, around, doors): (bool, u32, bool, bool),
+                      (lamps, maps): (u32, u32)|
+     -> f64 {
         let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
         let feature = LightingFeature::new();
         let lighting = feature.handle();
         r.add_feature(Box::new(feature)).unwrap();
-        lighting.set_settings(settings(&[]));
+        lighting.set_settings(LightingSettings {
+            max_local_lights: maps,
+            ..settings(&[])
+        });
+        for i in 0..lamps {
+            let p = at(
+                5.0 + 2.0 * f64::from(i % 4),
+                2.5,
+                6.0 + 4.0 * f64::from(i / 4),
+            );
+            let lamp = LightDesc::point(p, 100.0, 12.0).with_shadows(true);
+            let lamp = lamp.with_place(LightPlace::Outside);
+            lighting.set_light(100 + u64::from(i), lamp);
+        }
         let scene = r.scene_mut();
         let mesh = scene
             .meshes_mut()
@@ -1315,9 +1332,14 @@ fn measure_probe_pages() {
         ground.scale = Vec3::new(64.0, 1.0, 64.0);
         ground.material = material;
         scene.spawn(ground).unwrap();
-        let v = volume(0.0, 0.0, 2.0, 1.0);
+        let mut v = volume(0.0, 0.0, 2.0, 1.0);
+        v.shadow_points = lamps.min(3);
         if paged {
-            lighting.set_probe_cell(1, desc(0.0, 0.0, 1)).unwrap();
+            let mut cell = desc(0.0, 0.0, 1);
+            cell.points = (0..lamps.min(3))
+                .map(|i| euc_lighting::LightKey::User(100 + u64::from(i)))
+                .collect();
+            lighting.set_probe_cell(1, cell).unwrap();
             lighting.set_probe_cell_key(1, 0, Some(v)).unwrap();
             for i in 0..rooms {
                 let x = f64::from(i % 4) * 4.0;
@@ -1369,26 +1391,34 @@ fn measure_probe_pages() {
         samples[samples.len() / 2]
     };
     let runs = [
-        ("flat", (false, 0, false, false)),
-        ("paged", (true, 0, false, false)),
-        ("1 room apart", (true, 1, false, false)),
-        ("4 rooms apart", (true, 4, false, false)),
-        ("16 rooms apart", (true, 16, false, false)),
-        ("16 with 4 doors each", (true, 16, false, true)),
-        ("the ground in 16 rooms", (true, 16, true, false)),
+        ("flat", (false, 0, false, false), (0, 4)),
+        ("paged", (true, 0, false, false), (0, 4)),
+        ("1 room apart", (true, 1, false, false), (0, 4)),
+        ("4 rooms apart", (true, 4, false, false), (0, 4)),
+        ("16 rooms apart", (true, 16, false, false), (0, 4)),
+        ("16 with 4 doors each", (true, 16, false, true), (0, 4)),
+        ("the ground in 16 rooms", (true, 16, true, false), (0, 4)),
         (
             "the ground in 16 rooms, behind doors",
             (true, 16, true, true),
+            (0, 4),
+        ),
+        ("paged, 4 lamps with maps", (true, 0, false, false), (4, 4)),
+        ("paged, 8 lamps without", (true, 0, false, false), (8, 0)),
+        (
+            "16 rooms behind doors, 8 lamps without maps",
+            (true, 16, true, true),
+            (8, 0),
         ),
     ];
     let mut times = runs.map(|_| Vec::new());
     for _ in 0..5 {
-        for (t, (_, (paged, rooms, around, doors))) in times.iter_mut().zip(runs) {
-            t.push(resolve_ms(paged, rooms, around, doors));
+        for (t, (_, probes, lamps)) in times.iter_mut().zip(runs) {
+            t.push(resolve_ms(probes, lamps));
         }
     }
     println!("measure: lighting.resolve, 256² view, medians of 5 runs of 20 frames, in ms:");
-    for ((what, _), mut t) in runs.into_iter().zip(times) {
+    for ((what, ..), mut t) in runs.into_iter().zip(times) {
         t.sort_by(f64::total_cmp);
         println!("measure: {what}: {:.3} ({:.3} to {:.3})", t[2], t[0], t[4]);
     }
