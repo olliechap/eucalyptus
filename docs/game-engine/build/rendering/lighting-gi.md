@@ -9070,7 +9070,7 @@ source's own; and what more vertices cost.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | LGT-68 | todo |
+| P5 | M | LGT-68 | review |
 
 **Goal.** A game lists its static point lamps once, in the world file. The bake gives their bounced light, and
 `WorldLamps` gives the light that falls straight from them, with the right baked shadows, for as long as their cell or
@@ -9218,6 +9218,32 @@ without a map.
 `check-settings`, `check-plan`; and the merge check.
 
 **Review.** The two figures of the measurement, and one picture of the gate's room.
+
+**Built** (2026-12-31). As planned, with these additions. The partition takes a cell from loaded to active in one tick, so
+`a_loaded_cells_lamps_wait_until_it_is_active` calls the payload kind by hand for "set on load". A cell on its way out
+keeps its lamps until it is told, as it keeps its meshes. The lamp in `a_world_lamp_draws_what_a_hand_set_one_draws`
+stands in the lit cell beside the room of WPART-46, whose post throws the shadow that the baked channel holds. An object
+of a world file casts a shadow only with `flags: 1`: the room of LGT-68's measurement had none, so its lamp shone through
+the table and the walls. It has them now, and the guide says so.
+
+**Figures** (lavapipe).
+
+| | |
+|---|---|
+| Floor under the lamp, no bake, nits: drawn, by the lumens | 3.78, 3.67 (3.1 % over; the material's highlight is in it) |
+| The same with the bake, the lamp on and out, 4,096 rays | 19.5, 15.8 |
+| The table's side in the shade | 10.2 red, 5.9 green and blue |
+| Two rooms, a lamp in one, `r.shadow.max_local_lights` 0: the dark room's far wall, the lit room's | 0.517, 18.5 red and 13.6 green |
+| The same with 4 | 0.000, 18.5 and 13.6 |
+| `sync` with 999 lamps that do not change | SYNCTIME |
+
+`r.shadow.method` `baked` and `cascaded` give the same through the wall, so LGT-73 is needed. With 4,096 rays a probe
+in place of 1,024 the blotches of LGT-68's picture are gone: they were the noise of the rays.
+
+**By hand, all fail as told:** set on load; the room not asked for; points counted alone; the scale dropped on unload; the
+range from the scaled light; no look at lighting; lumens for candela; the larger room; the key's second bit left; the
+lamp not synced; `light_key` with the index moved by one. An area lamp set as well was not tried in the gate, which
+lists none; `an_area_lamp_is_left_to_the_bake` holds it.
 
 ### LGT-73 A lamp without a shadow map stops at walls
 
