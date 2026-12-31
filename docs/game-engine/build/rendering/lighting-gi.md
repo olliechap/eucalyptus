@@ -9250,7 +9250,7 @@ which lists none; `an_area_lamp_is_left_to_the_bake` holds it.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | LGT-72 | todo |
+| P5 | M | LGT-72 | review |
 
 **Goal.** A static lamp of the world file does not shine through walls when it has no shadow map, on any tier and
 under any shadow method. Ruling: `reviews/lgt73-ruling.md`.
@@ -9382,6 +9382,41 @@ the same number.
 merge check.
 
 **Review.** The figures, the four pictures, and what the doorway looks like.
+
+**Built** (2026-12-31). As planned, with these additions. No reader of a point light's direction was found, in the
+shaders or on the CPU. The places of a pixel (its page's and that of the page behind an opening) are read once and not
+once a lamp (`places_at`). `r.shadow.max_local_lights` lamps are taken from the front of the whole list of candidates, so
+that the frame knows whether a lamp of the view goes without a map; only then are the probes' channels read under
+`cascaded`. `a_lamp_with_a_map_is_as_before` has a second, tiny lamp without a map, or the bit would never be looked at.
+The gate takes the lamp's own light on the floor, with less without, since the white walls send far more back. The old
+order of a bake is had with lumens that grow faster than the square of the distance, so that both orders put the far
+lamps first. The volumetric fog lights itself with the local lights (`euc_env_render`) and does not ask for this rule: a
+lamp without a map still lights fog behind a wall. It is in the spec's limits.
+
+**Figures** (lavapipe, except where it says so).
+
+| | |
+|---|---|
+| Two rooms, a lamp in one, no maps, `baked` and `cascaded`: the dark room's far wall, nits (0.517 before) | 0.0000, 0.0000 |
+| The lit room's far wall, no maps against 4 | 18.756 to 18.784, 18.759 to 18.785 |
+| The lamp's own light on the floor, in the table's shadow and beside it | 0.99, 1.74 |
+| Six rooms, five lamps, the near ones in the dark room's channels: the dark room, the one beside it | 0.0000, 18.4 |
+| The same with the far ones | 0.0000, 1.09 |
+
+`lighting.resolve` against LGT-72, in turn, ms: lavapipe with a 256² view, SwiftShader with a 128² one.
+
+| | lavapipe before | after | SwiftShader before | after |
+|---|---|---|---|---|
+| Paged, no lamps | 5.94 to 6.08 | 5.99 to 6.08 | 128.9 | 129.3 |
+| 4 lamps, all with maps | 22.1 to 22.5 | 22.4 to 22.7 | 173.5 | 174.0 |
+| 8 lamps, none with a map | 8.2 to 8.5 | 13.6 | 177.6 | 190.6 |
+| The same, behind the doors of 16 rooms | 11.6 to 11.8 | 15.0 to 15.3 | 187.3 | 201.2 |
+
+On lavapipe a lamp without a map costs about a quarter of one with a map.
+
+**By hand, all fail as told:** the sun taken for a lamp with the bit; the place shifted by one; 1 for a missing channel; a
+lamp that is not listed not blended at an opening; the bit read although there is a map, in the twin's test and in the
+picture; the bake's order of before; the brightest first; no channel for a lamp without a map; no place in the shader.
 
 ### LGT-74 Area lamps where light comes from ray tracing
 
