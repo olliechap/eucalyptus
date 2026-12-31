@@ -144,3 +144,31 @@ froxel; and which goldens move.
   that this line is open until someone sees it in a browser with a GPU.
 - Real GPU time. All figures are from software renderers.
 - Shimmer as a lamp gains or loses its map while the camera moves; the pictures are stills.
+
+## Second look
+
+2026-12-31. From the Decision Maker, delegated by the project owner. Read: `git diff 770ed02e walls` at 17132b9d.
+Nothing was built or run; the figures are the builder's.
+
+**Verdict: approved. S1, S2 and N1 to N3 are closed, and no third look is needed.**
+
+- **S1.** `ProbePages::light_place` changes the collected lights before they are packed, so the packed light,
+  `shadow_candidates` and `bare_lamp` agree, and `LightingHandle::light` still answers what was set. It asks for a
+  loaded key, not only for a placed room, so a room whose probes are still being read is covered. A room that is left
+  out is known from the last frame's lists, as allowed.
+- **The changed test is right, and it corrects my review.** I wrote that such a lamp goes dark in its room. That holds
+  only where the outdoor page has no channel for it. A listed lamp among the page's few channels was lit without the
+  fix; a listed one beyond them, and one that a game sets with its room, was not. The hand-set lamp is the case that
+  shows the fault, so keep it.
+- **The figures.** 4.6212 nits with no maps and with 4, and 0.0000 next door, under both methods. In the list test the
+  lamp is within 1 % of one whose place is not known, and the same lamp said to hang in another room gives less than
+  half, so the test cannot pass by other light. Both fail without their half of the change.
+- **S2.** As asked.
+- **The two shader lines.** The same factors in another order; nothing else reads the value between them. The timings
+  are level with those before, within the noise.
+- **Texts and LGT-75.** Right. The web picture is told as not seen.
+
+What is left before the merge: the wider suites of the ruling and the `xtask` checks after the daily full check. A
+golden that moves is sent for a look and not recorded. LGT-73 stays at `review`; a person marks it done.
+
+Not checked: anything by running it; real GPU time; the web picture; shimmer as a lamp gains or loses its map.

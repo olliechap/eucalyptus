@@ -417,7 +417,8 @@ light. The limits:
 - Glass, particles, other translucent things and the volumetric fog take every lamp unshadowed (LGT-75).
 - Without baked probes nothing stops a lamp that has no map.
 - A light that the game sets shines as before, unless it is given a place.
-- A world baked before LGT-73 keeps its channels, so a room's own lamps may lack their soft shadow until it is baked again.
+- A world baked before LGT-73 keeps its channels, so a room's own lamps may lack their soft shadow until it is baked
+  again.
 - A room without probes of its own (baked before LGT-67, still being read, or left out of a full list) reads the
   outdoor page: its lamps light it, and shine outside through its walls.
 - The lamps of a room do not light a room inside it, or the other way round, unless a portal joins them.
