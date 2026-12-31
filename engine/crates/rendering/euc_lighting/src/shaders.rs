@@ -836,12 +836,13 @@ fn probe_shadow(p: vec3<f32>) -> vec4<f32> {
     }
     if ((lighting.counts.w & FLAG_PROBE_PAGED) != 0u) {
         let lights = probe_shadow_lights(p);
-        // A loop, so the shader holds the read once and not four times.
-        var seen = vec4<f32>(1.0);
+        // A loop, so the shader holds the read once and not four times; into an array, since Windows'
+        // own compiler gives up on a vector's part written by index in a loop (LGT-65).
+        var seen: array<f32, 4>;
         for (var c = 0u; c < 4u; c = c + 1u) {
             seen[c] = paged_visibility(p, lights[c]);
         }
-        return seen;
+        return vec4<f32>(seen[0], seen[1], seen[2], seen[3]);
     }
     let hi = vec3<f32>(dims) - vec3<f32>(1.0);
     let outside = (p - lighting.probe_origin.xyz) / lighting.probe_origin.w;

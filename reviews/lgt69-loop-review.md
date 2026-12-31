@@ -58,3 +58,29 @@ The merge check at `298fc6a9`, with the picture compared, then the merge. LGT-70
 
 No test, timing or web run is mine. The four hash pins were seen to move only for forward (translucent and particle)
 modules, as expected; the values were not recomputed. No Windows or real graphics card result was seen.
+
+## Addendum: the shadow channels go into an array (2026-12-31)
+
+From the Decision Maker, delegated by the project owner. Read: the change to `probe_shadow` on top of `8578e487c`, the
+PR's other shader changes, and LGT-65 with its commit `d76b2d180`.
+
+**Verdict: approved. It may be committed on the PR's branch, and the full merge check runs at that commit.**
+
+- **N2 was wrong to call the write new.** LGT-65 had taken this same loop out of this same function, because Windows'
+  own compiler (`D3DCompile`) gives up on a vector's part written by a changing index in a loop. `298fc6a9` put it
+  back, and I approved that. It should have been a change to make, not a note.
+- **The new form** writes to an `array<f32, 4>` and returns a `vec4` made from it. The four calls, their order and the
+  results are the same. LGT-65 allows an array of the shader's own, and `clip_horizon` does the same.
+- **No other write of that kind is in the PR.** `light[i]` in `paged_sh` and `fwd_paged_sh` writes to an array.
+- **The picture.** `xtask web-3d`, run by the merge thread with this shader text: settled after 291 s of 420, and the
+  picture matches (mean 0.0052, p99 0.0328, max 0.1949). This meets the condition above, as long as the commit adds
+  only documents to that text. If the merge check's own web-3d step differs or does not settle, stop and send me the
+  figures. If shader or renderer changes come in from main, compare again.
+- **Time.** No lavapipe timing is needed before the merge. The median frame was 4.37 s against 3.77 s, and settling
+  took 291 s against 328 s: one run each on an unsteady machine, so neither shows a gain or a loss. Run
+  `measure_probe_pages` on lavapipe and SwiftShader after the merge. If it is more than 5 % over the vector form, send
+  me the figures.
+
+**Not checked.** I built, ran and timed nothing. Windows' compiler was not run on either form: that it refuses the old
+one is inferred from LGT-65, and that it takes the new one is expected, not seen. LGT-65's check on a real Windows
+computer, still open before its `done`, has to cover this text. `lighting.resolve` was not timed with the array form.
