@@ -3858,7 +3858,7 @@ mod tests {
         "Surface Raster ContentHash(9660453025941897120)",
         "Surface Resolve ContentHash(4312577586215764018)",
         "Masked Raster ContentHash(4418031074341916322)",
-        "Translucent Raster ContentHash(17444744038308286183)",
+        "Translucent Raster ContentHash(1301084945255433591)",
     ];
 
     /// Recorded on `main` at `f99f2c5`, before REND-39 (`standard_modules_hash_as_before_virtual_textures`).
@@ -3884,10 +3884,10 @@ mod tests {
         "standard.opaque Raster ContentHash(4851558184392409367)",
         "standard.opaque Resolve ContentHash(10851228329411148978)",
         "standard.masked Raster ContentHash(15354622243955037053)",
-        "standard.translucent Raster ContentHash(9045541073930695857)",
+        "standard.translucent Raster ContentHash(14551504910426072929)",
         "standard.decal Raster ContentHash(5454806281589366971)",
-        "standard.particle Raster ContentHash(3088120854489658455)",
-        "standard.particle_flipbook Raster ContentHash(10638211037084026408)",
+        "standard.particle Raster ContentHash(3140189922838281249)",
+        "standard.particle_flipbook Raster ContentHash(4609140959574984294)",
         "standard.post Raster ContentHash(3858334359480215664)",
         "standard.ui Raster ContentHash(7153226559036862813)",
         "standard.volume Raster ContentHash(16077330712902400683)",

@@ -8644,7 +8644,7 @@ remember; a room is placed again elsewhere without going first; the world partit
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | LGT-67 | todo |
+| P5 | S | LGT-67 | review |
 
 **Goal.** Where a room's own probes begin at an open door, what is lit by probes changes over a metre and not in a line.
 Walls still stop light, a closed door does too, and every read outside of a room is what it was, to the bit.
@@ -8737,6 +8737,49 @@ passes.
 
 **Review.** The Decision Maker, with both lines before and after, the bench, and three pictures: the door from outside
 and from inside, and a character-high post standing in the doorway.
+
+**Built, and what differs.** As written: `opening_weight`, `through_openings` and the mix in the twin and in both
+shaders, one text; `place_openings` and the blocks behind the lists in `probe_pages.rs`; `follow_portals` in
+`baked_lighting.rs`.
+
+- **The other side of a door to the outside is read with its seams,** as a point outside would be. With the leaf's page
+  alone a building at a cell's border would step.
+- **Visibility, in a blend only:** a page that has the light and no valid probe near the point does not count. Everywhere
+  else it reads 1, which would let the sun in at a doorway whose leaf probes are buried in the building.
+- **Every chosen opening has its place in the buffer, open or shut,** and the open ones are written first. So a door that
+  moves writes the openings and no page is packed again.
+- **The share is one half only while the other room has a page.** With the leaf's in its place it is 1.
+- **An opening whose normal never meets the box** is left out, not refused: one wrong portal must not cost a room the
+  others.
+- **The gate measures the step from one centimetre to the next** and not over 5 cm: in the shade the light outside falls
+  by 8 % over 5 cm towards the wall by itself, with the cells' probes too. "The light outside" of the 12 % and the 2 % is
+  the reading a metre before the door.
+- **Limits not foreseen:** two rooms whose boxes overlap keep a part of the step, by what the overlap is of a metre. A
+  lamp that only the leaf's channels hold is seen whole behind the door.
+- The module hashes of the translucent and particle materials change again, as in LGT-67.
+
+| Along the plank, on lavapipe | Door shut to light, as in LGT-67 | Open |
+|---|---|---|
+| The step at the box's edge, in the sun | 51.9 % | 0.9 % |
+| The same in the shade | 70.0 % | 2.4 % |
+| The most from 10 cm to 10 cm, in the sun and in the shade | | 8.9 %, 7.7 % |
+
+Outside of the box, and on the wall beside the door from 20 cm on, no bit differs. The sealed room, with its door open
+and sealed, is at 0.000 %.
+
+| `lighting.resolve`, 256², medians of 5 runs in turn, ms | LGT-67 | LGT-69 |
+|---|---|---|
+| Paged, no rooms | 5.003, 4.986 | 4.962, 4.939 |
+| 16 rooms apart from the view | 6.457, 6.446 | 5.861, 5.890 |
+| The same with 4 openings each | | 5.890, 5.754 |
+| The view's ground in 16 rooms | | 6.678, 6.563 |
+| The same, all of it within a metre of open doors | | 8.887, 8.633 |
+
+A pixel in a doorway reads two pages: a third more when all the picture is one.
+
+**By hand, all fail as told:** the rectangle not widened, and widened by all of the depth; one shader with another depth;
+a page without valid probes counted; the leaf's page not read; openings that changed not written; openings not written
+with the lists; the share one half without the other room, and whole with it; the seal not read; nothing handed over.
 
 ### LGT-70 Bright lines on shaded ground
 

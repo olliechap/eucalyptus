@@ -20,6 +20,8 @@
 //! An interior's `baked_lighting` (WPART-46) is an atlas for its own meshes and probes of its own
 //! (LGT-67, `LightingHandle::set_probe_room`), which light what is in its bounds in place of its
 //! leaf cells'. It is placed, read and taken away as a cell's is, as the interior comes and goes.
+//! Its portals are the probes' openings (LGT-69, `LightingHandle::set_probe_room_openings`): light
+//! goes through each as far as the partition has it open, and not while it is sealed.
 //! Without probes, as those baked before LGT-67 are, its leaf cells' light the room.
 
 use std::collections::BTreeMap;
@@ -30,14 +32,14 @@ use euc_ecs::World;
 use euc_lighting::time_keys::{held_key_blend, KeyBlend};
 use euc_lighting::{
     BakedCellLighting, BakedChannelLight, BakedKeyLighting, LightKey, LightingHandle, LightmapId,
-    LightmapReceiver, ProbeCellDesc, ProbeRoomDesc, ProbeVolume, BAKED_LIGHTING_KEY_NAME,
-    BAKED_LIGHTING_NAME,
+    LightmapReceiver, ProbeCellDesc, ProbeOpening, ProbeRoomDesc, ProbeVolume,
+    BAKED_LIGHTING_KEY_NAME, BAKED_LIGHTING_NAME,
 };
 use euc_math::Vec3;
 use euc_renderer::InstanceId;
 use euc_world::{
     CellId, CellIo, CellPayloadKind, DataLayerId, InteriorId, IoPoll, IoTicket, PayloadRecord,
-    PayloadRequest, WorldError, WorldManifest, WorldPartition,
+    PayloadRequest, PortalGraph, PortalId, PortalRecord, WorldError, WorldManifest, WorldPartition,
 };
 
 use crate::statics::WorldStatics;
@@ -186,6 +188,67 @@ struct Live {
     held: Option<KeyBlend>,
     /// Each receiver's then each caster's placement.
     placed: Vec<Placed>,
+    /// An interior's portals and how open lighting has each.
+    portals: Vec<(PortalId, f32)>,
+}
+
+/// How far a door moves before lighting hears of it: a step of the light that nobody sees.
+const OPENING_STEP: f32 = 0.02;
+
+/// How open the portal is for light.
+fn light_openness(graph: &PortalGraph, portal: PortalId) -> f32 {
+    if graph.portal_sealed(portal) == Some(true) {
+        return 0.0;
+    }
+    graph.portal_openness(portal).unwrap_or(0.0)
+}
+
+/// Whether lighting is to hear of a portal that it has `had` open and that is `now`.
+fn has_moved(had: f32, now: f32) -> bool {
+    let ends = now != had && (now <= 0.0 || now >= 1.0);
+    ends || (now - had).abs() >= OPENING_STEP
+}
+
+/// The portal as an opening of `room`, one of the two it joins.
+fn opening(portal: &PortalRecord, room: InteriorId, open: f32) -> ProbeOpening {
+    let other = if portal.from == room {
+        portal.to
+    } else {
+        Some(portal.from)
+    };
+    ProbeOpening {
+        centre: portal.centre,
+        normal: Vec3::new(portal.normal[0], portal.normal[1], portal.normal[2]),
+        half_extents: portal.half_extents,
+        to_room: other.map(|room| room.0.into()),
+        open,
+    }
+}
+
+/// Hands an interior's portals to its probes, if one moved or with `all`.
+fn follow_portals(
+    interior: InteriorId,
+    portals: &mut [(PortalId, f32)],
+    graph: &PortalGraph,
+    lighting: &LightingHandle,
+    all: bool,
+) {
+    let mut moved = all;
+    for (id, had) in portals.iter() {
+        moved |= has_moved(*had, light_openness(graph, *id));
+    }
+    if !moved || portals.is_empty() {
+        return;
+    }
+    let mut openings = Vec::with_capacity(portals.len());
+    for (id, had) in portals {
+        *had = light_openness(graph, *id);
+        if let Some(portal) = graph.portal(*id) {
+            openings.push(opening(portal, interior, *had));
+        }
+    }
+    // The manifest has checked every portal's shape.
+    let _ = lighting.set_probe_room_openings(interior.0.into(), &openings);
 }
 
 #[derive(Default)]
@@ -305,6 +368,7 @@ impl WorldBakedLighting {
         lights: &mut dyn FnMut(&BakedChannelLight) -> Option<LightKey>,
     ) {
         let settings = lighting.settings();
+        let graph = partition.portal_graph();
         let to_sun = lighting.time_key_stats().to_sun;
         let mut guard = self.lock();
         let state = &mut *guard;
@@ -356,6 +420,13 @@ impl WorldBakedLighting {
                     )
                     .ok()
             });
+            let mut portals = Vec::new();
+            if let (true, Place::Interior(interior, _)) = (probes, *place) {
+                let mut links = Vec::new();
+                graph.portals(interior, &mut links);
+                portals = links.iter().map(|link| (link.id, 0.0)).collect();
+                follow_portals(interior, &mut portals, graph, lighting, true);
+            }
             let placements = index.receivers.len() + index.casters.len();
             state.live.insert(
                 *place,
@@ -368,6 +439,7 @@ impl WorldBakedLighting {
                     reads: BTreeMap::new(),
                     held: None,
                     placed: vec![None; placements],
+                    portals,
                     index,
                 },
             );
@@ -376,6 +448,9 @@ impl WorldBakedLighting {
         let mut reading: usize = state.live.values().map(|l| l.reads.len()).sum();
         let budget = settings.stream_key_reads.max(1) as usize;
         for (place, live) in &mut state.live {
+            if let Place::Interior(interior, _) = place {
+                follow_portals(*interior, &mut live.portals, graph, lighting, false);
+            }
             let all = vec![true; live.index.keys.len()];
             let mut pair = held_key_blend(
                 live.held,
@@ -715,6 +790,41 @@ impl CellPayloadKind for BakedLightingKind {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// LGT-69: both rooms of a door see it lead to the other, and lighting hears of a door that has
+    /// moved enough or has come to its end.
+    #[test]
+    fn a_portal_is_an_opening_of_both_its_rooms() {
+        let mut door = PortalRecord {
+            id: PortalId(4),
+            from: InteriorId(1),
+            to: Some(InteriorId(2)),
+            kind: euc_world::PortalKind::Door,
+            flags: 0,
+            door: None,
+            centre: euc_math::WorldPos::ORIGIN,
+            normal: [1.0, 0.0, 0.0],
+            half_extents: [0.5, 1.0],
+        };
+        let other = |door: &PortalRecord, room| opening(door, InteriorId(room), 0.3).to_room;
+        assert_eq!((other(&door, 1), other(&door, 2)), (Some(2), Some(1)));
+        door.to = None;
+        assert_eq!(other(&door, 1), None);
+        assert_eq!(opening(&door, InteriorId(1), 0.3).open, 0.3);
+
+        for (had, now, moved) in [
+            (0.5, 0.5, false),
+            (0.5, 0.51, false),
+            (0.5, 0.53, true),
+            (0.01, 0.0, true),
+            (0.0, 0.0, false),
+            (0.99, 1.0, true),
+            (1.0, 1.0, false),
+            (1.0, 0.995, false),
+        ] {
+            assert_eq!(has_moved(had, now), moved, "{had} to {now}");
+        }
+    }
 
     #[test]
     fn receiver_keys_are_the_streamers_and_differ() {

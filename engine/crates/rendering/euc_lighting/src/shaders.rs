@@ -118,6 +118,12 @@ const ROOMS_PER_CELL: u32 = 16u;
 // How far a room's box is drawn in, and how far in front of a surface the box is looked for.
 const ROOM_INSET_M: f32 = 0.05;
 const ROOM_FRONT_M: f32 = 0.1;
+// A room's openings (LGT-69): the most of them, their entries, how far in the other side's light is
+// blended in, and how much wider the blend is on each side for each metre in.
+const OPENINGS_PER_ROOM: u32 = 4u;
+const OPENING_ENTRIES: u32 = 4u;
+const ROOM_BLEND_M: f32 = 1.0;
+const OPENING_SPREAD: f32 = 0.5;
 
 // Light kinds (`dir_kind.w`) and area light flags (`color.w`), as `lights.rs` packs them.
 const KIND_SPOT: u32 = 1u;
@@ -412,11 +418,17 @@ fn sh_basis(d: vec3<f32>) -> array<f32, 9> {
 
 // The normal of the surface that is lit, for own_page; zero where nothing has one.
 var<private> probe_normal: vec3<f32>;
+// A page, and the one across the opening of its room that a point is in, with its share (LGT-69).
+struct OwnPage {
+    page: u32,
+    other: u32,
+    w: f32,
+};
 // What own_page found last, and for what.
 var<private> own_known: bool;
 var<private> own_q: vec3<f32>;
 var<private> own_normal: vec3<f32>;
-var<private> own_found: u32;
+var<private> own_found: OwnPage;
 
 fn page_at(q: vec3<f32>) -> u32 {
     let cell = lighting.probe_origin.w;
@@ -431,19 +443,57 @@ fn page_at(q: vec3<f32>) -> u32 {
     }
     return bitcast<u32>(probes[i].x);
 }
+// The share of the other side's light at q for the opening whose entries begin at `at`.
+fn opening_weight(at: u32, q: vec3<f32>) -> f32 {
+    let n = probes[at + 1u];
+    let u = probes[at + 2u];
+    let r = q - probes[at].xyz;
+    let d = max(dot(r, n.xyz), 0.0);
+    let across = abs(dot(r, u.xyz)) - n.w;
+    let up = abs(dot(r, cross(n.xyz, u.xyz))) - u.w;
+    let beside = max(max(across, up), 0.0);
+    var within = select(1.0, 0.0, beside > 0.0);
+    if (d > 0.0) {
+        within = max(1.0 - beside / (OPENING_SPREAD * d), 0.0);
+    }
+    let open = probes[at + 3u];
+    return open.x * open.y * max(1.0 - d / ROOM_BLEND_M, 0.0) * within;
+}
+// A room's page and what comes in at q by the opening that gives the most, from the other room's
+// page or the leaf cell's.
+fn through_openings(room: u32, leaf: u32, openings: u32, q: vec3<f32>) -> OwnPage {
+    var own = OwnPage(room, NO_PAGE, 0.0);
+    if (openings == 0u || openings >= arrayLength(&probes)) {
+        return own;
+    }
+    let count = min(bitcast<u32>(probes[openings].x), OPENINGS_PER_ROOM);
+    for (var i = 0u; i < count; i = i + 1u) {
+        let at = openings + 1u + OPENING_ENTRIES * i;
+        if (at + OPENING_ENTRIES > arrayLength(&probes)) {
+            break;
+        }
+        let w = opening_weight(at, q);
+        if (w > own.w) {
+            let other = bitcast<u32>(probes[at].w);
+            own.w = w;
+            own.other = select(other, leaf, other == NO_PAGE);
+        }
+    }
+    return own;
+}
 // The page that a read at q (relative to the table's corner) begins with (LGT-67): the first room
 // of its leaf cell's list that holds it, else the cell's own. A room holds what is in its box drawn
 // in a little, and what stands on a surface that faces into the box: a wall's face may lie in the
 // box's side, and the position alone does not tell its two sides apart.
-fn find_own_page(q: vec3<f32>) -> u32 {
+fn find_own_page(q: vec3<f32>) -> OwnPage {
     let t = floor(q.xz / lighting.probe_origin.w);
     let dims = lighting.probe_dims;
     if (t.x < 0.0 || t.y < 0.0 || t.x >= f32(dims.x) || t.y >= f32(dims.z)) {
-        return NO_PAGE;
+        return OwnPage(NO_PAGE, NO_PAGE, 0.0);
     }
     let i = u32(t.y) * dims.x + u32(t.x);
     if (i >= arrayLength(&probes)) {
-        return NO_PAGE;
+        return OwnPage(NO_PAGE, NO_PAGE, 0.0);
     }
     let entry = bitcast<vec4<u32>>(probes[i]);
     let faces = any(probe_normal != vec3<f32>(0.0));
@@ -454,19 +504,20 @@ fn find_own_page(q: vec3<f32>) -> u32 {
             break;
         }
         let lo = probes[at];
-        let hi = probes[at + 1u].xyz;
+        let corner = probes[at + 1u];
+        let hi = corner.xyz;
         let inset = vec3<f32>(ROOM_INSET_M);
         let holds = all(q >= lo.xyz + inset) && all(q <= hi - inset);
         if (holds || (faces && all(front >= lo.xyz) && all(front <= hi))) {
-            return bitcast<u32>(lo.w);
+            return through_openings(bitcast<u32>(lo.w), entry.x, bitcast<u32>(corner.w), q);
         }
     }
-    return entry.x;
+    return OwnPage(entry.x, NO_PAGE, 0.0);
 }
 
 // find_own_page, looked up once for a point and its normal: a surface is read for its light and
 // for the shadow of each light that the probes hold.
-fn own_page(q: vec3<f32>) -> u32 {
+fn own_page(q: vec3<f32>) -> OwnPage {
     if (!own_known || any(own_q != q) || any(own_normal != probe_normal)) {
         own_found = find_own_page(q);
         own_q = q;
@@ -554,10 +605,9 @@ fn page_sh(page: u32, q: vec3<f32>) -> array<vec4<f32>, 9> {
     sh[0].w = sum;
     return sh;
 }
-fn paged_sh(p: vec3<f32>) -> array<vec4<f32>, 9> {
+// The light at q read from the page `own` and those it blends with at a border.
+fn pages_sh(q: vec3<f32>, own: u32) -> array<vec4<f32>, 9> {
     var total: array<vec4<f32>, 9>;
-    let q = p - lighting.probe_origin.xyz;
-    let own = own_page(q);
     if (own == NO_PAGE) {
         return total;
     }
@@ -594,13 +644,33 @@ fn paged_sh(p: vec3<f32>) -> array<vec4<f32>, 9> {
     }
     return out;
 }
-// The paged probes' static visibility of the light whose channel code is `code`: 1 from a page
-// without a channel for it or without a valid probe near p, and where no page covers p.
-fn paged_visibility(p: vec3<f32>, code: u32) -> f32 {
+// The light at p: from its own page, with the other side's blended in by an opening (LGT-69).
+fn paged_sh(p: vec3<f32>) -> array<vec4<f32>, 9> {
     let q = p - lighting.probe_origin.xyz;
     let own = own_page(q);
-    if (own == NO_PAGE || code == 0u) {
-        return 1.0;
+    var near = pages_sh(q, own.page);
+    if (own.w <= 0.0) {
+        return near;
+    }
+    let far = pages_sh(q, own.other);
+    if (far[0].w <= 0.0) {
+        return near;
+    }
+    if (near[0].w <= 0.0) {
+        return far;
+    }
+    for (var i = 0u; i < 9u; i = i + 1u) {
+        near[i] = near[i] * (1.0 - own.w) + far[i] * own.w;
+    }
+    return near;
+}
+// The static visibility at q of the light whose channel code is `code`, read from the page `own` and
+// those it blends with at a border; -1 where no page covers q. A page without a channel for the light
+// sees it whole. So does one that has it and no valid probe near q, unless `known`: then it does not
+// count.
+fn pages_visibility(q: vec3<f32>, own: u32, code: u32, known: bool) -> f32 {
+    if (own == NO_PAGE) {
+        return -1.0;
     }
     var total = 0.0;
     var weight = 0.0;
@@ -632,15 +702,36 @@ fn paged_visibility(p: vec3<f32>, code: u32) -> f32 {
             }
             if (cw > 1e-6) {
                 v = sum / cw;
+            } else if (known) {
+                continue;
             }
         }
         total = total + v * around.w;
         weight = weight + around.w;
     }
     if (weight <= 1e-6) {
-        return 1.0;
+        return -1.0;
     }
     return total / weight;
+}
+// The paged probes' static visibility of the light whose channel code is `code`: 1 from a page
+// without a channel for it or without a valid probe near p, and where no page covers p.
+fn paged_visibility(p: vec3<f32>, code: u32) -> f32 {
+    if (code == 0u) {
+        return 1.0;
+    }
+    let q = p - lighting.probe_origin.xyz;
+    let own = own_page(q);
+    let near = pages_visibility(q, own.page, code, own.w > 0.0);
+    if (own.w <= 0.0) {
+        return select(near, 1.0, near < 0.0);
+    }
+    let far = pages_visibility(q, own.other, code, true);
+    if (near < 0.0 || far < 0.0) {
+        let one = max(near, far);
+        return select(one, 1.0, one < 0.0);
+    }
+    return near * (1.0 - own.w) + far * own.w;
 }
 // What each of probe_shadow's channels holds at p: the uniform's, or paged, the channels of the
 // page that holds p (LGT-37).
@@ -648,7 +739,7 @@ fn probe_shadow_lights(p: vec3<f32>) -> vec4<u32> {
     if ((lighting.counts.w & FLAG_PROBE_PAGED) == 0u) {
         return lighting.probe_lights;
     }
-    let own = own_page(p - lighting.probe_origin.xyz);
+    let own = own_page(p - lighting.probe_origin.xyz).page;
     if (own == NO_PAGE) {
         return vec4<u32>(0u);
     }

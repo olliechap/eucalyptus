@@ -297,7 +297,9 @@ gameplay through `set_portal_openness`; audio reads it for propagation.
 
 A room's baked light has two parts: its lightmapped meshes read an atlas, and everything else in its
 bounds reads probes of the room's own (LGT-67); both stream with the interior. The bounds are to reach
-no farther than the outer face of the room's walls, or the room's light shows outside. Its static lights are listed by its host cell. A door that moves is baked open.
+no farther than the outer face of the room's walls, or the room's light shows outside. Its static
+lights are listed by its host cell. A door that moves is baked open. A portal lets the light of the
+other side into the first metre of the room, as far as it is open (LGT-69).
 
 ### Level instances
 
