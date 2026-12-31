@@ -340,7 +340,7 @@ struct Assets {
     cube: GeometryId,
     slab: GeometryId,
     slab_mesh: AssetId,
-    /// What a mesh with none of these is drawn with is the default material.
+    /// A mesh with none of these is drawn with the default material.
     materials: BTreeMap<AssetId, MaterialId>,
 }
 
@@ -354,7 +354,8 @@ impl StaticAssets for Assets {
     }
 
     fn material(&mut self, material: AssetId) -> Option<MaterialId> {
-        self.materials.get(&material).copied()
+        let known = self.materials.get(&material).copied();
+        Some(known.unwrap_or(MaterialId::DEFAULT))
     }
 }
 
