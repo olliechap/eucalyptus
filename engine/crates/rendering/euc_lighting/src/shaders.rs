@@ -2310,10 +2310,34 @@ fn static_lights_at(p: vec3<f32>) -> vec4<u32> {
     return vec4<u32>(out[0], out[1], out[2], out[3]);
 }
 
+// The places of the page p reads and of the one behind an opening, and that one's share.
+struct Places {
+    here: u32,
+    there: u32,
+    w: f32,
+};
+
+// 0 for both where nothing is known of p: no pages, or no page there.
+fn places_at(p: vec3<f32>) -> Places {
+    let wanted = FLAG_PROBE_SHADOW | FLAG_PROBE_PAGED;
+    if ((lighting.counts.w & wanted) != wanted) {
+        return Places(0u, 0u, 0.0);
+    }
+    let own = own_page(p - lighting.probe_origin.xyz);
+    if (own.page == NO_PAGE) {
+        return Places(0u, 0u, 0.0);
+    }
+    let here = page_place(own.page);
+    if (own.w <= 0.0 || own.other == NO_PAGE) {
+        return Places(here, here, 0.0);
+    }
+    return Places(here, page_place(own.other), own.w);
+}
+
 // The share of a lamp that p sees past the static casters no map of this view holds, by the channels
 // of static_lights_at or of a lightmap (LGT-23, LGT-73). A lamp with neither a channel nor a map lights
 // its own place alone, blended at an opening as the light is.
-fn static_visibility(slot: u32, light: GpuLight, p: vec3<f32>, channels: vec4<u32>, mask: vec4<f32>) -> f32 {
+fn static_visibility(slot: u32, light: GpuLight, places: Places, channels: vec4<u32>, mask: vec4<f32>) -> f32 {
     let code = slot + 1u;
     for (var k = 0u; k < 4u; k = k + 1u) {
         if (channels[k] == code || channels[k] == (code | CHANNEL_UNMAPPED)) {
@@ -2321,19 +2345,10 @@ fn static_visibility(slot: u32, light: GpuLight, p: vec3<f32>, channels: vec4<u3
         }
     }
     let place = light_place(light);
-    let wanted = FLAG_PROBE_SHADOW | FLAG_PROBE_PAGED;
-    if (place == 0u || (lighting.counts.w & wanted) != wanted || local_mapped(slot)) {
+    if (place == 0u || places.here == 0u || local_mapped(slot)) {
         return 1.0;
     }
-    let own = own_page(p - lighting.probe_origin.xyz);
-    if (own.page == NO_PAGE) {
-        return 1.0;
-    }
-    let here = select(0.0, 1.0, place == page_place(own.page));
-    if (own.w <= 0.0 || own.other == NO_PAGE) {
-        return here;
-    }
-    return mix(here, select(0.0, 1.0, place == page_place(own.other)), own.w);
+    return mix(select(0.0, 1.0, place == places.here), select(0.0, 1.0, place == places.there), places.w);
 }
 
 fn local_shadow(slot: u32, p: vec3<f32>, n: vec3<f32>, l: vec3<f32>, dist: f32, phi: f32) -> f32 {
@@ -2508,6 +2523,7 @@ fn build_volume(@builtin(global_invocation_id) gid: vec3<u32>) {
     let min2 = max(0.25 * width * width, 1e-4);
     // Static lights' shadows the maps leave out under `baked`, from the probes (LGT-23).
     let static_lights = static_lights_at(p);
+    let places = places_at(p);
     let static_mask = probe_shadow(p, static_lights);
 
     // The local lights of the froxel that holds the cell, each shadowed where it has a map.
@@ -2532,7 +2548,7 @@ fn build_volume(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (all(inc.e <= vec3<f32>(0.0))) {
             continue;
         }
-        let e = inc.e * local_shadow(slot, p, vec3<f32>(0.0), inc.l, inc.dist, 0.0) * static_visibility(slot, light, p, static_lights, static_mask);
+        let e = inc.e * local_shadow(slot, p, vec3<f32>(0.0), inc.l, inc.dist, 0.0) * static_visibility(slot, light, places, static_lights, static_mask);
         c0 = c0 + e * SH_Y0;
         c1y = c1y + e * (SH_Y1 * inc.l.y);
         c1z = c1z + e * (SH_Y1 * inc.l.z);
@@ -2894,6 +2910,7 @@ fn fs_resolve(@builtin(position) pos: vec4<f32>) -> ResolveOut {
         lm_lights = static_lights_at(p);
         lm_mask = probe_shadow(p, lm_lights);
     }
+    let places = places_at(p);
     let n_view = dir_to_view(n);
     var direct = vec3<f32>(0.0);
     var sun_visibility = 1.0;
@@ -3000,7 +3017,7 @@ fn fs_resolve(@builtin(position) pos: vec4<f32>) -> ResolveOut {
         if (attenuation <= 0.0) {
             continue;
         }
-        var shadow = local_shadow(slot, p, shadow_side(model, n, l), l, dist, phi) * static_visibility(slot, light, p, lm_lights, lm_mask);
+        var shadow = local_shadow(slot, p, shadow_side(model, n, l), l, dist, phi) * static_visibility(slot, light, places, lm_lights, lm_mask);
         let mapped = slot < arrayLength(&shadow_slots) && shadow_slots[min(slot, arrayLength(&shadow_slots) - 1u)] != 0u;
         if ((flags & FLAG_LOCAL_CONTACT) != 0u && light.cone.w > 0.5 && mapped && shadow > 0.0 && dot(n, l) > 0.0) {
             let len = min(lighting.sun_bias.z, 0.95 * dist);

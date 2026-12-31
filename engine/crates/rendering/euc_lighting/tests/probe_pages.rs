@@ -1449,9 +1449,10 @@ fn lamps(@builtin(global_invocation_id) id: vec3<u32>) {{
     probe_normal = samples[id.x * 2u + 1u].xyz;
     let held = static_lights_at(p);
     let mask = probe_shadow(p, held);
+    let places = places_at(p);
     let count = arrayLength(&lights);
     for (var slot = 0u; slot < count; slot = slot + 1u) {{
-        results[id.x * count + slot] = static_visibility(slot, lights[slot], p, held, mask);
+        results[id.x * count + slot] = static_visibility(slot, lights[slot], places, held, mask);
     }}
 }}
 "
