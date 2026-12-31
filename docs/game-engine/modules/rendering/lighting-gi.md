@@ -382,7 +382,11 @@ its texture's mean in linear light, weighted by alpha under a mask, and the emis
 - A spot light, a lamp in a data layer and a colour temperature have no place in the world file.
 - A cell that holds only a lamp has the height range 0 to 0, so one layer of probes.
 - Two lamps in one place are two lamps.
-- A game sets the same lamps itself for the light that falls straight from them (LGT-72).
+- A point light is baked without the light that falls straight from it, so a game sets it too, until LGT-72. A
+  rectangle or a disc is baked whole, so a game does not set it again; it then has no highlight on shiny things and
+  moving things cast no sharp shadow in its light.
+- A listed lamp shines in every time key: a street lamp that goes on at dusk also lights the noon key.
+- An HDR texture's texels count as 1 at most, so an emissive one lights too little: give its colour in the bake file.
 - Only meshes with a second UV set in their source get lightmaps (LGT-71).
 
 ### Threading and memory

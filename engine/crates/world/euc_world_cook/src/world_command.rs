@@ -63,6 +63,8 @@
 //!
 //! Static lamps and reflection captures (LGT-68) are two more optional lists, for the light bake
 //! alone: they light nothing and reflect nothing while the game runs but through what it bakes.
+//! That is a point light's bounced light only, so the game sets the light itself too; a rectangle
+//! or a disc is baked whole, its direct light with it, so the game does not.
 //!
 //! ```ron
 //! lights: [
@@ -87,9 +89,10 @@
 //! `eucalyptus-cook light bake --list` (`euc_lighting_bake`, LGT-66) bakes the folder this command
 //! writes with `--out`. For it the folder also holds each cooked mesh an object uses, as
 //! `<asset>.mesh`, the colour of each material an object is drawn with, as
-//! `<material>.bake_material` ([`crate::bake_colour`], LGT-68), and each cell's height range in the manifest covers the boxes of its objects
-//! outside interiors, data layers' included, and the bounds of the interiors it hosts. Baked
-//! lighting is dropped like shelter masks, and the report says so. The order is this command,
+//! `<material>.bake_material` ([`crate::bake_colour`], LGT-68), and each cell's height range in the
+//! manifest covers the boxes of its objects outside interiors, data layers' included, and the
+//! bounds of the interiors it hosts. The file of a material that has no colour any more is removed.
+//! Baked lighting is dropped like shelter masks, and the report says so. The order is this command,
 //! `terrain shelter`, `light bake --list`. Every file is written whole or not at all, and the
 //! manifest last, so it never lists a file that is not there.
 //!
@@ -1028,9 +1031,16 @@ pub fn cook_world_hlod(
             write(name, &payload.bytes)?;
         }
         for (material, (_, colour)) in &colours {
-            if let Ok(colour) = colour {
-                let name = format!("{:032x}.{BAKE_MATERIAL_EXTENSION}", material.0);
-                write(name, colour.to_ron().as_bytes())?;
+            let name = format!("{:032x}.{BAKE_MATERIAL_EXTENSION}", material.0);
+            match colour {
+                Ok(colour) => write(name, colour.to_ron().as_bytes())?,
+                // The bake must not take the colour of an earlier cook.
+                Err(_) => match std::fs::remove_file(out.join(&name)) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                        return Err(format!("{name}: {e}"));
+                    }
+                    _ => {}
+                },
             }
         }
         for payload in &colliders.payloads {

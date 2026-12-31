@@ -117,11 +117,14 @@ Then cook the world and bake it: `eucalyptus-cook world hlod --out DIR`, `eucaly
 --list`. The bake takes each object's colour from its own first material; `materials` in the bake file is only for a
 colour you want to set by hand. For a room at night give a key without a sun and with a dark sky.
 
-- The bake holds the bounced light. Set the same lamp in the game with `set_light` too, at the same place and as
-  bright, for the light that falls straight from it (until LGT-72).
+- A `Point` lamp is baked without the light that falls straight from it. Set the same lamp in the game with
+  `set_light` too, at the same place and as bright (until LGT-72).
+- A `Rect` or `Disc` lamp is baked whole. Do not set it with `set_light`, or its light counts twice. It makes no
+  highlight on shiny things, and moving things cast no sharp shadow in its light.
 - `WorldBakedLighting::sync` asks which of your lights a baked lamp is, by its `position`, so its baked shadows fall
   only on its own light. Answer `Some(LightKey::User(n))`, with the number you gave `set_light`.
-- A lamp the player can switch off does not belong in the list: its bounced light would stay.
+- A lamp the player can switch off does not belong in the list: its bounced light would stay. Nor does a street
+  lamp that goes on at dusk: a listed lamp shines in every time key, noon too.
 
 ## Light in rooms
 

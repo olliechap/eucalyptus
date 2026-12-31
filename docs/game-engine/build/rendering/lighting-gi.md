@@ -8974,6 +8974,10 @@ under the same number.
 - **A light's own fault is found before the cook** also by `terrain shelter`, which reads the same file.
 - **The file's extension is a constant,** `BAKE_MATERIAL_EXTENSION`, that both crates use. A file of another extension
   by a material's id is no colour.
+- **From the review (`reviews/lgt68-review.md`):** the texts say that only a point light is set again at run time
+  (`only_an_area_lights_direct_light_is_baked`), and the cook removes the colour file of a material that has none any
+  more. Beside the package: a release build wrote a cell's zero height as -0.0, since the compiler dropped an addition
+  in front of `min` and `max`.
 - **An HDR texture's texels count as 1 at most,** since `level_rgba8` clamps them.
 - `BAKE_MATERIAL_EXTENSION`, `static_lighting_asset_id`, `StaticLightingBuild::add_to_manifest`, `StaticLight::check`
   and `StaticCapture::check` are public beside what the ruling lists.
@@ -9030,5 +9034,6 @@ lamps twice: in the world file for the bake, and in code for the light that fall
 read the payload at run time since LGT-68. `euc_world_render` sets each active cell's lamps with
 `LightingHandle::set_light`, takes them away with the cell, and answers `WorldBakedLighting::sync` for the shadow
 channels. To settle when expanding: a room's lamps are in its host cell, which may be active while the room is not;
-how a game switches or dims one, and what the baked light does then; which lamps cast shadows; whether an area light
-is counted twice, in the bake and at run time; and the key numbers that stay the game's own.
+how a game switches or dims one, and what the baked light does then; which lamps cast shadows; a rectangle or
+a disc is baked whole, so it is not set at run time as it is: whether the bake leaves its direct light out, as it does a
+point's; and the key numbers that stay the game's own.

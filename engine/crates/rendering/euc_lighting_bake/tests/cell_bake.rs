@@ -456,17 +456,23 @@ fn the_scene_holds_the_neighbours_within_the_margin() {
 /// One light 1 m above the scene's origin, shining down, and nothing else; its probes 1 m
 /// below and 1 m above it.
 fn panel_probes(two_sided: bool) -> (f32, f32) {
-    let grid = grid();
-    let cell = leaf(A);
     let light = StaticLight {
         two_sided,
         ..area_light(
-            at(cell, 8.0, 2.5, 8.0),
+            at(leaf(A), 8.0, 2.5, 8.0),
             down(),
             &LightCommon::default(),
             &AreaLight::default(),
         )
     };
+    light_probes(light, Vec::new())
+}
+
+/// The light from above 1 m below `light`, at 2.5 m over the cell's middle, and that from below 1 m
+/// above it, with these meshes and nothing else.
+fn light_probes(light: StaticLight, meshes: Vec<StaticMesh>) -> (f32, f32) {
+    let grid = grid();
+    let cell = leaf(A);
     let bytes = StaticLighting::new(vec![light], Vec::new())
         .encode()
         .unwrap();
@@ -484,6 +490,22 @@ fn panel_probes(two_sided: bool) -> (f32, f32) {
             raw_bytes: bytes.len() as u32,
         },
     );
+    if !meshes.is_empty() {
+        content.meshes.insert(BOX, unit_box());
+        let bytes = StaticMeshes { cell, meshes }.encode().unwrap();
+        manifest.add_payload(
+            cell,
+            PayloadRecord {
+                kind: STATIC_MESHES_KIND,
+                layer: None,
+                asset: AssetId(2),
+                level: 0,
+                stored_bytes: bytes.len() as u32,
+                raw_bytes: bytes.len() as u32,
+            },
+        );
+        content.payloads.insert(AssetId(2), bytes);
+    }
     manifest.include_height(cell, 0.0, 3.0);
     let manifest = WorldManifest::open(manifest.finish().unwrap()).unwrap();
     let dark = TimeKey {
@@ -515,6 +537,30 @@ fn a_one_sided_area_light_is_dark_behind() {
         (front2 - front).abs() < front * 0.1,
         "{front2} against {front}"
     );
+}
+
+/// LGT-68's review: a point light's direct light is left out of the bake, so a game sets it too; a
+/// disc is baked whole, so a game must not. In a black room there is no other light.
+#[test]
+fn only_an_area_lights_direct_light_is_baked() {
+    let cell = leaf(A);
+    let low = at(cell, 5.0, 0.0, 5.0);
+    let slabs = || {
+        let slabs = House::slabs().into_iter();
+        slabs
+            .map(|(corner, size)| placed(BOX, BLACK, low.offset(corner), size))
+            .collect()
+    };
+    let place = at(cell, 8.0, 2.5, 8.0);
+    let common = LightCommon::default();
+    let point = point_light(place, &common, &PointLight::default());
+    assert_eq!(light_probes(point, slabs()), (0.0, 0.0));
+    let disc = AreaLight {
+        shape: AreaShape::Disc { radius: 0.2 },
+        ..AreaLight::default()
+    };
+    let (below, _) = light_probes(area_light(place, down(), &common, &disc), slabs());
+    assert!(below > 1.0, "{below}");
 }
 
 #[test]

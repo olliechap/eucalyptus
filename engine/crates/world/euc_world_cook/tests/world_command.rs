@@ -1360,4 +1360,28 @@ fn the_folder_has_the_materials_colours() {
     assert_eq!(report.colourless, [why]);
     let line = format!("{why}; list it in the bake file's `materials`");
     assert!(report.lines().contains(&line), "{:?}", report.lines());
+
+    // A colour it had in an earlier cook goes, and the others stay.
+    let coloured =
+        |id: &euc_asset_db::AssetId| files.contains_key(&format!("{:032x}.bake_material", id.0));
+    let odd = files
+        .iter()
+        .filter(|(name, _)| name.ends_with(".static_meshes"))
+        .flat_map(|(_, bytes)| euc_world::StaticMeshes::decode(bytes).unwrap().meshes)
+        .map(|mesh| mesh.material)
+        .find(|id| !coloured(id))
+        .unwrap();
+    let out = project.path().join("out");
+    let stale = out.join(format!("{:032x}.bake_material", odd.0));
+    std::fs::write(&stale, "(albedo: (1.0, 0.0, 0.0))").unwrap();
+    euc_world_cook::cook_world_hlod(
+        project.path(),
+        &project.path().join("content"),
+        &project.path().join("world.hlod.ron"),
+        Some(&out),
+        &euc_world_cook::HlodSettings::default(),
+    )
+    .unwrap();
+    assert!(!stale.exists());
+    assert_eq!(outputs(&project), files);
 }
