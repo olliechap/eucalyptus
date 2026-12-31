@@ -132,6 +132,7 @@ const ROOM_BLEND_M: f32 = 1.0;
 const OPENING_SPREAD: f32 = 0.5;
 
 // Light kinds (`dir_kind.w`) and area light flags (`color.w`), as `lights.rs` packs them.
+const KIND_POINT: u32 = 0u;
 const KIND_SPOT: u32 = 1u;
 const KIND_QUAD: u32 = 2u;
 const KIND_DISC: u32 = 3u;

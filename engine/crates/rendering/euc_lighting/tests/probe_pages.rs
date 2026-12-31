@@ -31,7 +31,8 @@ use euc_renderer::{
 use euc_rhi::{
     BindGroupDesc, BindGroupEntry, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry,
     BindingResource, BindingType, Buffer, BufferDesc, BufferUsage, ComputePassDesc,
-    ComputePipelineDesc, Device, PipelineDesc, PipelineHandle, ShaderLibrary, ShaderStages,
+    ComputePipelineDesc, Device, PipelineDesc, PipelineHandle, PipelineStatus, ShaderLibrary,
+    ShaderStages,
 };
 use std::sync::{Arc, Mutex};
 
@@ -1524,6 +1525,8 @@ fn lamps(@builtin(global_invocation_id) id: vec3<u32>) {{
         }),
         &library,
     );
+    let status = device.pipeline_cache().status(pipeline);
+    assert_eq!(status, PipelineStatus::Ready);
     device.submit_with("test.lamps", |encoder| {
         encoder.begin_compute_pass(&ComputePassDesc::new("test.lamps"));
         encoder.set_pipeline(pipeline);
