@@ -14,11 +14,11 @@ use euc_ddc::{DerivedDataCache, StepRunner};
 use euc_lighting::captures::{CaptureBox, CaptureDesc};
 use euc_lighting::components::{AreaLight, AreaShape, LightCommon, PointLight};
 use euc_lighting_bake::{
-    bake_probe_volume, baked_interior_payloads, capture_scene, cell_bake_keys, cell_scene,
-    generate_lightmap_uvs, interior_scene, BakeContent, BakeError, BakeMaterial, BakeScene,
-    BakeSun, CellBakeSettings, CellBaker, InteriorBake, LightmapMesh, LightmapSettings,
-    ProbeBakeSettings, StaticLight, StaticLightShape, StaticLighting, TimeKey, UvSettings,
-    STATIC_LIGHTING_KIND,
+    area_light, bake_probe_volume, baked_interior_payloads, capture_scene, cell_bake_keys,
+    cell_scene, generate_lightmap_uvs, interior_scene, point_light, static_capture, BakeContent,
+    BakeMaterial, BakeScene, BakeSun, CellBakeSettings, CellBaker, InteriorBake, LightmapMesh,
+    LightmapSettings, ProbeBakeSettings, StaticLight, StaticLightShape, StaticLighting, TimeKey,
+    UvSettings, STATIC_LIGHTING_KIND,
 };
 use euc_math::{DAabb, DVec3, Quat, Vec3, WorldPos};
 use euc_world::{
@@ -259,7 +259,7 @@ impl World {
         );
 
         // A lamp and a capture in A; a one-sided panel in B.
-        let lamp = StaticLight::point(
+        let lamp = point_light(
             at(leaf(A), 6.0, 2.5, 6.0),
             &LightCommon::default(),
             &PointLight::default(),
@@ -273,7 +273,10 @@ impl World {
         if self.far_capture {
             captures.push(far_capture());
         }
-        let lighting = StaticLighting::new(vec![lamp], captures).encode().unwrap();
+        let lighting =
+            StaticLighting::new(vec![lamp], captures.iter().map(static_capture).collect())
+                .encode()
+                .unwrap();
         add(
             &mut manifest,
             &mut content,
@@ -281,7 +284,7 @@ impl World {
             STATIC_LIGHTING_KIND,
             lighting,
         );
-        let panel = StaticLight::area(
+        let panel = area_light(
             at(leaf(B), 8.0, 2.0, 8.0),
             down(),
             &LightCommon::default(),
@@ -338,7 +341,7 @@ fn quick(keys: Vec<TimeKey>) -> CellBakeSettings {
 
 #[test]
 fn the_payload_reads_back_and_refuses_damage() {
-    let dim = StaticLight::point(
+    let dim = point_light(
         WorldPos::ORIGIN,
         &LightCommon::default(),
         &PointLight {
@@ -346,7 +349,7 @@ fn the_payload_reads_back_and_refuses_damage() {
             ..PointLight::default()
         },
     );
-    let bright = StaticLight::area(
+    let bright = area_light(
         WorldPos(DVec3::new(1.0e5, 2.0, -3.0e4)),
         down(),
         &LightCommon::default(),
@@ -378,7 +381,10 @@ fn the_payload_reads_back_and_refuses_damage() {
         lights: vec![dim, bright],
         captures: Vec::new(),
     };
-    assert!(matches!(swapped.encode(), Err(BakeError::BadScene(_))));
+    assert!(matches!(
+        swapped.encode(),
+        Err(euc_world::WorldError::BadStaticLighting(_))
+    ));
     let mut wrong = bright;
     wrong.shape = StaticLightShape::Rect {
         width: 0.0,
@@ -450,17 +456,23 @@ fn the_scene_holds_the_neighbours_within_the_margin() {
 /// One light 1 m above the scene's origin, shining down, and nothing else; its probes 1 m
 /// below and 1 m above it.
 fn panel_probes(two_sided: bool) -> (f32, f32) {
-    let grid = grid();
-    let cell = leaf(A);
     let light = StaticLight {
         two_sided,
-        ..StaticLight::area(
-            at(cell, 8.0, 2.5, 8.0),
+        ..area_light(
+            at(leaf(A), 8.0, 2.5, 8.0),
             down(),
             &LightCommon::default(),
             &AreaLight::default(),
         )
     };
+    light_probes(light, Vec::new())
+}
+
+/// The light from above 1 m below `light`, at 2.5 m over the cell's middle, and that from below 1 m
+/// above it, with these meshes and nothing else.
+fn light_probes(light: StaticLight, meshes: Vec<StaticMesh>) -> (f32, f32) {
+    let grid = grid();
+    let cell = leaf(A);
     let bytes = StaticLighting::new(vec![light], Vec::new())
         .encode()
         .unwrap();
@@ -478,6 +490,22 @@ fn panel_probes(two_sided: bool) -> (f32, f32) {
             raw_bytes: bytes.len() as u32,
         },
     );
+    if !meshes.is_empty() {
+        content.meshes.insert(BOX, unit_box());
+        let bytes = StaticMeshes { cell, meshes }.encode().unwrap();
+        manifest.add_payload(
+            cell,
+            PayloadRecord {
+                kind: STATIC_MESHES_KIND,
+                layer: None,
+                asset: AssetId(2),
+                level: 0,
+                stored_bytes: bytes.len() as u32,
+                raw_bytes: bytes.len() as u32,
+            },
+        );
+        content.payloads.insert(AssetId(2), bytes);
+    }
     manifest.include_height(cell, 0.0, 3.0);
     let manifest = WorldManifest::open(manifest.finish().unwrap()).unwrap();
     let dark = TimeKey {
@@ -509,6 +537,30 @@ fn a_one_sided_area_light_is_dark_behind() {
         (front2 - front).abs() < front * 0.1,
         "{front2} against {front}"
     );
+}
+
+/// LGT-68's review: a point light's direct light is left out of the bake, so a game sets it too; a
+/// disc is baked whole, so a game must not. In a black room there is no other light.
+#[test]
+fn only_an_area_lights_direct_light_is_baked() {
+    let cell = leaf(A);
+    let low = at(cell, 5.0, 0.0, 5.0);
+    let slabs = || {
+        let slabs = House::slabs().into_iter();
+        slabs
+            .map(|(corner, size)| placed(BOX, BLACK, low.offset(corner), size))
+            .collect()
+    };
+    let place = at(cell, 8.0, 2.5, 8.0);
+    let common = LightCommon::default();
+    let point = point_light(place, &common, &PointLight::default());
+    assert_eq!(light_probes(point, slabs()), (0.0, 0.0));
+    let disc = AreaLight {
+        shape: AreaShape::Disc { radius: 0.2 },
+        ..AreaLight::default()
+    };
+    let (below, _) = light_probes(area_light(place, down(), &common, &disc), slabs());
+    assert!(below > 1.0, "{below}");
 }
 
 #[test]
@@ -921,7 +973,7 @@ impl House {
             record
         };
         let over_floor = |y| self.low(leaf(A)).offset(Vec3::new(3.0, FLOOR_Y + y, 3.0));
-        let lamp = StaticLight::point(
+        let lamp = point_light(
             over_floor(2.5),
             &LightCommon::default(),
             &PointLight::default(),
@@ -930,7 +982,7 @@ impl House {
             shape: AreaShape::Disc { radius: 0.1 },
             ..AreaLight::default()
         };
-        let panel = StaticLight::area(over_floor(3.0), down(), &LightCommon::default(), &panel);
+        let panel = area_light(over_floor(3.0), down(), &LightCommon::default(), &panel);
         let lamp = StaticLighting::new(vec![lamp, panel], Vec::new())
             .encode()
             .unwrap();
@@ -1446,4 +1498,54 @@ fn lights_on_an_interior_are_refused() {
     }
     // A cell out of the room's reach still bakes.
     assert!(cell_scene(&manifest, &content, leaf(C), &settings).is_ok());
+}
+
+/// LGT-68: a lamp far over its own cell's content is found by the cell beside it, whose content is
+/// up there with it.
+#[test]
+fn a_lamp_high_over_its_cell_lights_its_neighbour() {
+    let mut content = Content::default();
+    content.meshes.insert(BOX, unit_box());
+    let mut manifest = ManifestBuilder::new(grid());
+    let mut add = |cell, kind, id, bytes: Vec<u8>| {
+        manifest.add_payload(
+            cell,
+            PayloadRecord {
+                kind,
+                layer: None,
+                asset: AssetId(id),
+                level: 0,
+                stored_bytes: bytes.len() as u32,
+                raw_bytes: bytes.len() as u32,
+            },
+        );
+        content.payloads.insert(AssetId(id), bytes);
+    };
+    for (x, y, id) in [(A, 0.0, 1), (B, 7.0, 2)] {
+        let cell = leaf(x);
+        let size = Vec3::new(8.0, 1.0, 8.0);
+        let meshes = vec![placed(BOX, GREY, at(cell, 1.0, y, 4.0), size)];
+        let bytes = StaticMeshes { cell, meshes }.encode().unwrap();
+        add(cell, STATIC_MESHES_KIND, id, bytes);
+    }
+    let lamp = point_light(
+        at(leaf(A), 15.0, 8.0, 8.0),
+        &LightCommon::default(),
+        &PointLight::default(),
+    );
+    let lighting = StaticLighting::new(vec![lamp], Vec::new());
+    let bytes = lighting.encode().unwrap();
+    add(leaf(A), STATIC_LIGHTING_KIND, 3, bytes);
+    manifest.include_height(leaf(A), 0.0, 1.0);
+    manifest.include_height(leaf(B), 7.0, 9.0);
+    let manifest = WorldManifest::open(manifest.finish().unwrap()).unwrap();
+    let mut settings = quick(vec![sunny()]);
+    settings.margin_m = 2.0;
+    let scene = cell_scene(&manifest, &content, leaf(B), &settings).unwrap();
+    assert_eq!(scene.point_sources, [(leaf(A), 0)]);
+    // A's box is too far under B's to be in the scene.
+    assert_eq!(scene.scene.triangles.len(), 12);
+    settings.margin_m = 0.5;
+    let scene = cell_scene(&manifest, &content, leaf(B), &settings).unwrap();
+    assert!(scene.point_sources.is_empty());
 }

@@ -11,7 +11,8 @@
 //! point within half a spacing of its page's grid on the ground plane blends in the neighbour
 //! across the border ([`euc_renderer::forward_light::PROBE_PAGE_SEAMS`]), so cells meet without
 //! a seam. A room may have a volume of its own (LGT-67): it is in the list of rooms of each leaf
-//! cell it is over, which stand behind the table, and what is in its box reads its page alone.
+//! cell it is over, which stand behind the table, and what is in its box reads its page alone, but
+//! for a metre behind its openings (LGT-69, [`ProbeOpening`]), where the other side's is blended in.
 //! [`PagedProbes`] builds the whole layout at once and reads it on the CPU; the run time
 //! (`ProbePages`) keeps it up to date page by page and blends each page's time keys at its
 //! offset.
@@ -20,8 +21,8 @@ use std::collections::BTreeMap;
 
 use euc_math::{Vec3, WorldPos};
 use euc_renderer::forward_light::{
-    twin, ForwardProbeGrid, PROBE_NO_PAGE, PROBE_PAGE_HEADER, PROBE_PAGE_SEAMS,
-    PROBE_ROOMS_PER_CELL, ROOM_FRONT_M,
+    twin, ForwardProbeGrid, PROBE_NO_PAGE, PROBE_OPENINGS_PER_ROOM, PROBE_OPENING_ENTRIES,
+    PROBE_PAGE_HEADER, PROBE_PAGE_SEAMS, PROBE_ROOMS_PER_CELL, ROOM_FRONT_M,
 };
 use euc_renderer::{InsertionPoint, PassKind, RenderError, RenderGraph};
 use euc_rhi::{
@@ -40,6 +41,9 @@ use crate::LightingError;
 pub const MAX_TABLE_CELLS: u32 = 1 << 16;
 /// Table entries reserved at least, so a small world's table can grow without moving pages.
 const MIN_TABLE_CAPACITY: u32 = 64;
+/// How far from its room's box an opening's middle may be, along its normal: half of a wall a metre
+/// thick. Farther in, it is the door of a room inside this one.
+const OPENING_REACH_M: f64 = 0.5;
 /// The pass that blends pages' time keys.
 pub(crate) const PAGE_BLEND_PASS: &str = "lighting.probe_page_blend";
 const WORKGROUP: u32 = 256;
@@ -68,6 +72,108 @@ pub struct ProbeRoomDesc {
     pub keys: Vec<Vec3>,
     /// As [`ProbeCellDesc::points`].
     pub points: Vec<LightKey>,
+}
+
+/// An opening of a room, such as a door, that light goes through (LGT-69), as placed with
+/// [`crate::LightingHandle::set_probe_room_openings`]. Behind it, for a metre into the room, the
+/// probes of the other side are blended in, so that the light does not step where the room begins.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ProbeOpening {
+    /// The middle of its rectangle. It is moved along the normal to the nearest side of the room's
+    /// box; where that is more than half a metre, or the line does not meet the box, the opening is
+    /// not in the room's own walls and does nothing.
+    pub centre: WorldPos,
+    /// Across the opening, either way.
+    pub normal: Vec3,
+    /// Half its width and its height; the height is as near to straight up as the normal allows.
+    /// How an opening in a floor or a ceiling is turned is not said: light takes the square that is
+    /// in it whichever way it is.
+    pub half_extents: [f32; 2],
+    /// The room on the other side; `None` for the outside.
+    pub to_room: Option<u64>,
+    /// From 0, shut, to 1.
+    pub open: f32,
+}
+
+/// An opening on its room's box.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PlacedOpening {
+    centre: WorldPos,
+    /// Into the room.
+    normal: Vec3,
+    /// The unit axis of the width.
+    across: Vec3,
+    half_extents: [f32; 2],
+    to_room: Option<u64>,
+    open: f32,
+}
+
+/// The openings of a room with this box that are read: the largest, in the order given among equals.
+pub(crate) fn place_openings(
+    min: WorldPos,
+    max: WorldPos,
+    openings: &[ProbeOpening],
+) -> Result<Vec<PlacedOpening>, String> {
+    let mut placed = Vec::with_capacity(openings.len());
+    for o in openings {
+        let n = o.normal.normalize_or_zero();
+        let c = o.centre.0;
+        let finite = [c.x, c.y, c.z].iter().all(|v| v.is_finite());
+        let sized = o.half_extents.iter().all(|h| h.is_finite() && *h > 0.0);
+        if !(finite && sized && o.open.is_finite() && (n.length() - 1.0).abs() < 1e-3) {
+            return Err(format!("not an opening: {o:?}"));
+        }
+        // Where the line along the normal comes into the box and where it leaves it.
+        let (mut enters, mut leaves) = (f64::NEG_INFINITY, f64::INFINITY);
+        for (at, along, lo, hi) in [
+            (c.x, n.x, min.0.x, max.0.x),
+            (c.y, n.y, min.0.y, max.0.y),
+            (c.z, n.z, min.0.z, max.0.z),
+        ] {
+            let along = f64::from(along);
+            if along.abs() > 1e-6 {
+                let (a, b) = ((lo - at) / along, (hi - at) / along);
+                enters = enters.max(a.min(b));
+                leaves = leaves.min(a.max(b));
+            } else if !(lo..=hi).contains(&at) {
+                leaves = f64::NEG_INFINITY;
+            }
+        }
+        if enters > leaves {
+            continue;
+        }
+        let (step, normal) = if enters.abs() <= leaves.abs() {
+            (enters, n)
+        } else {
+            (leaves, n * -1.0)
+        };
+        if step.abs() > OPENING_REACH_M {
+            continue;
+        }
+        let mut centre = o.centre;
+        centre.0.x += f64::from(n.x) * step;
+        centre.0.y += f64::from(n.y) * step;
+        centre.0.z += f64::from(n.z) * step;
+        let [width, height] = o.half_extents;
+        let (half_extents, towards) = if n.y.abs() > 0.99 {
+            let half = width.min(height) * std::f32::consts::FRAC_1_SQRT_2;
+            ([half; 2], Vec3::Z)
+        } else {
+            (o.half_extents, Vec3::Y)
+        };
+        placed.push(PlacedOpening {
+            centre,
+            normal,
+            across: towards.cross(normal).normalize_or_zero(),
+            half_extents,
+            to_room: o.to_room,
+            open: o.open.clamp(0.0, 1.0),
+        });
+    }
+    let area = |o: &PlacedOpening| o.half_extents[0] * o.half_extents[1];
+    placed.sort_by(|a, b| area(b).total_cmp(&area(a)));
+    placed.truncate(PROBE_OPENINGS_PER_ROOM as usize);
+    Ok(placed)
 }
 
 /// What `ProbePages` did, as of the last frame.
@@ -112,6 +218,9 @@ pub(crate) struct ProbeCell {
     pub(crate) volumes: Vec<Option<ProbeVolume>>,
     /// Changes each time the cell is placed again.
     pub(crate) generation: u64,
+    /// A room's openings and when they were set, on the count that `generation` is of.
+    pub(crate) openings: Vec<PlacedOpening>,
+    pub(crate) openings_set: u64,
 }
 
 impl ProbeCell {
@@ -244,26 +353,41 @@ impl PageTable {
 /// A room's box: its low and its high corner.
 type RoomBox = (WorldPos, WorldPos);
 
-/// The rooms over each leaf cell of a table, the smallest box first, then in the order given.
+/// A room as its lists hold it.
+struct RoomShape<'a> {
+    /// The caller's key, by which openings name it.
+    room: u64,
+    bounds: RoomBox,
+    openings: &'a [PlacedOpening],
+}
+
+/// The rooms over each leaf cell of a table, the smallest box first, then in the order given; behind
+/// them each room's openings.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct RoomLists {
     /// By table entry, numbers of rooms.
     cells: Vec<Vec<u32>>,
     /// Rooms that some cell has no place for.
     left_out: u32,
+    /// How many openings each room has. All have their place, open or not, so that a door that opens
+    /// moves nothing.
+    openings: Vec<u32>,
 }
 
 impl RoomLists {
-    fn new(table: &PageTable, rooms: &[RoomBox]) -> Self {
+    fn new(table: &PageTable, rooms: &[RoomShape<'_>]) -> Self {
         let mut cells = vec![Vec::new(); table.len()];
         let mut left_out = 0;
-        let volume = |(min, max): &RoomBox| room_size(*min, *max).iter().product::<f64>();
+        let volume = |room: &RoomShape<'_>| {
+            let (min, max) = room.bounds;
+            room_size(min, max).iter().product::<f64>()
+        };
         let mut order: Vec<usize> = (0..rooms.len()).collect();
         order.sort_by(|a, b| volume(&rooms[*a]).total_cmp(&volume(&rooms[*b])));
         // A surface just outside of the box may face into it.
         let reach = f64::from(ROOM_FRONT_M);
         for room in order {
-            let (min, max) = rooms[room];
+            let (min, max) = rooms[room].bounds;
             let span = |lo: f64, hi: f64, n: u32| {
                 let first = ((lo - reach) / table.cell_m).floor().max(0.0) as u32;
                 let end = ((hi + reach) / table.cell_m).floor() + 1.0;
@@ -283,20 +407,82 @@ impl RoomLists {
             }
             left_out += u32::from(is_out);
         }
-        Self { cells, left_out }
+        Self {
+            cells,
+            left_out,
+            openings: Self::count_openings(rooms).collect(),
+        }
     }
 
-    /// Entries the table takes with the lists behind it.
-    fn entries(&self) -> u32 {
+    fn count_openings(rooms: &[RoomShape<'_>]) -> impl Iterator<Item = u32> {
+        rooms.iter().map(|r| r.openings.len() as u32)
+    }
+
+    /// Entries that this many openings of a room take.
+    fn block(openings: u32) -> u32 {
+        if openings > 0 {
+            1 + PROBE_OPENING_ENTRIES * openings
+        } else {
+            0
+        }
+    }
+
+    /// Where the rooms' openings begin.
+    fn openings_at(&self) -> u32 {
         let rooms: usize = self.cells.iter().map(Vec::len).sum();
         (self.cells.len() + 2 * rooms) as u32
+    }
+
+    /// Entries the table takes with the lists and the openings behind it.
+    fn entries(&self) -> u32 {
+        self.openings_at() + self.openings.iter().map(|n| Self::block(*n)).sum::<u32>()
+    }
+
+    /// The openings of the rooms, those that are not shut first in each. `pages` has each room's page.
+    fn write_openings(
+        &self,
+        table: &PageTable,
+        rooms: &[RoomShape<'_>],
+        pages: &[u32],
+    ) -> Vec<[f32; 4]> {
+        let others: BTreeMap<u64, (u32, &[PlacedOpening])> = rooms
+            .iter()
+            .zip(pages)
+            .map(|(room, page)| (room.room, (*page, room.openings)))
+            .collect();
+        let mut out = Vec::new();
+        for (room, count) in rooms.iter().zip(&self.openings) {
+            let end = out.len() + Self::block(*count) as usize;
+            if *count > 0 {
+                let open = || room.openings.iter().filter(|o| o.open > 0.0);
+                out.push([open().count() as u32, 0, 0, 0].map(f32::from_bits));
+                for o in open() {
+                    let other = o.to_room.and_then(|to| others.get(&to));
+                    // Two rooms that both have the door blend to one half where they meet. A room
+                    // around this one has it not, and does not blend.
+                    let back = |(_, theirs): &(u32, &[PlacedOpening])| {
+                        theirs.iter().any(|o| o.to_room == Some(room.room))
+                    };
+                    let share = if other.is_some_and(back) { 0.5 } else { 1.0 };
+                    let page = f32::from_bits(other.map_or(PROBE_NO_PAGE, |(page, _)| *page));
+                    let c = o.centre.relative_to(table.origin);
+                    let (n, u, [width, height]) = (o.normal, o.across, o.half_extents);
+                    out.push([c.x, c.y, c.z, page]);
+                    out.push([n.x, n.y, n.z, width]);
+                    out.push([u.x, u.y, u.z, height]);
+                    out.push([o.open, share, 0.0, 0.0]);
+                }
+            }
+            out.resize(end, [0.0; 4]);
+        }
+        out
     }
 
     /// The table and the lists. `own` has each cell's page and `pages` each room's.
     fn write(
         &self,
         table: &PageTable,
-        rooms: &[RoomBox],
+        rooms: &[RoomShape<'_>],
         own: &[u32],
         pages: &[u32],
     ) -> Vec<[f32; 4]> {
@@ -308,12 +494,24 @@ impl RoomLists {
             head.push([*page, first, n, 0].map(f32::from_bits));
             at += 2 * n;
         }
+        let mut next = self.openings_at();
+        let openings: Vec<u32> = self
+            .openings
+            .iter()
+            .map(|n| {
+                let at = if *n > 0 { next } else { 0 };
+                next += Self::block(*n);
+                at
+            })
+            .collect();
         for room in self.cells.iter().flatten() {
-            let (min, max) = rooms[*room as usize];
+            let (min, max) = rooms[*room as usize].bounds;
             let (lo, hi) = (min.relative_to(table.origin), max.relative_to(table.origin));
             head.push([lo.x, lo.y, lo.z, f32::from_bits(pages[*room as usize])]);
-            head.push([hi.x, hi.y, hi.z, 0.0]);
+            let openings = openings[*room as usize];
+            head.push([hi.x, hi.y, hi.z, f32::from_bits(openings)]);
         }
+        head.extend(self.write_openings(table, rooms, pages));
         head
     }
 }
@@ -354,11 +552,15 @@ pub struct PagedCell<'a> {
 /// One room of a [`PagedProbes`] (LGT-67).
 #[derive(Clone, Copy, Debug)]
 pub struct PagedRoom<'a> {
+    /// The key by which the other rooms' openings name it.
+    pub room: u64,
     pub bounds_min: WorldPos,
     pub bounds_max: WorldPos,
     pub volume: &'a ProbeVolume,
     /// As [`PagedCell::lights`].
     pub lights: [u32; 4],
+    /// As for [`crate::LightingHandle::set_probe_room_openings`].
+    pub openings: &'a [ProbeOpening],
 }
 
 /// A paged probe buffer built at once, packed in the cells' order: what the run time keeps up
@@ -387,11 +589,22 @@ impl PagedProbes {
         let table = PageTable::covering(&footprints)
             .map_err(LightingError::BadProbeVolume)?
             .ok_or_else(|| LightingError::BadProbeVolume("no cells".into()))?;
-        let boxes: Vec<RoomBox> = rooms.iter().map(|r| (r.bounds_min, r.bounds_max)).collect();
-        for (min, max) in &boxes {
-            check_room(*min, *max).map_err(LightingError::BadProbeVolume)?;
+        let bad = LightingError::BadProbeVolume;
+        let mut openings = Vec::with_capacity(rooms.len());
+        for r in rooms {
+            check_room(r.bounds_min, r.bounds_max).map_err(bad)?;
+            openings.push(place_openings(r.bounds_min, r.bounds_max, r.openings).map_err(bad)?);
         }
-        let lists = RoomLists::new(&table, &boxes);
+        let shapes: Vec<RoomShape> = rooms
+            .iter()
+            .zip(&openings)
+            .map(|(r, openings)| RoomShape {
+                room: r.room,
+                bounds: (r.bounds_min, r.bounds_max),
+                openings,
+            })
+            .collect();
+        let lists = RoomLists::new(&table, &shapes);
         let mut entries = vec![[0.0; 4]; lists.entries() as usize];
         let mut own = vec![PROBE_NO_PAGE; table.len()];
         for cell in cells {
@@ -411,7 +624,7 @@ impl PagedProbes {
             entries.extend(page_header(&table, room.volume, room.lights, false));
             entries.extend(room.volume.gpu_coefficients());
         }
-        let head = lists.write(&table, &boxes, &own, &pages);
+        let head = lists.write(&table, &shapes, &own, &pages);
         entries[..head.len()].copy_from_slice(&head);
         Ok(Self { table, entries })
     }
@@ -506,6 +719,8 @@ pub(crate) struct ProbePages {
     /// after them.
     table_capacity: u32,
     lists: RoomLists,
+    /// When the openings that the buffer holds were set.
+    openings_set: u64,
     pages: BTreeMap<ProbePlace, Page>,
     /// Free ranges `(start, len)` between pages, by start.
     free: Vec<(u32, u32)>,
@@ -636,12 +851,19 @@ impl ProbePages {
             .filter(|(_, c)| c.template().is_some())
             .collect();
         let is_room = |place: &ProbePlace| matches!(place, ProbePlace::Room(_));
-        let (rooms, footprints): (Vec<_>, Vec<_>) = live
-            .iter()
-            .map(|(place, c)| (is_room(place), (c.desc.footprint_min, c.desc.footprint_max)))
-            .partition(|(is_room, _)| *is_room);
-        let boxes = |of: Vec<(bool, RoomBox)>| of.into_iter().map(|(_, b)| b).collect::<Vec<_>>();
-        let (rooms, footprints) = (boxes(rooms), boxes(footprints));
+        let mut rooms: Vec<RoomShape> = Vec::new();
+        let mut footprints: Vec<RoomBox> = Vec::new();
+        for (place, c) in &live {
+            let bounds = (c.desc.footprint_min, c.desc.footprint_max);
+            match place {
+                ProbePlace::Cell(_) => footprints.push(bounds),
+                ProbePlace::Room(room) => rooms.push(RoomShape {
+                    room: *room,
+                    bounds,
+                    openings: &c.openings,
+                }),
+            }
+        }
         let placed_rooms = cells.keys().filter(|place| is_room(place)).count() as u32;
         let placed_cells = cells.len() as u32 - placed_rooms;
         // The handle checked each cell; a set that disagrees (cells of two grids) keeps the
@@ -659,7 +881,13 @@ impl ProbePages {
         let table_changed = self.table != Some(table);
         self.table = Some(table);
         let added = live.iter().any(|(id, _)| !self.pages.contains_key(id));
-        if table_changed || added || removed {
+        let openings_set = live.iter().map(|(_, c)| c.openings_set).max().unwrap_or(0);
+        let openings_changed = self.openings_set != openings_set;
+        self.openings_set = openings_set;
+        let recounted = openings_changed
+            && !RoomLists::count_openings(&rooms).eq(self.lists.openings.iter().copied());
+        let relisted = table_changed || added || removed || recounted;
+        if relisted {
             self.lists = RoomLists::new(&table, &rooms);
         }
         let head = self.lists.entries();
@@ -826,8 +1054,17 @@ impl ProbePages {
                 page.written = Some(pair);
             }
         }
-        // The table and the lists of rooms, whenever they or a page moved.
-        if table_changed || rewrite || added || removed {
+        // The table, the lists of rooms and their openings, whenever they or a page moved; a door that
+        // only moves writes the openings.
+        let write = |at: u32, entries: Vec<[f32; 4]>| {
+            let bytes: Vec<u8> = entries
+                .iter()
+                .flatten()
+                .flat_map(|v| v.to_le_bytes())
+                .collect();
+            device.write_buffer(gpu, u64::from(at) * 16, &bytes)
+        };
+        if relisted || rewrite || openings_changed {
             let mut own = vec![PROBE_NO_PAGE; table.len()];
             let mut room_pages = Vec::with_capacity(rooms.len());
             for (id, cell) in &live {
@@ -838,13 +1075,12 @@ impl ProbePages {
                     own[table.slot(cell.desc.footprint_min)] = page;
                 }
             }
-            let head = self.lists.write(&table, &rooms, &own, &room_pages);
-            let bytes: Vec<u8> = head
-                .iter()
-                .flatten()
-                .flat_map(|v| v.to_le_bytes())
-                .collect();
-            device.write_buffer(gpu, 0, &bytes)?;
+            if relisted || rewrite {
+                write(0, self.lists.write(&table, &rooms, &own, &room_pages))?;
+            } else {
+                let openings = self.lists.write_openings(&table, &rooms, &room_pages);
+                write(self.lists.openings_at(), openings)?;
+            }
         }
         self.capacity = self.end;
         self.stats.cells = placed_cells;
@@ -957,10 +1193,12 @@ mod tests {
         let room = |i: usize| {
             let r = 1.0 + 0.25 * i as f64;
             PagedRoom {
+                room: i as u64,
                 bounds_min: at(8.0 - r, 0.0, 8.0 - r),
                 bounds_max: at(8.0 + r, 4.0, 8.0 + r),
                 volume: &values[i],
                 lights: [0; 4],
+                openings: &[],
             }
         };
         let read = |rooms: &[PagedRoom<'_>], p: WorldPos| {
@@ -980,6 +1218,93 @@ mod tests {
         }
     }
 
+    /// LGT-69: where openings come to lie, from which side the light comes in and how much of it: all of
+    /// the leaf cell's, half of another room's, and all of the leaf cell's while that room is gone.
+    #[test]
+    fn openings_are_placed_on_the_box() {
+        let one = |value: f32| {
+            let mut v = ProbeVolume::new(at(8.0, 2.0, 8.0), 64.0, [1; 3]);
+            v.probes[0].coeffs[0] = [value; 3];
+            v
+        };
+        let (leaf, mine, next) = (volume(0.0, 0.0, 4.0, 1.0, 0.0), one(10.0), one(20.0));
+        let cell = [cell(0.0, 0.0, &leaf, [0; 4])];
+        let read = |rooms: &[PagedRoom<'_>], p: WorldPos| {
+            let paged = PagedProbes::build_with_rooms(&cell, rooms, true).unwrap();
+            paged.sample_at(p, Vec3::Y).unwrap().coeffs[0][0]
+        };
+        fn room<'a>(
+            room: u64,
+            [lo, hi]: [f64; 2],
+            volume: &'a ProbeVolume,
+            openings: &'a [ProbeOpening],
+        ) -> PagedRoom<'a> {
+            PagedRoom {
+                room,
+                bounds_min: at(lo, 0.0, 4.0),
+                bounds_max: at(hi, 4.0, 10.0),
+                volume,
+                lights: [0; 4],
+                openings,
+            }
+        }
+        let door = |x: f64, normal: Vec3, to_room| ProbeOpening {
+            centre: at(x, 1.0, 7.0),
+            normal,
+            half_extents: [0.5, 1.0],
+            to_room,
+            open: 1.0,
+        };
+        // In the middle of a wall of 25 cm, in it from either side, and with either normal.
+        for x in [1.875, 2.0, 2.125] {
+            for normal in [Vec3::X, Vec3::X * -3.0] {
+                let openings = [door(x, normal, None)];
+                let rooms = [room(1, [2.0, 8.0], &mine, &openings)];
+                assert_eq!(read(&rooms, at(2.0, 1.0, 7.0)), 1.0, "{x} {normal:?}");
+                assert_eq!(read(&rooms, at(2.5, 1.0, 7.0)), 5.5, "{x} {normal:?}");
+                assert_eq!(read(&rooms, at(8.0, 1.0, 7.0)), 10.0, "{x} {normal:?}");
+            }
+        }
+        // To another room, there and gone, whose own side of the door is the other half.
+        let (there, back) = ([door(8.0, Vec3::X, Some(2))], [door(8.0, Vec3::X, Some(1))]);
+        let first = room(1, [2.0, 8.0], &mine, &there);
+        let both = [first, room(2, [8.0, 12.0], &next, &back)];
+        assert_eq!(read(&both, at(7.5, 1.0, 7.0)), 12.5);
+        assert_eq!(read(&both, at(7.999, 1.0, 7.0)).round(), 15.0);
+        assert_eq!(read(&both, at(8.001, 1.0, 7.0)).round(), 15.0);
+        assert_eq!(read(&[first], at(7.5, 1.0, 7.0)), 5.5);
+        // A room inside the first, and the door that both have: it is in no wall of the first, so it
+        // lights nothing there, and the inner room blends the whole way.
+        let (theirs, own) = ([door(6.0, Vec3::X, Some(3))], [door(6.0, Vec3::X, Some(1))]);
+        let mut inner = room(3, [4.0, 6.0], &next, &own);
+        (inner.bounds_min, inner.bounds_max) = (at(4.0, 0.0, 6.0), at(6.0, 3.0, 8.0));
+        let nested = [room(1, [2.0, 8.0], &mine, &theirs), inner];
+        assert_eq!(read(&nested, at(7.5, 1.0, 7.0)), 10.0);
+        assert_eq!(read(&nested, at(2.5, 1.0, 7.0)), 10.0);
+        assert_eq!(read(&nested, at(5.999, 1.0, 7.0)).round(), 10.0);
+
+        // A line along the normal that does not meet the box is not of this room.
+        let (min, max) = (at(2.0, 0.0, 4.0), at(8.0, 4.0, 10.0));
+        let place = |openings: &[ProbeOpening]| place_openings(min, max, openings).unwrap();
+        let mut beside = door(2.0, Vec3::X, None);
+        beside.centre.0.z = 11.0;
+        assert_eq!(place(&[beside]), []);
+        // At 30° to the wall the centre moves along the normal, to the box's side.
+        let slanted = Vec3::new(0.75f32.sqrt(), 0.0, 0.5);
+        let placed = place(&[door(1.9, slanted, None)]);
+        let c = placed[0].centre.0;
+        assert!(
+            (c.x - 2.0).abs() < 1e-6 && (c.z - 7.057_735).abs() < 1e-5,
+            "{c:?}"
+        );
+        // The square in a hatch, whichever way it is turned.
+        let mut hatch = door(5.0, Vec3::Y, None);
+        hatch.centre.0.y = 4.1;
+        let placed = place(&[hatch])[0];
+        assert_eq!((placed.centre.0.y, placed.normal), (4.0, Vec3::Y * -1.0));
+        assert_eq!(placed.half_extents, [0.5f32 / 2.0f32.sqrt(); 2]);
+    }
+
     /// The resolve chooses a room as the forward shaders do: the same constants and the same text.
     #[test]
     fn the_shaders_choose_a_room_alike() {
@@ -987,13 +1312,24 @@ mod tests {
         let forward = euc_renderer::shaders::FORWARD_LIGHT_WGSL
             .replace("fwd_view_light", "lighting")
             .replace("fwd_", "")
-            .replace("FWD_", "");
+            .replace("FWD_", "")
+            .replace("Fwd", "");
         for start in [
             "const ROOMS_PER_CELL",
             "const ROOM_INSET_M",
             "const ROOM_FRONT_M",
+            "const OPENINGS_PER_ROOM",
+            "const OPENING_ENTRIES",
+            "const ROOM_BLEND_M",
+            "const OPENING_SPREAD",
+            "fn opening_weight",
+            "fn through_openings",
             "fn find_own_page",
             "fn own_page",
+            "fn pages_sh",
+            "fn paged_sh",
+            "fn pages_visibility",
+            "fn paged_visibility",
         ] {
             let part = |text: &str| -> String {
                 let at = text.find(start).expect(start);

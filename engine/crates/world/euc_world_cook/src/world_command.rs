@@ -61,11 +61,38 @@
 //! `shelters: false` leaves an object out of it. This command never carries those over, since a
 //! roof may have moved, and says so when there were some: run the other one again.
 //!
+//! Static lamps and reflection captures (LGT-68) are two more optional lists, for the light bake
+//! alone: they light nothing and reflect nothing while the game runs but through what it bakes.
+//! That is a point light's bounced light only, so the game sets the light itself too; a rectangle
+//! or a disc is baked whole, its direct light with it, so the game does not.
+//!
+//! ```ron
+//! lights: [
+//!     // Lumens; a bulb has 800 to 1,600. `color` is linear, white when left out; only its hue
+//!     // counts.
+//!     (position: (21.0, 2.4, 5.0), kind: Point(lumens: 800.0), color: (1.0, 0.8, 0.55)),
+//!     // Nits. It shines along its own -Z; `rotation` is optional, `two_sided` false when left out.
+//!     (position: (21.0, 2.9, 5.0), rotation: (-0.70710677, 0.0, 0.0, 0.70710677),
+//!      kind: Rect(width: 1.2, height: 0.3, nits: 3000.0)),
+//!     (position: (29.0, 3.0, 9.0), kind: Disc(radius: 0.2, nits: 8000.0), two_sided: true),
+//! ],
+//! captures: [
+//!     // `centre` is the position when left out; `rotation`, `blend_m` (1.0) and `face_size` (128)
+//!     // are optional.
+//!     (position: (21.0, 1.5, 5.0), half_extents: (3.0, 1.5, 3.0)),
+//! ],
+//! ```
+//!
+//! The command finds the cell of each ([`crate::build_static_lighting`]) and writes one
+//! `static_lighting` payload a cell that has any. They leave a cell's height range alone.
+//!
 //! `eucalyptus-cook light bake --list` (`euc_lighting_bake`, LGT-66) bakes the folder this command
 //! writes with `--out`. For it the folder also holds each cooked mesh an object uses, as
-//! `<asset>.mesh`, and each cell's height range in the manifest covers the boxes of its objects
-//! outside interiors, data layers' included, and the bounds of the interiors it hosts. Baked
-//! lighting is dropped like shelter masks, and the report says so. The order is this command,
+//! `<asset>.mesh`, the colour of each material an object is drawn with, as
+//! `<material>.bake_material` ([`crate::bake_colour`], LGT-68), and each cell's height range in the
+//! manifest covers the boxes of its objects outside interiors, data layers' included, and the
+//! bounds of the interiors it hosts. The file of a material that has no colour any more is removed.
+//! Baked lighting is dropped like shelter masks, and the report says so. The order is this command,
 //! `terrain shelter`, `light bake --list`. Every file is written whole or not at all, and the
 //! manifest last, so it never lists a file that is not there.
 //!
@@ -88,16 +115,18 @@ use euc_math::{DAabb, DVec3, Quat, Vec3, WorldPos};
 use euc_reflect::settings::Values;
 use euc_world::{
     payload_kind_hash, CellId, DataLayerId, DataLayerKind, GridDesc, InteriorId, ManifestLayer,
-    PortalId, PortalKind, WorldManifest, PORTAL_STARTS_OPEN, PORTAL_STARTS_SEALED,
+    PortalId, PortalKind, StaticCapture, StaticLight, StaticLightShape, WorldManifest,
+    PORTAL_STARTS_OPEN, PORTAL_STARTS_SEALED, STATIC_LIGHTING_NAME,
 };
 use serde::Deserialize;
 
 use crate::{
-    build_interior_static_meshes, build_static_colliders, build_static_meshes,
-    physics_region_size_m, rebuild_reasons, scale_cooked_shape, ColliderShape, HlodCookRecord,
-    HlodCooker, HlodMaterialBytes, HlodRebuild, HlodSettings, HlodSource, InteriorDesc,
-    InteriorStaticMesh, ManifestBuilder, PortalDesc, StaticColliderObject, StaticMeshBuild,
-    StaticMeshError, StaticMeshObject, HLOD_ATLAS_PADDING_PX,
+    bake_colour, build_interior_static_meshes, build_static_colliders, build_static_lighting,
+    build_static_meshes, physics_region_size_m, rebuild_reasons, scale_cooked_shape, BakeColour,
+    ColliderShape, HlodCookRecord, HlodCooker, HlodMaterialBytes, HlodRebuild, HlodSettings,
+    HlodSource, InteriorDesc, InteriorStaticMesh, ManifestBuilder, PortalDesc,
+    StaticColliderObject, StaticLightingBuild, StaticMeshBuild, StaticMeshError, StaticMeshObject,
+    HLOD_ATLAS_PADDING_PX,
 };
 
 /// The payload kinds `eucalyptus-cook light bake --list` adds to a world. This crate does not
@@ -108,6 +137,10 @@ const LIGHTING_KINDS: [&str; 4] = [
     "reflection_captures",
     "reflection_capture",
 ];
+
+/// The extension of the files that hold a material's colour for a light bake
+/// ([`BakeColour::to_ron`]), named by the material's asset id.
+pub const BAKE_MATERIAL_EXTENSION: &str = "bake_material";
 
 /// Where a world's last HLOD cook record is kept, under the project.
 pub const HLOD_RECORD_DIR: &str = ".eucalyptus/hlod";
@@ -128,6 +161,103 @@ struct WorldFile {
     #[serde(default)]
     portals: Vec<PortalFile>,
     objects: Vec<ObjectFile>,
+    /// The world's static lights and reflection captures (LGT-68).
+    #[serde(default)]
+    lights: Vec<LightFile>,
+    #[serde(default)]
+    captures: Vec<CaptureFile>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LightFile {
+    position: (f64, f64, f64),
+    kind: LightKindFile,
+    /// Linear; only its hue counts.
+    #[serde(default = "unit")]
+    color: (f32, f32, f32),
+    /// An area light shines along its own -Z.
+    #[serde(default, deserialize_with = "present")]
+    rotation: Option<(f32, f32, f32, f32)>,
+    #[serde(default)]
+    two_sided: bool,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+enum LightKindFile {
+    Point { lumens: f32 },
+    Rect { width: f32, height: f32, nits: f32 },
+    Disc { radius: f32, nits: f32 },
+}
+
+impl LightFile {
+    fn light(&self) -> Result<StaticLight, String> {
+        let (shape, intensity) = match self.kind {
+            LightKindFile::Point { .. } if self.rotation.is_some() || self.two_sided => {
+                return Err("a point light has no `rotation` and no `two_sided`".into());
+            }
+            LightKindFile::Point { lumens } => (StaticLightShape::Point, lumens),
+            LightKindFile::Rect {
+                width,
+                height,
+                nits,
+            } => (StaticLightShape::Rect { width, height }, nits),
+            LightKindFile::Disc { radius, nits } => (StaticLightShape::Disc { radius }, nits),
+        };
+        Ok(StaticLight {
+            position: world_pos(self.position),
+            rotation: quat(self.rotation.unwrap_or_else(identity)),
+            color: StaticLight::unit_color(self.color.into()),
+            intensity,
+            shape,
+            two_sided: self.two_sided,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CaptureFile {
+    /// Where it is seen from.
+    position: (f64, f64, f64),
+    /// The middle of its box: `position` when left out.
+    #[serde(default, deserialize_with = "present")]
+    centre: Option<(f64, f64, f64)>,
+    half_extents: (f32, f32, f32),
+    /// The box's.
+    #[serde(default = "identity")]
+    rotation: (f32, f32, f32, f32),
+    #[serde(default = "blend_m")]
+    blend_m: f32,
+    #[serde(default = "face_size")]
+    face_size: u32,
+}
+
+impl CaptureFile {
+    fn capture(&self) -> StaticCapture {
+        let (x, y, z) = self.half_extents;
+        StaticCapture {
+            position: world_pos(self.position),
+            centre: world_pos(self.centre.unwrap_or(self.position)),
+            half_extents: Vec3::new(x, y, z),
+            rotation: quat(self.rotation),
+            blend_m: self.blend_m,
+            face_size: self.face_size,
+        }
+    }
+}
+
+fn blend_m() -> f32 {
+    1.0
+}
+
+fn face_size() -> u32 {
+    128
+}
+
+fn quat((x, y, z, w): (f32, f32, f32, f32)) -> Quat {
+    Quat { x, y, z, w }
 }
 
 #[derive(Deserialize)]
@@ -287,8 +417,7 @@ struct ObjectFile {
 
 impl ObjectFile {
     fn rotation(&self) -> Quat {
-        let (x, y, z, w) = self.rotation;
-        Quat { x, y, z, w }
+        quat(self.rotation)
     }
 
     fn scale(&self) -> Vec3 {
@@ -371,6 +500,11 @@ pub struct WorldHlodReport {
     pub static_payloads: usize,
     /// The static meshes in them.
     pub static_meshes: usize,
+    /// The static lights and reflection captures in the `static_lighting` payloads (LGT-68).
+    pub static_lights: usize,
+    pub static_captures: usize,
+    /// The materials that give a light bake no colour, each as `material <path>: <why>` (LGT-68).
+    pub colourless: Vec<String>,
     /// The world's interiors and portals, and the static meshes inside interiors, which
     /// `static_payloads` and `static_meshes` do not count (WPART-41).
     pub interiors: usize,
@@ -408,6 +542,12 @@ impl WorldHlodReport {
             self.static_payloads,
             self.static_meshes,
         )];
+        if self.static_lights + self.static_captures > 0 {
+            out.push(format!(
+                "{} static lights, {} captures",
+                self.static_lights, self.static_captures
+            ));
+        }
         if self.interiors > 0 {
             out.push(format!(
                 "{} interiors, {} portals, {} interior static meshes",
@@ -425,6 +565,11 @@ impl WorldHlodReport {
                 "crowded atlases: {} with thinner padding, {} with a larger side; a lower \
                  world.hlod_max_triangles gives fewer charts",
                 self.thin_atlases, self.grown_atlases
+            ));
+        }
+        for material in &self.colourless {
+            out.push(format!(
+                "{material}; list it in the bake file's `materials`"
             ));
         }
         if self.shelter_dropped > 0 {
@@ -462,6 +607,7 @@ struct WorldRead {
     interiors: Vec<InteriorDesc>,
     /// Each object's cell, and its interior.
     places: Vec<(CellId, Option<InteriorId>)>,
+    lighting: StaticLightingBuild,
     db: AssetDb,
     report: euc_asset_pipeline::CookReport,
 }
@@ -515,6 +661,13 @@ impl WorldRead {
             }
             places.push(place(object, &grid, &interiors)?);
         }
+        let lights = file.lights.iter().enumerate().map(|(i, light)| {
+            let light = light.light();
+            light.map_err(|why| format!("lights, entry {i}: {why}"))
+        });
+        let lights: Vec<StaticLight> = lights.collect::<Result<_, _>>()?;
+        let captures: Vec<_> = file.captures.iter().map(CaptureFile::capture).collect();
+        let lighting = build_static_lighting(&grid, world, &interiors, &lights, &captures)?;
 
         // The meshes come from the project's own cook, so they are the bytes a build ships.
         let mut db = AssetDb::open(
@@ -532,6 +685,7 @@ impl WorldRead {
             layers,
             interiors,
             places,
+            lighting,
             db,
             report,
         })
@@ -707,6 +861,8 @@ pub fn cook_world_hlod(
     let mut sources = Vec::with_capacity(file.objects.len());
     let mut statics = Vec::with_capacity(file.objects.len());
     let mut interior_statics = Vec::new();
+    // Each drawn material's path, and its colour for `light bake` (LGT-68).
+    let mut colours: BTreeMap<AssetId, (&str, Result<BakeColour, String>)> = BTreeMap::new();
     // Each collider's object, its bytes with the object's scale in them, and its cell.
     let mut scaled: BTreeMap<ScaledCollider, Vec<u8>> = BTreeMap::new();
     let mut colliding: Vec<(&ObjectFile, CellId, ScaledCollider)> = Vec::new();
@@ -732,6 +888,12 @@ pub fn cook_world_hlod(
             .iter()
             .map(|path| asset(path))
             .collect::<Result<_, _>>()?;
+        if let (Some(id), Some(path)) = (material_ids.first(), object.materials.first()) {
+            colours.entry(*id).or_insert_with(|| {
+                let colour = cooked_material(&artifacts, *id).and_then(|m| bake_colour(&m));
+                (path.as_str(), colour)
+            });
+        }
         let mut material_hashes = Vec::new();
         // An interior's materials are never baked: it is no HLOD source.
         if atlas && interior.is_none() {
@@ -814,6 +976,7 @@ pub fn cook_world_hlod(
         cook.build.add_to_manifest(&mut builder);
         add_heights(&mut builder, &read, &meshes)?;
         statics.add_to_manifest(&mut builder);
+        read.lighting.add_to_manifest(&mut builder);
         colliders.add_to_manifest(&mut builder);
         for interior in interiors {
             builder.add_interior(*interior);
@@ -863,6 +1026,23 @@ pub fn cook_world_hlod(
         for (asset, bytes) in cells.chain(rooms.map(|p| (p.asset, &p.bytes))) {
             write(format!("{:032x}.static_meshes", asset.0), bytes)?;
         }
+        for payload in &read.lighting.payloads {
+            let name = format!("{:032x}.{STATIC_LIGHTING_NAME}", payload.asset.0);
+            write(name, &payload.bytes)?;
+        }
+        for (material, (_, colour)) in &colours {
+            let name = format!("{:032x}.{BAKE_MATERIAL_EXTENSION}", material.0);
+            match colour {
+                Ok(colour) => write(name, colour.to_ron().as_bytes())?,
+                // The bake must not take the colour of an earlier cook.
+                Err(_) => match std::fs::remove_file(out.join(&name)) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                        return Err(format!("{name}: {e}"));
+                    }
+                    _ => {}
+                },
+            }
+        }
         for payload in &colliders.payloads {
             let name = format!("{:032x}.static_colliders", payload.asset.0);
             write(name, &payload.bytes)?;
@@ -902,6 +1082,15 @@ pub fn cook_world_hlod(
         record: record_path,
         static_payloads: statics.payloads.len(),
         static_meshes: statics.payloads.iter().map(|p| p.meshes).sum(),
+        static_lights: read.lighting.payloads.iter().map(|p| p.lights).sum(),
+        static_captures: read.lighting.payloads.iter().map(|p| p.captures).sum(),
+        colourless: colours
+            .values()
+            .filter_map(|(path, colour)| {
+                let why = colour.as_ref().err()?;
+                Some(format!("material {path}: {why}"))
+            })
+            .collect(),
         // By id: the manifest takes the same one listed twice as one.
         interiors: interiors
             .iter()

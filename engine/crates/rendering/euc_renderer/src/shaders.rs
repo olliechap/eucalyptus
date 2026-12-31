@@ -1515,6 +1515,12 @@ const FWD_ROOMS_PER_CELL: u32 = 16u;
 // How far a room's box is drawn in, and how far in front of a surface the box is looked for.
 const FWD_ROOM_INSET_M: f32 = 0.05;
 const FWD_ROOM_FRONT_M: f32 = 0.1;
+// A room's openings (LGT-69): the most of them, their entries, how far in the other side's light is
+// blended in, and how much wider the blend is on each side for each metre in.
+const FWD_OPENINGS_PER_ROOM: u32 = 4u;
+const FWD_OPENING_ENTRIES: u32 = 4u;
+const FWD_ROOM_BLEND_M: f32 = 1.0;
+const FWD_OPENING_SPREAD: f32 = 0.5;
 const FWD_CHANNEL_SUN: u32 = 0xffffffffu;
 const FWD_KIND_SPOT: u32 = 1u;
 const FWD_KIND_QUAD: u32 = 2u;
@@ -1774,11 +1780,17 @@ struct ForwardDirect {
 // The normal of the surface that is lit, for fwd_own_page: fwd_direct and fwd_ambient_irradiance
 // set it; zero where nothing has one.
 var<private> fwd_probe_normal: vec3<f32>;
+// A page, and the one across the opening of its room that a point is in, with its share (LGT-69).
+struct FwdOwnPage {
+    page: u32,
+    other: u32,
+    w: f32,
+};
 // What fwd_own_page found last, and for what.
 var<private> fwd_own_known: bool;
 var<private> fwd_own_q: vec3<f32>;
 var<private> fwd_own_normal: vec3<f32>;
-var<private> fwd_own_found: u32;
+var<private> fwd_own_found: FwdOwnPage;
 
 fn fwd_page_at(q: vec3<f32>) -> u32 {
     let cell = fwd_view_light.probe_origin.w;
@@ -1793,19 +1805,57 @@ fn fwd_page_at(q: vec3<f32>) -> u32 {
     }
     return bitcast<u32>(fwd_probes[i].x);
 }
+// The share of the other side's light at q for the opening whose entries begin at `at`.
+fn fwd_opening_weight(at: u32, q: vec3<f32>) -> f32 {
+    let n = fwd_probes[at + 1u];
+    let u = fwd_probes[at + 2u];
+    let r = q - fwd_probes[at].xyz;
+    let d = max(dot(r, n.xyz), 0.0);
+    let across = abs(dot(r, u.xyz)) - n.w;
+    let up = abs(dot(r, cross(n.xyz, u.xyz))) - u.w;
+    let beside = max(max(across, up), 0.0);
+    var within = select(1.0, 0.0, beside > 0.0);
+    if (d > 0.0) {
+        within = max(1.0 - beside / (FWD_OPENING_SPREAD * d), 0.0);
+    }
+    let open = fwd_probes[at + 3u];
+    return open.x * open.y * max(1.0 - d / FWD_ROOM_BLEND_M, 0.0) * within;
+}
+// A room's page and what comes in at q by the opening that gives the most, from the other room's
+// page or the leaf cell's.
+fn fwd_through_openings(room: u32, leaf: u32, openings: u32, q: vec3<f32>) -> FwdOwnPage {
+    var own = FwdOwnPage(room, FWD_NO_PAGE, 0.0);
+    if (openings == 0u || openings >= arrayLength(&fwd_probes)) {
+        return own;
+    }
+    let count = min(bitcast<u32>(fwd_probes[openings].x), FWD_OPENINGS_PER_ROOM);
+    for (var i = 0u; i < count; i = i + 1u) {
+        let at = openings + 1u + FWD_OPENING_ENTRIES * i;
+        if (at + FWD_OPENING_ENTRIES > arrayLength(&fwd_probes)) {
+            break;
+        }
+        let w = fwd_opening_weight(at, q);
+        if (w > own.w) {
+            let other = bitcast<u32>(fwd_probes[at].w);
+            own.w = w;
+            own.other = select(other, leaf, other == FWD_NO_PAGE);
+        }
+    }
+    return own;
+}
 // The page that a read at q (relative to the table's corner) begins with (LGT-67): the first room
 // of its leaf cell's list that holds it, else the cell's own. A room holds what is in its box drawn
 // in a little, and what stands on a surface that faces into the box: a wall's face may lie in the
 // box's side, and the position alone does not tell its two sides apart.
-fn fwd_find_own_page(q: vec3<f32>) -> u32 {
+fn fwd_find_own_page(q: vec3<f32>) -> FwdOwnPage {
     let t = floor(q.xz / fwd_view_light.probe_origin.w);
     let dims = fwd_view_light.probe_dims;
     if (t.x < 0.0 || t.y < 0.0 || t.x >= f32(dims.x) || t.y >= f32(dims.z)) {
-        return FWD_NO_PAGE;
+        return FwdOwnPage(FWD_NO_PAGE, FWD_NO_PAGE, 0.0);
     }
     let i = u32(t.y) * dims.x + u32(t.x);
     if (i >= arrayLength(&fwd_probes)) {
-        return FWD_NO_PAGE;
+        return FwdOwnPage(FWD_NO_PAGE, FWD_NO_PAGE, 0.0);
     }
     let entry = bitcast<vec4<u32>>(fwd_probes[i]);
     let faces = any(fwd_probe_normal != vec3<f32>(0.0));
@@ -1816,19 +1866,20 @@ fn fwd_find_own_page(q: vec3<f32>) -> u32 {
             break;
         }
         let lo = fwd_probes[at];
-        let hi = fwd_probes[at + 1u].xyz;
+        let corner = fwd_probes[at + 1u];
+        let hi = corner.xyz;
         let inset = vec3<f32>(FWD_ROOM_INSET_M);
         let holds = all(q >= lo.xyz + inset) && all(q <= hi - inset);
         if (holds || (faces && all(front >= lo.xyz) && all(front <= hi))) {
-            return bitcast<u32>(lo.w);
+            return fwd_through_openings(bitcast<u32>(lo.w), entry.x, bitcast<u32>(corner.w), q);
         }
     }
-    return entry.x;
+    return FwdOwnPage(entry.x, FWD_NO_PAGE, 0.0);
 }
 
 // fwd_find_own_page, looked up once for a point and its normal: a surface is read for its light and
 // for the shadow of each light that the probes hold.
-fn fwd_own_page(q: vec3<f32>) -> u32 {
+fn fwd_own_page(q: vec3<f32>) -> FwdOwnPage {
     if (!fwd_own_known || any(fwd_own_q != q) || any(fwd_own_normal != fwd_probe_normal)) {
         fwd_own_found = fwd_find_own_page(q);
         fwd_own_q = q;
@@ -1916,10 +1967,9 @@ fn fwd_page_sh(page: u32, q: vec3<f32>) -> array<vec4<f32>, 9> {
     sh[0].w = sum;
     return sh;
 }
-fn fwd_paged_sh(p: vec3<f32>) -> array<vec4<f32>, 9> {
+// The light at q read from the page `own` and those it blends with at a border.
+fn fwd_pages_sh(q: vec3<f32>, own: u32) -> array<vec4<f32>, 9> {
     var total: array<vec4<f32>, 9>;
-    let q = p - fwd_view_light.probe_origin.xyz;
-    let own = fwd_own_page(q);
     if (own == FWD_NO_PAGE) {
         return total;
     }
@@ -1956,13 +2006,37 @@ fn fwd_paged_sh(p: vec3<f32>) -> array<vec4<f32>, 9> {
     }
     return out;
 }
-// The paged probes' static visibility of the light whose channel code is `code`: 1 from a page
-// without a channel for it or without a valid probe near p, and where no page covers p.
-fn fwd_paged_visibility(p: vec3<f32>, code: u32) -> f32 {
+// The light at p: from its own page, with the other side's blended in by an opening (LGT-69).
+fn fwd_paged_sh(p: vec3<f32>) -> array<vec4<f32>, 9> {
     let q = p - fwd_view_light.probe_origin.xyz;
     let own = fwd_own_page(q);
-    if (own == FWD_NO_PAGE || code == 0u) {
-        return 1.0;
+    // One read in a loop, not two in a row: a second copy of it in the shader costs a software
+    // device half as much again on every pixel, also where nothing is paged.
+    var light: array<vec4<f32>, 9>;
+    var page = own.page;
+    for (var side = 0u; side < 2u; side = side + 1u) {
+        let sh = fwd_pages_sh(q, page);
+        if (side == 0u || light[0].w <= 0.0) {
+            light = sh;
+        } else if (sh[0].w > 0.0) {
+            for (var i = 0u; i < 9u; i = i + 1u) {
+                light[i] = light[i] * (1.0 - own.w) + sh[i] * own.w;
+            }
+        }
+        if (own.w <= 0.0) {
+            break;
+        }
+        page = own.other;
+    }
+    return light;
+}
+// The static visibility at q of the light whose channel code is `code`, read from the page `own` and
+// those it blends with at a border; -1 where no page covers q. A page without a channel for the light
+// sees it whole. So does one that has it and no valid probe near q, unless `known`: then it does not
+// count.
+fn fwd_pages_visibility(q: vec3<f32>, own: u32, code: u32, known: bool) -> f32 {
+    if (own == FWD_NO_PAGE) {
+        return -1.0;
     }
     var total = 0.0;
     var weight = 0.0;
@@ -1994,15 +2068,41 @@ fn fwd_paged_visibility(p: vec3<f32>, code: u32) -> f32 {
             }
             if (cw > 1e-6) {
                 v = sum / cw;
+            } else if (known) {
+                continue;
             }
         }
         total = total + v * around.w;
         weight = weight + around.w;
     }
     if (weight <= 1e-6) {
-        return 1.0;
+        return -1.0;
     }
     return total / weight;
+}
+// The paged probes' static visibility of the light whose channel code is `code`: 1 from a page
+// without a channel for it or without a valid probe near p, and where no page covers p.
+fn fwd_paged_visibility(p: vec3<f32>, code: u32) -> f32 {
+    if (code == 0u) {
+        return 1.0;
+    }
+    let q = p - fwd_view_light.probe_origin.xyz;
+    let own = fwd_own_page(q);
+    var seen = -1.0;
+    var page = own.page;
+    for (var side = 0u; side < 2u; side = side + 1u) {
+        let v = fwd_pages_visibility(q, page, code, own.w > 0.0);
+        if (seen < 0.0) {
+            seen = v;
+        } else if (v >= 0.0) {
+            seen = seen * (1.0 - own.w) + v * own.w;
+        }
+        if (own.w <= 0.0) {
+            break;
+        }
+        page = own.other;
+    }
+    return select(seen, 1.0, seen < 0.0);
 }
 
 // Light 0's static visibility at p from the probes (LGT-23): coefficient 1's w blended over the

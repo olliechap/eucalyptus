@@ -577,3 +577,174 @@ fn a_folder_that_does_not_fit_is_refused() {
     assert_ne!(after[&other], two[&other]);
     assert_eq!(after[&manifest_name(WORLD)], two[&manifest_name(WORLD)]);
 }
+
+/// A 1 m box painted with material `name` of the colour `kd`, and its material library.
+fn painted(folder: &Folder, name: &str, kd: &str) {
+    let props = folder.0.join("content/props");
+    let obj = format!("mtllib {name}.mtl\nusemtl {name}\n{}", box_obj(1.0));
+    std::fs::write(props.join(format!("{name}.obj")), obj).unwrap();
+    let mtl = format!("newmtl {name}\nKd {kd}\n");
+    std::fs::write(props.join(format!("{name}.mtl")), mtl).unwrap();
+}
+
+/// A closed room in leaf (8, 8), 4 m by 3 m by 4 m, of six slabs 0.2 m thick: white, but for the
+/// wall on the low side of x, which is red. Nothing else is in the world.
+fn painted_room(lights: &str) -> String {
+    let slabs = [
+        ("white", (4.0, 0.0, 4.0), (4.0, 0.2, 4.0)),
+        ("white", (4.0, 2.8, 4.0), (4.0, 0.2, 4.0)),
+        ("red", (4.0, 0.0, 4.0), (0.2, 3.0, 4.0)),
+        ("white", (7.8, 0.0, 4.0), (0.2, 3.0, 4.0)),
+        ("white", (4.0, 0.0, 4.0), (4.0, 3.0, 0.2)),
+        ("white", (4.0, 0.0, 7.8), (4.0, 3.0, 0.2)),
+    ];
+    let mut objects = String::new();
+    for (i, (paint, (x, y, z), (w, h, d))) in slabs.into_iter().enumerate() {
+        objects.push_str(&format!(
+            "(guid: {}, interior: Some(1), mesh: \"props/{paint}.obj\", \
+             materials: [\"props/{paint}.obj#material/{paint}\"], \
+             position: ({:?}, {y:?}, {:?}), scale: ({:?}, {h:?}, {:?})),\n",
+            i + 1,
+            x + w * 0.5,
+            z + d * 0.5,
+            w * 0.5,
+            d * 0.5
+        ));
+    }
+    let more = format!(
+        "interiors: [(id: 1, bounds: ((4.0, 0.0, 4.0), (8.0, 3.0, 8.0)))], \
+         portals: [(id: 1, from: 1, kind: Door, centre: (6.0, 1.0, 4.0), \
+         normal: (0.0, 0.0, -1.0), half_extents: (0.5, 0.9))], {lights}"
+    );
+    world_text("e0c41157", &more, &objects)
+}
+
+const LAMP: &str = "lights: [(position: (6.0, 1.5, 6.0), kind: Point(lumens: 800.0))],";
+/// No sun, and a black sky.
+const NIGHT: &str = "(to_sun: Some((0.0, -1.0, 0.0)), sky_upper: (0.0, 0.0, 0.0), \
+                     sky_lower: (0.0, 0.0, 0.0))";
+
+/// The project of [`painted_room`], with nothing cooked for its world yet.
+fn painted_project(name: &str) -> Folder {
+    let folder = Folder::cooked(name);
+    std::fs::remove_dir_all(folder.world()).unwrap();
+    painted(&folder, "white", "0.8 0.8 0.8");
+    painted(&folder, "red", "0.8 0.05 0.05");
+    // Probes a metre apart, and rays enough to tell their colours.
+    std::fs::write(
+        folder.0.join("config/lighting-gi.ron"),
+        r#"{ "r.gi.bake_rays_per_probe": 512, "r.gi.bake_margin_m": 2.0,
+             "r.gi.bake_probe_min_spacing_m": 1.0 }"#,
+    )
+    .unwrap();
+    folder
+}
+
+/// Where each probe of a volume is, and the mean light of all directions that comes to it.
+fn probes(bytes: &[u8]) -> Vec<([f64; 3], [f32; 3], bool)> {
+    let volume = ProbeVolume::from_bytes(bytes).unwrap();
+    let [nx, ny, _] = volume.dims;
+    (0..volume.len())
+        .map(|i| {
+            let n = i as u32;
+            let step = |k: u32| f64::from(k) * f64::from(volume.spacing_m);
+            let o = volume.origin.0;
+            let at = [
+                o.x + step(n % nx),
+                o.y + step(n / nx % ny),
+                o.z + step(n / (nx * ny)),
+            ];
+            (at, volume.probes[i].coeffs[0], volume.valid[i])
+        })
+        .collect()
+}
+
+/// LGT-68's gate: a world file, two commands and a key without light bake a room lit by its own
+/// lamp, in the colours of its own materials.
+#[test]
+fn a_room_is_lit_by_its_lamp() {
+    let folder = painted_project("lamp");
+    let bake = bake_text(&[NIGHT], "");
+
+    folder.hlod(&painted_room(""));
+    let dark = folder.bake(&bake, &[]).unwrap();
+    let room = |report: &LightBakeReport| probes(&report.interiors[0].probes[0].bytes);
+    let leaf = |report: &LightBakeReport| probes(&report.cells[0].probes[0].bytes);
+    for (at, light, _) in room(&dark).into_iter().chain(leaf(&dark)) {
+        assert_eq!(light, [0.0; 3], "{at:?} without a lamp");
+    }
+
+    let cooked = folder.hlod(&painted_room(LAMP));
+    assert_eq!((cooked.static_lights, cooked.static_captures), (1, 0));
+    assert_eq!(cooked.colourless, [""; 0]);
+    let lines = cooked.lines();
+    assert_eq!(lines[1], "1 static lights, 0 captures", "{lines:?}");
+    let lit = folder.bake(&bake, &[]).unwrap();
+    let room = room(&lit);
+    for (at, light, valid) in &room {
+        println!("{at:?} {light:?} {valid}");
+        assert!(light.iter().all(|v| *v > 0.0), "{at:?} {light:?}");
+    }
+    // Red over green, of the probe nearest to the middle of each wall.
+    let ratio = |x: f64| {
+        let far = |p: &[f64; 3]| (p[0] - x).powi(2) + (p[1] - 1.5).powi(2) + (p[2] - 6.0).powi(2);
+        let near = room.iter().min_by(|a, b| far(&a.0).total_cmp(&far(&b.0)));
+        let (_, light, _) = near.unwrap();
+        light[0] / light[1]
+    };
+    let (red, white) = (ratio(4.0), ratio(8.0));
+    println!("red over green: {red} at the red wall, {white} across");
+    assert!(red >= 1.2 * white, "{red} {white}");
+    let mut outside = 0;
+    for (at, light, _) in leaf(&lit) {
+        if !(4.0..=8.0).contains(&at[0]) || !(4.0..=8.0).contains(&at[2]) || at[1] > 3.0 {
+            assert_eq!(light, [0.0; 3], "{at:?}");
+            outside += 1;
+        }
+    }
+    assert!(outside > 100, "{outside}");
+
+    let before = folder.files();
+    let again = folder.bake(&bake, &[]).unwrap();
+    let total = again.lines().pop().unwrap();
+    assert!(total.contains(" 0 baked"), "{total}");
+    assert!(folder.files() == before, "a second run changes nothing");
+}
+
+/// A colour of the bake file goes before the folder's, and a material without either is refused by
+/// its id.
+#[test]
+fn the_bake_file_wins() {
+    let folder = painted_project("wins");
+    folder.hlod(&painted_room(LAMP));
+    let colours: Vec<_> = folder
+        .files()
+        .into_iter()
+        .filter(|(name, _)| name.ends_with(".bake_material"))
+        .collect();
+    let [_, _] = colours.as_slice() else {
+        panic!("{colours:?}")
+    };
+    let (red, _) = colours
+        .iter()
+        .find(|(_, text)| String::from_utf8_lossy(text).contains("0.05"))
+        .unwrap();
+    let red = red.strip_suffix(".bake_material").unwrap();
+    let light = |bake: &str| {
+        let report = folder.bake_to(bake, &[], BakePayloads::None).unwrap();
+        report.interiors[0].probes[0].bytes.clone()
+    };
+    let own = light(&bake_text(&[NIGHT], ""));
+    let same = format!("materials: {{ \"{red}\": (albedo: (0.8, 0.05, 0.05), one_sided: true) }}");
+    assert!(light(&bake_text(&[NIGHT], &same)) == own);
+    let green = format!("materials: {{ \"{red}\": (albedo: (0.05, 0.8, 0.05), one_sided: true) }}");
+    let other = probes(&light(&bake_text(&[NIGHT], &green)));
+    assert!(other.iter().all(|(_, light, _)| light[1] > light[0]));
+
+    std::fs::remove_file(folder.world().join(format!("{red}.bake_material"))).unwrap();
+    let err = folder.bake(&bake_text(&[NIGHT], ""), &[]).unwrap_err();
+    let why = "not in the bake file's materials, and the world's folder has no colour for it";
+    let id = red.trim_start_matches('0');
+    assert!(err.contains(why) && err.contains(id), "{err}");
+    assert!(light(&bake_text(&[NIGHT], &same)) == own);
+}

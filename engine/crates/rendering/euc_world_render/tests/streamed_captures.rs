@@ -22,8 +22,9 @@ use euc_lighting::{
     REFLECTION_CAPTURES_NAME, REFLECTION_CAPTURE_NAME,
 };
 use euc_lighting_bake::{
-    baked_cell_payloads, capture_part_asset, BakeContent, BakeMaterial, BakeSun, CellBake,
-    CellBakeSettings, CellBaker, CellPayload, StaticLighting, TimeKey, STATIC_LIGHTING_KIND,
+    baked_cell_payloads, capture_part_asset, static_capture, BakeContent, BakeMaterial, BakeSun,
+    CellBake, CellBakeSettings, CellBaker, CellPayload, StaticLighting, TimeKey,
+    STATIC_LIGHTING_KIND,
 };
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use euc_renderer::{FrameInput, Renderer, RendererDesc, View, ViewId};
@@ -165,7 +166,7 @@ fn world() -> (ManifestBuilder, Content) {
         ];
         let bytes = StaticMeshes { cell, meshes }.encode().unwrap();
         add(&mut manifest, &mut content, cell, STATIC_MESHES_KIND, bytes);
-        let bytes = StaticLighting::new(Vec::new(), vec![capture_of(cell)])
+        let bytes = StaticLighting::new(Vec::new(), vec![static_capture(&capture_of(cell))])
             .encode()
             .unwrap();
         add(

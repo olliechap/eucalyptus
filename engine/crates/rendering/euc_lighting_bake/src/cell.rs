@@ -36,11 +36,12 @@ use euc_lighting::units;
 use euc_math::{DAabb, DVec3, Quat, Vec3, WorldPos};
 use euc_reflect::settings::{SettingValue, Values};
 use euc_world::{
-    CellId, InteriorId, InteriorRecord, StaticMeshes, WorldManifest, STATIC_MESHES_KIND,
+    CellId, InteriorId, InteriorRecord, StaticLightShape, StaticLighting, StaticMeshes,
+    WorldManifest, STATIC_LIGHTING_KIND, STATIC_MESHES_KIND,
 };
 
 use crate::capture::{CaptureBakeCook, CaptureBakeSettings, CaptureBaker, SunKeys};
-use crate::lighting_payload::{StaticLightShape, StaticLighting, STATIC_LIGHTING_KIND};
+use crate::lighting_payload::capture_desc;
 use crate::lightmap::{
     LightmapBaker, LightmapCook, LightmapInstance, LightmapReceivers, LightmapSettings,
     MAX_SAMPLES_PER_TEXEL,
@@ -622,9 +623,23 @@ fn gather<B: AsRef<[u8]>>(
         .collect();
 
     for other in manifest.cells() {
-        // A room's lamps are in its host's payload, and a deep room is under its host's content.
-        let near = other.content_bounds(grid).intersects(reach_world);
-        if !near && !rooms.iter().any(|room| room.host == other.id) {
+        // A room's lamps are in its host's payload, and a deep room is under its host's content. A
+        // lamp may be far over its cell's content, so the ground alone says whether lamps are near.
+        let content_at = other.content_bounds(grid);
+        let near = content_at.intersects(reach_world);
+        let column = DAabb {
+            min: WorldPos(DVec3::new(
+                content_at.min.0.x,
+                reach_world.min.0.y,
+                content_at.min.0.z,
+            )),
+            max: WorldPos(DVec3::new(
+                content_at.max.0.x,
+                reach_world.max.0.y,
+                content_at.max.0.z,
+            )),
+        };
+        if !column.intersects(reach_world) && !rooms.iter().any(|room| room.host == other.id) {
             continue;
         }
         let own = Own::Cell(other.id) == own;
@@ -642,7 +657,8 @@ fn gather<B: AsRef<[u8]>>(
                 let lighting = StaticLighting::decode(&bytes)
                     .map_err(|e| BakeError::BadScene(format!("cell {}: {e}", other.id)))?;
                 if own {
-                    gatherer.out.captures.extend_from_slice(&lighting.captures);
+                    let captures = lighting.captures.iter().map(capture_desc);
+                    gatherer.out.captures.extend(captures);
                 }
                 for (light_index, light) in lighting.lights.iter().enumerate() {
                     let at = relative(light.position, origin);

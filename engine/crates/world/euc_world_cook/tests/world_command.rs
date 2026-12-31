@@ -1160,3 +1160,228 @@ fn the_cooked_meshes_are_written_beside_the_manifest() {
     });
     assert_eq!(others.count(), used.len());
 }
+
+// ----- static lights, captures and material colours (LGT-68) -----
+
+/// The rooms' world with these `lights` and `captures` in it.
+fn lit_rooms(lights: &str) -> String {
+    rooms().replacen("objects:", &format!("{lights} objects:"), 1)
+}
+
+const LIGHTS: &str = "lights: [
+        (position: (14.0, 2.4, 13.0), kind: Point(lumens: 800.0), color: (1.0, 0.8, 0.55)),
+        (position: (200.0, 30.0, 40.0), rotation: (-0.70710677, 0.0, 0.0, 0.70710677),
+         kind: Rect(width: 1.2, height: 0.3, nits: 3000.0)),
+        (position: (201.0, 3.0, 40.0), kind: Disc(radius: 0.2, nits: 8000.0), two_sided: true),
+    ],
+    captures: [
+        (position: (14.0, 1.5, 13.0), half_extents: (4.0, 1.5, 3.0)),
+        (position: (170.0, 1.5, 40.0), centre: (171.0, 2.0, 41.0), half_extents: (4.0, 2.0, 3.0),
+         blend_m: 0.5, face_size: 64),
+    ],";
+
+/// The lists reach the payloads, and nothing else in the folder or the manifest changes: no height
+/// range either, for a lamp 30 m over a box of 3 m.
+#[test]
+fn the_world_command_writes_static_lighting() {
+    use euc_world::{
+        CellId, StaticLightShape, StaticLighting, WorldManifest, STATIC_LIGHTING_KIND,
+    };
+    use euc_world_cook::{static_lighting_asset_id, ManifestBuilder};
+
+    let project = Project::new("lights");
+    let (none, plain) = cook(&project, &rooms()).unwrap();
+    assert_eq!((none.static_lights, none.static_captures), (0, 0));
+    assert!(!none
+        .lines()
+        .iter()
+        .any(|line| line.contains("static lights")));
+    assert!(!plain.keys().any(|name| name.ends_with(".static_lighting")));
+    let (_, empty) = cook(&project, &lit_rooms("lights: [], captures: [],")).unwrap();
+    assert!(plain == empty, "empty lists are no lists");
+
+    let (report, mut files) = cook(&project, &lit_rooms(LIGHTS)).unwrap();
+    assert_eq!((report.static_lights, report.static_captures), (3, 2));
+    let lines = report.lines();
+    assert_eq!(lines[1], "3 static lights, 2 captures", "{lines:?}");
+    let manifest = WorldManifest::open(manifest_of(&files).clone()).unwrap();
+    let world = euc_asset_db::AssetId(0xe0c4_1157);
+    let mut held = Vec::new();
+    for x in [512, 513] {
+        let cell = CellId::new(0, x, 512, 0).unwrap();
+        let record = manifest.find(cell).unwrap();
+        let mut payloads = manifest.payloads(&record);
+        let payload = payloads.find(|p| p.kind == STATIC_LIGHTING_KIND).unwrap();
+        assert_eq!(payload.asset, static_lighting_asset_id(world, cell));
+        let name = format!("{:032x}.static_lighting", payload.asset.0);
+        let bytes = files.remove(&name).unwrap();
+        assert_eq!(payload.stored_bytes as usize, bytes.len());
+        held.push(StaticLighting::decode(&bytes).unwrap());
+    }
+    let [room, street] = held.as_slice() else {
+        panic!("{held:?}")
+    };
+    assert_eq!((room.lights.len(), room.captures.len()), (1, 1));
+    let lamp = &room.lights[0];
+    assert_eq!(
+        (lamp.intensity, lamp.shape),
+        (800.0, StaticLightShape::Point)
+    );
+    assert!(lamp.color[0] > lamp.color[1] && lamp.color[1] > lamp.color[2]);
+    let capture = &room.captures[0];
+    assert_eq!(capture.centre, capture.position);
+    assert_eq!((capture.blend_m, capture.face_size), (1.0, 128));
+    // Brightest first: 6.3 klm of the disc's two sides, then 3.4 klm.
+    let [disc, panel] = street.lights.as_slice() else {
+        panic!("{street:?}")
+    };
+    assert_eq!(disc.shape, StaticLightShape::Disc { radius: 0.2 });
+    assert!(disc.two_sided && !panel.two_sided);
+    assert_eq!(panel.color, euc_world::StaticLight::unit_color([1.0; 3]));
+    assert_eq!(panel.rotation.x, -0.707_106_77);
+    assert_eq!(street.captures[0].centre.0.x, 171.0);
+    assert_eq!(street.captures[0].face_size, 64);
+
+    let mut without = ManifestBuilder::from_manifest(&manifest);
+    assert_eq!(without.take_payloads(STATIC_LIGHTING_KIND).len(), 2);
+    let name = files
+        .keys()
+        .find(|name| name.ends_with(".manifest"))
+        .unwrap()
+        .clone();
+    files.insert(name, without.finish().unwrap());
+    assert!(files == plain, "all the rest is as without lights");
+}
+
+#[test]
+fn a_bad_light_fails_the_command_with_its_number() {
+    let project = Project::new("bad-lights");
+    let good = "(position: (1.0, 2.0, 3.0), kind: Point(lumens: 1.0))";
+    for (list, why) in [
+        (
+            format!("lights: [{good}, (position: (1e9, 0.0, 0.0), kind: Point(lumens: 1.0))],"),
+            "lights, entry 1: its position is outside of the world",
+        ),
+        (
+            "lights: [(position: (1.0, 0.0, 0.0), kind: Disc(radius: 0.0, nits: 1.0))],".into(),
+            "lights, entry 0: ",
+        ),
+        (
+            "lights: [(position: (1.0, 0.0, 0.0), kind: Point(lumens: 1.0), two_sided: true)],"
+                .into(),
+            "lights, entry 0: a point light has no `rotation` and no `two_sided`",
+        ),
+        (
+            "captures: [(position: (1.0, 0.0, 0.0), half_extents: (1.0, 1.0, 1.0), \
+             face_size: 100)],"
+                .into(),
+            "captures, entry 0: ",
+        ),
+        (
+            "lights: [(position: (1.0, 0.0, 0.0), kind: Spot(lumens: 1.0))],".into(),
+            "Spot",
+        ),
+        (
+            "lights: [(position: (1.0, 0.0, 0.0), kind: Point(lumens: 1.0), layer: 3)],".into(),
+            "layer",
+        ),
+    ] {
+        let err = cook(&project, &lit_rooms(&list)).unwrap_err();
+        assert!(err.contains(why), "{why:?} is not in {err:?}");
+    }
+}
+
+/// Each material an object is drawn with has its colour in the folder: objects in rooms and layers
+/// too, their first material alone. One without a colour is said, and is no error.
+#[test]
+fn the_folder_has_the_materials_colours() {
+    let project = Project::new("colours");
+    let props = project.path().join("content/props");
+    let mut mtl = String::new();
+    for (name, kd) in [
+        ("out", "0.5 0.25 0.125"),
+        ("layer", "0.5 0.0 0.0"),
+        ("room", "0.0 0.5 0.0"),
+        ("second", "0.0 0.0 0.5"),
+    ] {
+        mtl.push_str(&format!("newmtl {name}\nKd {kd}\n"));
+    }
+    std::fs::write(props.join("paint.mtl"), mtl).unwrap();
+    // One box a material, so the cook keeps all four.
+    let mut obj = String::from("mtllib paint.mtl\n");
+    for (i, name) in ["out", "layer", "room", "second"].iter().enumerate() {
+        obj.push_str(&format!("o {name}\nusemtl {name}\n"));
+        obj.push_str(&format!("v {i} 0 0\nv {i} 0 1\nv {i} 1 0\n"));
+        obj.push_str(&format!("f {} {} {}\n", 3 * i + 1, 3 * i + 2, 3 * i + 3));
+    }
+    std::fs::write(props.join("paints.obj"), obj).unwrap();
+    let paint = |name: &str| format!("\"props/paints.obj#material/{name}\"");
+    let mesh = "mesh: \"props/box.obj\"";
+    let out = format!(
+        "(guid: 1, cell: (0, 512, 512, 0), {mesh}, position: (40.0, 0.0, 40.0), \
+         materials: [{}, {}])",
+        paint("out"),
+        paint("second")
+    );
+    let layer = format!(
+        "(guid: 2, cell: (0, 512, 512, 0), {mesh}, position: (44.0, 0.0, 40.0), layer: Some(3), \
+         materials: [{}])",
+        paint("layer")
+    );
+    let room = format!(
+        "(guid: 3, interior: Some(1), {mesh}, position: (12.0, 0.0, 12.0), materials: [{}])",
+        paint("room")
+    );
+    // A mesh's source is an asset, and no material.
+    let odd = format!(
+        "(guid: 4, cell: (0, 512, 512, 0), {mesh}, position: (48.0, 0.0, 40.0), \
+         materials: [\"props/tall.obj\"])"
+    );
+    let world = rooms_file(&INTERIORS[..1], &PORTALS[..1], &[&out, &layer, &room, &odd]);
+    let (report, files) = cook(&project, &world).unwrap();
+    let mut colours: Vec<String> = files
+        .iter()
+        .filter(|(name, _)| name.ends_with(".bake_material"))
+        .map(|(_, bytes)| String::from_utf8(bytes.clone()).unwrap())
+        .collect();
+    colours.sort();
+    let entry = |rgb: &str| {
+        format!("(albedo: ({rgb}), emission: Some((0.0, 0.0, 0.0)), one_sided: true)\n")
+    };
+    assert_eq!(
+        colours,
+        [
+            entry("0.0, 0.5, 0.0"),
+            entry("0.5, 0.0, 0.0"),
+            entry("0.5, 0.25, 0.125"),
+        ]
+    );
+    let why = "material props/tall.obj: the cook made no such material";
+    assert_eq!(report.colourless, [why]);
+    let line = format!("{why}; list it in the bake file's `materials`");
+    assert!(report.lines().contains(&line), "{:?}", report.lines());
+
+    // A colour it had in an earlier cook goes, and the others stay.
+    let coloured =
+        |id: &euc_asset_db::AssetId| files.contains_key(&format!("{:032x}.bake_material", id.0));
+    let odd = files
+        .iter()
+        .filter(|(name, _)| name.ends_with(".static_meshes"))
+        .flat_map(|(_, bytes)| euc_world::StaticMeshes::decode(bytes).unwrap().meshes)
+        .map(|mesh| mesh.material)
+        .find(|id| !coloured(id))
+        .unwrap();
+    let out = project.path().join("out");
+    let stale = out.join(format!("{:032x}.bake_material", odd.0));
+    std::fs::write(&stale, "(albedo: (1.0, 0.0, 0.0))").unwrap();
+    euc_world_cook::cook_world_hlod(
+        project.path(),
+        &project.path().join("content"),
+        &project.path().join("world.hlod.ron"),
+        Some(&out),
+        &euc_world_cook::HlodSettings::default(),
+    )
+    .unwrap();
+    assert!(!stale.exists());
+    assert_eq!(outputs(&project), files);
+}

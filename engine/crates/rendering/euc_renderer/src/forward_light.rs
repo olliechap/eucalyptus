@@ -135,6 +135,14 @@ pub const FORWARD_FROXEL_LIGHTS: &str = "forward.froxel_lights";
 /// relative to the table's origin and the bits of its page's entry index, then the high corner.
 /// The first room that holds a point is read, with [`ROOM_INSET_M`] and [`ROOM_FRONT_M`], instead
 /// of the cell's page, and a room's page has no [`PROBE_PAGE_SEAMS`].
+///
+/// The high corner's `w` is the bits of the entry index of the room's openings (LGT-69), 0 for none:
+/// one entry with how many are open in `x`, at most [`PROBE_OPENINGS_PER_ROOM`], then
+/// [`PROBE_OPENING_ENTRIES`] each: the centre on the box's edge and the bits of the other room's page
+/// ([`PROBE_NO_PAGE`]: the leaf cell's page at the point that is read); the normal into the room and
+/// half the width; the unit axis of the width and half the height; how far it is open and the share
+/// of the light that the other side gives at the edge. A point in the room blends in the other page,
+/// less the farther it is from the opening ([`ROOM_BLEND_M`], [`OPENING_SPREAD`]).
 pub const FORWARD_PROBES: &str = "forward.probes";
 /// Entries before a page's probes (LGT-37).
 pub const PROBE_PAGE_HEADER: u32 = 3;
@@ -150,6 +158,14 @@ pub const ROOM_INSET_M: f32 = 0.05;
 /// ...or if the point this far along its surface's normal is in the box: a wall's face may lie in
 /// the box's side, and the normal says which side of the wall it is.
 pub const ROOM_FRONT_M: f32 = 0.1;
+/// The most openings of a room that light goes through without a step (LGT-69).
+pub const PROBE_OPENINGS_PER_ROOM: u32 = 4;
+/// Entries of an opening.
+pub const PROBE_OPENING_ENTRIES: u32 = 4;
+/// How far into a room, from an opening, the other side's probes are blended in.
+pub const ROOM_BLEND_M: f32 = 1.0;
+/// How much wider an opening's blend is, on each side, for each metre into the room.
+pub const OPENING_SPREAD: f32 = 0.5;
 /// A shadow channel's code for the shadowed directional light.
 pub const PROBE_CHANNEL_SUN: u32 = u32::MAX;
 /// Depth32Float 2D texture, reverse-Z, one layer per cascade of directional light 0 and at
@@ -1581,14 +1597,45 @@ pub mod twin {
         Some(probes.get(i)?.map(f32::to_bits))
     }
 
-    /// `fwd_own_page` (LGT-67): the page of the first room that holds `q`, else its cell's.
-    fn own_page(
-        grid: &ForwardProbeGrid,
-        probes: &[[f32; 4]],
-        q: Vec3,
-        normal: Vec3,
-    ) -> Option<usize> {
-        let [page, list, rooms, _] = table_entry(grid, probes, q)?;
+    /// The page a read begins with, and the one across the opening it is in, with its share.
+    #[derive(Clone, Copy, Default)]
+    struct OwnPage {
+        page: Option<usize>,
+        other: Option<usize>,
+        w: f32,
+    }
+
+    fn has_page(page: u32) -> Option<usize> {
+        (page != super::PROBE_NO_PAGE).then_some(page as usize)
+    }
+
+    /// `fwd_opening_weight` (LGT-69): the share of the other side's light at `q`, for the opening
+    /// whose entries these are.
+    fn opening_weight(opening: &[[f32; 4]], q: Vec3) -> f32 {
+        let (n, u) = (v3(opening[1]), v3(opening[2]));
+        let (half_width, half_height) = (opening[1][3], opening[2][3]);
+        let r = q - v3(opening[0]);
+        let d = r.dot(n).max(0.0);
+        let beside = (r.dot(u).abs() - half_width)
+            .max(r.dot(n.cross(u)).abs() - half_height)
+            .max(0.0);
+        let within = if d > 0.0 {
+            (1.0 - beside / (super::OPENING_SPREAD * d)).max(0.0)
+        } else if beside > 0.0 {
+            0.0
+        } else {
+            1.0
+        };
+        let [open, share, ..] = opening[3];
+        open * share * (1.0 - d / super::ROOM_BLEND_M).max(0.0) * within
+    }
+
+    /// `fwd_own_page` (LGT-67): the page of the first room that holds `q`, with what comes through
+    /// its openings (LGT-69), else its cell's.
+    fn own_page(grid: &ForwardProbeGrid, probes: &[[f32; 4]], q: Vec3, normal: Vec3) -> OwnPage {
+        let Some([page, list, rooms, _]) = table_entry(grid, probes, q) else {
+            return OwnPage::default();
+        };
         let front = q + normal * super::ROOM_FRONT_M;
         let within = |p: Vec3, lo: Vec3, hi: Vec3| {
             (lo.x..=hi.x).contains(&p.x)
@@ -1600,15 +1647,38 @@ pub mod twin {
             let (Some(lo), Some(hi)) = (probes.get(at), probes.get(at + 1)) else {
                 break;
             };
-            let room = lo[3].to_bits();
-            let [lo, hi] = [lo, hi].map(|c| Vec3::new(c[0], c[1], c[2]));
+            let (room, openings) = (lo[3].to_bits(), hi[3].to_bits() as usize);
+            let [lo, hi] = [lo, hi].map(|c| v3(*c));
             let m = super::ROOM_INSET_M;
             let inset = Vec3::new(m, m, m);
             if within(q, lo + inset, hi - inset) || normal != Vec3::ZERO && within(front, lo, hi) {
-                return Some(room as usize);
+                let mut own = OwnPage {
+                    page: Some(room as usize),
+                    ..OwnPage::default()
+                };
+                if openings == 0 {
+                    return own;
+                }
+                let size = super::PROBE_OPENING_ENTRIES as usize;
+                let open = probes.get(openings).map_or(0, |e| e[0].to_bits());
+                for i in 0..open.min(super::PROBE_OPENINGS_PER_ROOM) as usize {
+                    let first = openings + 1 + size * i;
+                    let Some(opening) = probes.get(first..first + size) else {
+                        break;
+                    };
+                    let w = opening_weight(opening, q);
+                    if w > own.w {
+                        own.w = w;
+                        own.other = has_page(opening[0][3].to_bits()).or(has_page(page));
+                    }
+                }
+                return own;
             }
         }
-        (page != super::PROBE_NO_PAGE).then_some(page as usize)
+        OwnPage {
+            page: has_page(page),
+            ..OwnPage::default()
+        }
     }
 
     fn page_dims(probes: &[[f32; 4]], page: usize) -> [u32; 3] {
@@ -1656,16 +1726,16 @@ pub mod twin {
         out
     }
 
-    /// The pages a point reads and their weights (`fwd_probe_pages`): its own, and with
+    /// The pages a point reads that begins with `own`, and their weights: that one, and with
     /// [`super::PROBE_PAGE_SEAMS`] the neighbours across the borders it is within half a
     /// spacing of, weighted by its distance from them.
     fn pages_around(
         grid: &ForwardProbeGrid,
         probes: &[[f32; 4]],
         q: Vec3,
-        normal: Vec3,
+        own: Option<usize>,
     ) -> Vec<(usize, f32)> {
-        let Some(own) = own_page(grid, probes, q, normal) else {
+        let Some(own) = own else {
             return Vec::new();
         };
         let dims = page_dims(probes, own);
@@ -1722,9 +1792,27 @@ pub mod twin {
         normal: Vec3,
     ) -> Option<[[f32; 3]; 9]> {
         let q = p - grid.origin;
+        let own = own_page(grid, probes, q, normal);
+        let near = pages_sh(grid, probes, q, own.page);
+        if own.w <= 0.0 {
+            return near;
+        }
+        match (near, pages_sh(grid, probes, q, own.other)) {
+            (Some(near), Some(far)) => Some(std::array::from_fn(|k| mix(near[k], far[k], own.w))),
+            (near, far) => near.or(far),
+        }
+    }
+
+    /// `fwd_pages_sh`: the light read from the page `own` and those it blends with at a border.
+    fn pages_sh(
+        grid: &ForwardProbeGrid,
+        probes: &[[f32; 4]],
+        q: Vec3,
+        own: Option<usize>,
+    ) -> Option<[[f32; 3]; 9]> {
         let mut total = [[0.0f32; 3]; 9];
         let mut weight = 0.0;
-        for (page, w) in pages_around(grid, probes, q, normal) {
+        for (page, w) in pages_around(grid, probes, q, own) {
             let corners = page_corners(probes, page, page_coord(probes, page, q));
             let mut sh = [[0.0f32; 3]; 9];
             let mut sum = 0.0;
@@ -1772,8 +1860,33 @@ pub mod twin {
         normal: Vec3,
     ) -> f32 {
         let q = p - grid.origin;
+        let own = own_page(grid, probes, q, normal);
+        if own.w <= 0.0 {
+            return pages_visibility(grid, probes, q, own.page, code, false).unwrap_or(1.0);
+        }
+        let near = pages_visibility(grid, probes, q, own.page, code, true);
+        match (
+            near,
+            pages_visibility(grid, probes, q, own.other, code, true),
+        ) {
+            (Some(near), Some(far)) => near * (1.0 - own.w) + far * own.w,
+            (near, far) => near.or(far).unwrap_or(1.0),
+        }
+    }
+
+    /// `fwd_pages_visibility`: read from the page `own` and those it blends with at a border.
+    /// `known` leaves out a page that has the light and no valid probe near `q`, in place of 1:
+    /// beside a page that knows better it must not count.
+    fn pages_visibility(
+        grid: &ForwardProbeGrid,
+        probes: &[[f32; 4]],
+        q: Vec3,
+        own: Option<usize>,
+        code: u32,
+        known: bool,
+    ) -> Option<f32> {
         let (mut total, mut weight) = (0.0f32, 0.0f32);
-        for (page, w) in pages_around(grid, probes, q, normal) {
+        for (page, w) in pages_around(grid, probes, q, own) {
             let lights = probes
                 .get(page + 2)
                 .copied()
@@ -1789,16 +1902,14 @@ pub mod twin {
                 }
                 if cw_sum > 1e-6 {
                     v = sum / cw_sum;
+                } else if known {
+                    continue;
                 }
             }
             total += v * w;
             weight += w;
         }
-        if weight <= 1e-6 {
-            1.0
-        } else {
-            total / weight
-        }
+        (weight > 1e-6).then(|| total / weight)
     }
 
     fn sh_basis(d: Vec3) -> [f32; 9] {
@@ -2373,6 +2484,157 @@ mod tests {
         assert_eq!(read(&lit, [2.25, 2.0, 4.0], inwards), Some(10.0));
     }
 
+    /// An opening's entries: its centre and the other room's page, the normal, the axis of the width
+    /// and its share, with half its width and its height.
+    fn opening(
+        c: [f32; 3],
+        page: u32,
+        [n, u]: [[f32; 3]; 2],
+        [width, height]: [f32; 2],
+        [open, share]: [f32; 2],
+    ) -> [[f32; 4]; 4] {
+        [
+            [c[0], c[1], c[2], f32::from_bits(page)],
+            [n[0], n[1], n[2], width],
+            [u[0], u[1], u[2], height],
+            [open, share, 0.0, 0.0],
+        ]
+    }
+
+    /// Gives room `room` of [`one_value_pages`]' first cell these openings.
+    fn set_openings(
+        lit: &mut (ForwardViewLight, Vec<[f32; 4]>),
+        room: usize,
+        openings: &[[[f32; 4]; 4]],
+    ) {
+        let entries = &mut lit.1;
+        let at = entries.len() as u32;
+        entries.push([openings.len() as u32, 0, 0, 0].map(f32::from_bits));
+        entries.extend(openings.iter().flatten());
+        let list = entries[0][1].to_bits() as usize;
+        entries[list + 2 * room + 1][3] = f32::from_bits(at);
+    }
+
+    /// The share of the other side's light, from what is read: 1 of the cell's and 10 of the room's.
+    fn share(lit: &(ForwardViewLight, Vec<[f32; 4]>), p: [f32; 3]) -> f32 {
+        (10.0 - read(lit, p, [0.0; 3]).unwrap()) / 9.0
+    }
+
+    const IN_X: [[f32; 3]; 2] = [[1.0, 0.0, 0.0], [0.0, 0.0, -1.0]];
+
+    /// LGT-69: behind a door 1 m wide and 2 m high the other side's light falls off over 1 m, in the
+    /// doorway and half as far beside it as behind it; the wall beside the door has none.
+    #[test]
+    fn an_opening_blends_only_its_doorway() {
+        let room = ([2.0, 0.0, 1.0], [7.0, 4.0, 7.0]);
+        let door = |open: f32| {
+            let mut lit = one_value_pages(&[Some(1.0)], &[room]);
+            let c = [2.0, 1.0, 4.0];
+            let to_leaf = opening(c, PROBE_NO_PAGE, IN_X, [0.5, 1.0], [open, 1.0]);
+            set_openings(&mut lit, 0, &[to_leaf]);
+            lit
+        };
+        let open = door(1.0);
+        // On the box's side a surface that faces along it reads the room and all of the outside.
+        let up = [0.0, 1.0, 0.0];
+        assert_eq!(read(&open, [2.0, 1.0, 4.0], up), Some(1.0));
+        for (p, want) in [
+            ([2.06, 1.0, 4.0], 0.94),
+            ([2.5, 1.0, 4.0], 0.5),
+            ([2.5, 0.1, 4.5], 0.5),
+            ([2.9, 1.0, 3.6], 0.1),
+            ([3.0, 1.0, 4.0], 0.0),
+            ([4.0, 1.0, 4.0], 0.0),
+            // Beside the jamb the way in is as wide again as half its depth.
+            ([2.5, 1.0, 4.625], 0.25),
+            ([2.5, 1.0, 3.375], 0.25),
+            ([2.5, 1.0, 4.75], 0.0),
+            ([2.5, 2.125, 4.0], 0.25),
+            ([2.8, 1.0, 4.7], 0.1),
+            // The inner face of a wall of 25 cm, 13 cm and more beside the jamb.
+            ([2.25, 1.0, 4.5625], 0.375),
+            ([2.25, 1.0, 4.63], 0.0),
+            ([2.25, 1.0, 5.5], 0.0),
+            // In the wall itself.
+            ([2.06, 1.0, 4.6], 0.0),
+        ] {
+            let got = share(&open, p);
+            assert!((got - want).abs() < 1e-4, "{p:?}: {got}, not {want}");
+        }
+        // Outside of the room nothing changes, half open it is half, and shut it is the room's.
+        assert_eq!(read(&open, [1.9, 1.0, 4.0], [0.0; 3]), Some(1.0));
+        assert!((share(&door(0.5), [2.5, 1.0, 4.0]) - 0.25).abs() < 1e-4);
+        assert_eq!(read(&door(0.0), [2.06, 1.0, 4.0], [0.0; 3]), Some(10.0));
+        // Of two that a point is in, the one that gives the most.
+        let mut two = one_value_pages(&[Some(1.0)], &[room]);
+        let c = [2.0, 1.0, 4.0];
+        let each = [[0.2, 1.0], [0.8, 1.0], [0.5, 1.0]]
+            .map(|open| opening(c, PROBE_NO_PAGE, IN_X, [0.5, 1.0], open));
+        set_openings(&mut two, 0, &each);
+        assert!((share(&two, [2.5, 1.0, 4.0]) - 0.4).abs() < 1e-4);
+        // Where the cell has no page the room's light is all there is.
+        let mut bare = one_value_pages(&[None], &[room]);
+        set_openings(&mut bare, 0, &each);
+        assert_eq!(read(&bare, [2.06, 1.0, 4.0], [0.0; 3]), Some(10.0));
+
+        // Two rooms that share a door read half of each on both sides of it.
+        let rooms = [room, ([7.0, 0.0, 1.0], [8.0, 4.0, 7.0])];
+        let mut lit = one_value_pages(&[Some(1.0)], &rooms);
+        let list = lit.1[0][1].to_bits() as usize;
+        let pages = [lit.1[list][3], lit.1[list + 2][3]].map(f32::to_bits);
+        let out_x = [[-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
+        let c = [7.0, 1.0, 4.0];
+        let half = [1.0, 0.5];
+        set_openings(
+            &mut lit,
+            0,
+            &[opening(c, pages[1], out_x, [0.5, 1.0], half)],
+        );
+        set_openings(&mut lit, 1, &[opening(c, pages[0], IN_X, [0.5, 1.0], half)]);
+        assert_eq!(read(&lit, c, up), Some(10.5));
+        for (x, want) in [(6.5, 10.25), (6.9, 10.45), (7.1, 10.55), (7.5, 10.75)] {
+            let got = read(&lit, [x, 1.0, 4.0], [0.0; 3]).unwrap();
+            assert!((got - want).abs() < 1e-4, "{x}: {got}");
+        }
+    }
+
+    /// LGT-69: an opening in a floor, and a door in a wall that is turned 30°.
+    #[test]
+    fn a_hatch_and_a_slanted_door() {
+        let mut lit = one_value_pages(&[Some(1.0)], &[([1.0, 2.0, 1.0], [7.0, 6.0, 7.0])]);
+        let up = [[0.0, 1.0, 0.0], [1.0, 0.0, 0.0]];
+        let hatch = opening([3.0, 2.0, 4.0], PROBE_NO_PAGE, up, [0.5, 0.5], [1.0, 1.0]);
+        let (s, c) = (0.5f32, 0.75f32.sqrt());
+        let turned = [[c, 0.0, s], [s, 0.0, -c]];
+        let door = opening(
+            [5.0, 4.0, 4.0],
+            PROBE_NO_PAGE,
+            turned,
+            [0.5, 1.0],
+            [1.0, 1.0],
+        );
+        set_openings(&mut lit, 0, &[hatch, door]);
+        // `d` metres behind the door and `u` along its width.
+        let behind = |d: f32, u: f32| [5.0 + d * c + u * s, 4.0, 4.0 + d * s - u * c];
+        for (p, want) in [
+            ([3.0, 2.25, 4.0], 0.75),
+            ([3.45, 2.5, 3.55], 0.5),
+            ([3.0, 2.5, 4.625], 0.25),
+            ([3.8, 2.5, 4.0], 0.0),
+            ([3.0, 3.1, 4.0], 0.0),
+            (behind(0.25, 0.0), 0.75),
+            (behind(0.5, 0.49), 0.5),
+            (behind(0.5, -0.625), 0.25),
+            (behind(0.5, 0.8), 0.0),
+            // Before the door's plane and beside the door; in the doorway.
+            (behind(-0.2, 0.6), 0.0),
+            (behind(-0.2, 0.2), 1.0),
+        ] {
+            let got = share(&lit, p);
+            assert!((got - want).abs() < 1e-4, "{p:?}: {got}, not {want}");
+        }
+    }
+
     #[test]
     fn forward_constants_match_the_wgsl() {
         let constant = |name: &str| -> u32 {
@@ -2393,11 +2655,15 @@ mod tests {
         assert_eq!(constant("FWD_PAGE_HEADER"), PROBE_PAGE_HEADER);
         assert_eq!(constant("FWD_PAGE_SEAMS"), PROBE_PAGE_SEAMS);
         assert_eq!(constant("FWD_ROOMS_PER_CELL"), PROBE_ROOMS_PER_CELL);
+        assert_eq!(constant("FWD_OPENINGS_PER_ROOM"), PROBE_OPENINGS_PER_ROOM);
+        assert_eq!(constant("FWD_OPENING_ENTRIES"), PROBE_OPENING_ENTRIES);
         for (name, value) in [
             ("FWD_ROOM_INSET_M", ROOM_INSET_M),
             ("FWD_ROOM_FRONT_M", ROOM_FRONT_M),
+            ("FWD_ROOM_BLEND_M", ROOM_BLEND_M),
+            ("FWD_OPENING_SPREAD", OPENING_SPREAD),
         ] {
-            let line = format!("const {name}: f32 = {value};");
+            let line = format!("const {name}: f32 = {value:?};");
             assert!(crate::shaders::FORWARD_LIGHT_WGSL.contains(&line), "{line}");
         }
         assert_eq!(constant("FWD_KIND_SPOT"), FORWARD_KIND_SPOT);

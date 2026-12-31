@@ -139,6 +139,10 @@ code reads are live. Casters whose material has an alpha-tested shadow pipeline 
 
 **Built (a room's own probes, LGT-67, review).** `LightingHandle::set_probe_room`, `set_probe_room_key` and `remove_probe_room` place a room's volume beside the cells': a page of the same buffer, blended between time keys the same way, never with another page. Behind the page table stands, for each leaf cell, the list of the rooms over it (at most 16, the smallest first), which `own_page` in the resolve and `fwd_own_page` in the forward shaders go through before they take the cell's page; both remember what they found, so a surface's light and its shadow channels cost one search. Without rooms the buffer is what it was. `CellBaker::bake_interior` bakes them over the interior's scene and `WorldBakedLighting` streams them with the interior; an index baked before, without probes, still loads. A sealed room at noon is black where it was up to 85 % as bright as a slab in the sun, deferred and forward; 16 rooms over the view cost the resolve 20 % on lavapipe, none cost nothing.
 
+**Built (light through a doorway, LGT-69, review).** `LightingHandle::set_probe_room_openings` gives a room its openings (`ProbeOpening`), which stand behind the lists of rooms in the probe buffer, and `through_openings` in the resolve, `fwd_through_openings` in the forward shaders and `forward_light::twin` blend the other side's page in. All of a room's openings have their place in the buffer, open or shut, so a door that moves writes a few entries and moves no page. `WorldBakedLighting` hands over an interior's portals from the partition's graph, again when one has moved by 2 % or come to an end. The step at a door goes from 52 % to 0.9 % in the noon sun and from 70 % to 2.4 % in the shade. It costs nothing where no pixel is within a metre of an open door, and a third of the resolve where all are.
+
+**Built (a world file's lamps and material colours, LGT-68, review).** `eucalyptus-cook world hlod` writes a `static_lighting` payload for each cell that has a lamp or a reflection capture in the world file's `lights` and `captures`, and with `--out` each drawn material's colour, so `light bake --list` needs no hex ids and lights a room by its own lamp. The payload's format (`MSLG`, version 1, byte for byte as it was) is `euc_world::StaticLighting` now, beside `static_meshes`, and names no lighting type; `euc_lighting_bake`'s `point_light`, `area_light`, `capture_desc` and `static_capture` turn lighting's into it and back. `gather` looks for lamps by the ground alone, so one high over its cell's content is found by the neighbour that is up there with it. The gate: a closed white room with one red wall, a lamp of 800 lm and nothing in the bake file but a key without light, baked by the two commands.
+
 **Built (the `light_bake` agent tool, LGT-35, done).** `LightSurface::with_baker` offers `light_bake` (`asset.write`): `{world, bake, cells?, quality?, out?, payloads?, list?}`, paths relative to the project. `euc_lighting_bake::ProjectBaker` (its `tools` feature), which `euc_engine_mcp` registers, runs `cook_light_bake_at`, the bake `eucalyptus-cook light bake` runs, through the project's cook cache, and returns per cell its probe volumes, lightmaps, captures, steps and cache hits, and per interior its lightmaps, steps and cache hits (WPART-46, review). `quality` is `project` (the default: the project's values and the bake file's, the command's bytes), `preview` (128 rays a probe, 16 samples a lightmap texel, 8 a capture texel), `standard` (1,024, 256, 64) or `high` (4,096, 1,024, 256); a bake without captures keeps none. The gate: one cell of a generated world baked by the tool in one project and by the command in another gives the same files. Unlike the table's row, it runs to the end and returns the report, not a job id: the server has no job queue and the asset pipeline no cook farm yet.
 
 **Built (cooked GI meshes captured through their materials, LGT-50, done).** A scene spawned from cooked content (`Client::spawn_scene` on a package) brings its meshes' cooked fields and cards (`sdf/<mesh>`, `cards/<mesh>`, read by `Content::mesh_sub_assets`) into the lighting feature as GI meshes, with `GiMeshDesc::gpu` naming the mesh and each part's material when every part has one, so cooked content is captured through its materials on the GPU with no game code; each node gets a GI instance that moves and goes with the scene (none for an uneven scale). Scenes from a content folder have no GI meshes. The capture's copy of the mesh was a second upload of its geometry until LGT-52 (below).
@@ -342,10 +346,20 @@ or as many times doubled as keeps a room to 4,096, all in its bounds; a buried o
 neighbour. Whatever is in the bounds is lit by the room's probes and not by its cells', whose neighbours are
 outside of the walls. On a wall's face the normal says which side it is: a point is in the room if it is 5 cm
 or more in the bounds, or if the point 10 cm along its normal is in them. Where rooms are nested the smallest
-is read. The limits:
+is read. A portal of the interior lets light through (LGT-69, review): behind it the other side's probes, the leaf
+cell's or the other room's, are blended in, all of them at the bounds and none 1 m further in (between two rooms half
+and half at the door), in the opening and beside it by half the depth, as far as the partition has it open and not while
+it is sealed. Outside of the bounds nothing changes. A room's four largest openings are read. The limits:
 
-- Light steps where the bounds end at an open door: by 52 % at a door that faces the noon sun and by 72 % at one
-  in the shade, where there is less of it. LGT-69 blends it.
+- A door is baked open: a room behind a closed one keeps the light that came in by it.
+- The light in the first metre behind an opening is a mix of both sides' and not measured light. Two doorways that meet
+  in a corner may show a line between them.
+- Light steps where the bounds end at an opening that has no portal, at the rim of a hatch, and between two rooms whose
+  bounds overlap, by what the overlap is of a metre: let them touch.
+- An opening more than 0.5 m from the bounds' side does nothing. So a room inside another is blended on its own side
+  only, and its light ends at its bounds.
+- A light in the leaf cell's shadow channels and not in the room's is seen whole behind the opening, as at a border
+  between cells.
 - In one interior probes still see through its inner walls.
 - Leaf cells' probes that stand in a room darken what is outside, close to its wall, as before.
 - A cell of the fog or of the lighting volume that reaches through a wall mixes both sides.
@@ -357,8 +371,23 @@ DIR`, `eucalyptus-cook terrain shelter`, `eucalyptus-cook light bake --world DIR
 writes the cooked meshes the bake reads beside its payloads, and gives each cell the height of its objects and
 rooms, which the probe grid covers. `--list` writes the baked payloads into the folder and then lists them in the
 manifest, in place of what the baked cells and interiors had; `terrain shelter` and the bake keep each
-other's payloads, and a new `world hlod` drops both and says so. Such a world has no static lamps, and only
-meshes with a second UV set in their source get lightmaps, until LGT-68.
+other's payloads, and a new `world hlod` drops both and says so. The world file lists the static lamps and the
+reflection captures (LGT-68, review): the world cook puts a lamp in the payload of its room's host cell, else in that of
+the leaf cell under it. It also writes one colour a material, `<material>.bake_material`: the base colour factor times
+its texture's mean in linear light, weighted by alpha under a mask, and the emission alike. An entry of the bake file's
+`materials` goes before it. The limits:
+
+- One colour a material: a wall half red and half white sends back pink light. Metal does as if it were painted.
+- A masked or clear material stops light as a solid one does.
+- A spot light, a lamp in a data layer and a colour temperature have no place in the world file.
+- A cell that holds only a lamp has the height range 0 to 0, so one layer of probes.
+- Two lamps in one place are two lamps.
+- A point light is baked without the light that falls straight from it, so a game sets it too, until LGT-72. A
+  rectangle or a disc is baked whole, so a game does not set it again; it then has no highlight on shiny things and
+  moving things cast no sharp shadow in its light.
+- A listed lamp shines in every time key: a street lamp that goes on at dusk also lights the noon key.
+- An HDR texture's texels count as 1 at most, so an emissive one lights too little: give its colour in the bake file.
+- Only meshes with a second UV set in their source get lightmaps (LGT-71).
 
 ### Threading and memory
 

@@ -94,6 +94,38 @@ These are the player's settings, and the quality presets set them. The rows are 
 | Shadows stop a little way off | `r.shadow.distance_m` |
 | You cannot tell which part is wrong | `client.features.light_debug(mode)`, which draws one part of the lighting |
 
+## Bake a world's lamps
+
+List the lamps that never move, and the places that shiny things reflect, in the world file:
+
+```ron
+lights: [
+    // Lumens; a bulb has 800 to 1,600. `color` is linear, white when left out; only its hue counts.
+    (position: (21.0, 2.4, 5.0), kind: Point(lumens: 800.0), color: (1.0, 0.8, 0.55)),
+    // Nits. It shines along its own -Z; `rotation` is optional, `two_sided` false when left out.
+    (position: (21.0, 2.9, 5.0), rotation: (-0.70710677, 0.0, 0.0, 0.70710677),
+     kind: Rect(width: 1.2, height: 0.3, nits: 3000.0)),
+    (position: (29.0, 3.0, 9.0), kind: Disc(radius: 0.2, nits: 8000.0), two_sided: true),
+],
+captures: [
+    // `centre` is the position when left out; `rotation`, `blend_m` (1.0) and `face_size` (128) are optional.
+    (position: (21.0, 1.5, 5.0), half_extents: (3.0, 1.5, 3.0)),
+],
+```
+
+Then cook the world and bake it: `eucalyptus-cook world hlod --out DIR`, `eucalyptus-cook light bake --world DIR
+--list`. The bake takes each object's colour from its own first material; `materials` in the bake file is only for a
+colour you want to set by hand. For a room at night give a key without a sun and with a dark sky.
+
+- A `Point` lamp is baked without the light that falls straight from it. Set the same lamp in the game with
+  `set_light` too, at the same place and as bright (until LGT-72).
+- A `Rect` or `Disc` lamp is baked whole. Do not set it with `set_light`, or its light counts twice. It makes no
+  highlight on shiny things, and moving things cast no sharp shadow in its light.
+- `WorldBakedLighting::sync` asks which of your lights a baked lamp is, by its `position`, so its baked shadows fall
+  only on its own light. Answer `Some(LightKey::User(n))`, with the number you gave `set_light`.
+- A lamp the player can switch off does not belong in the list: its bounced light would stay. Nor does a street
+  lamp that goes on at dusk: a listed lamp shines in every time key, noon too.
+
 ## Light in rooms
 
 `eucalyptus-cook light bake --list` gives each interior of the world file an atlas for its lightmapped meshes and
@@ -103,12 +135,15 @@ answer.
 
 - Let an interior's `bounds` reach to the outer face of its walls and no farther. What is in the bounds is lit by
   the room, so a bit of street in them gets the room's light.
-- Make a flat of several rooms one interior: light steps at each door between two interiors. In one, light passes between
-  the rooms through their doors, and also a little through the walls between them.
+- Give each door and open archway to the outside or to another interior a portal: light then goes through it without a
+  step, as far as you have it open with `set_portal_openness`. An opening without one steps in a line across it.
+  The portal's rectangle covers the whole hole, and its centre lies in the wall, within half a metre of the bounds'
+  side. Of a room's portals the four largest let light through.
+- Let the bounds of two interiors that share a door touch and not overlap. A flat of several rooms can also be one
+  interior; light then passes between the rooms through their doors, and also a little through the walls between them.
 - Over one leaf cell of the world only 16 active rooms have their own light, the smallest first. The others take the
   outdoor probes' light; `rooms_left_out` of `world.lighting.probe_page_stats()` counts them.
-- A door is baked open unless it is a static mesh of the world.
-- At an open door the light changes in one line across the doorway, where the bounds end.
+- A door is baked open unless it is a static mesh of the world, so behind a closed one stays the light that came in.
 - Baked by an older engine, a room takes the light of the outdoor probes round it, and daylight shows along its
   walls. Bake again.
 

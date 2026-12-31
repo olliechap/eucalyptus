@@ -11,7 +11,7 @@ use euc_asset_db::AssetId;
 use euc_asset_pipeline::{encode_cooked_mesh, MeshIr};
 use euc_lighting::components::{LightCommon, PointLight};
 use euc_lighting_bake::{
-    generate_lightmap_uvs, LightmapMesh, StaticLight, StaticLighting, UvSettings,
+    generate_lightmap_uvs, point_light, LightmapMesh, StaticLighting, UvSettings,
     STATIC_LIGHTING_KIND,
 };
 use euc_math::{DAabb, Quat, Vec3, WorldPos};
@@ -113,7 +113,7 @@ fn write_world_with(dir: &Path, room: bool) {
         let mut meshes = vec![place(ground, Vec3::new(0.0, 0.0, 0.0))];
         if x == 8 {
             meshes.push(place(slab, Vec3::new(6.0, 0.01, 6.0)));
-            let lamp = StaticLight::point(
+            let lamp = point_light(
                 WorldPos(corner.0).offset(Vec3::new(8.0, 1.5, 8.0)),
                 &LightCommon::default(),
                 &PointLight::default(),

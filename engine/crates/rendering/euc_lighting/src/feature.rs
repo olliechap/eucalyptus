@@ -86,8 +86,8 @@ use crate::lights::{GpuLight, LightKey, LightList, LIGHT_STRIDE};
 use crate::ltc::{LTC_SIZE, LTC_TABLE};
 use crate::probe_keys::{KeyedProbeSet, ProbeKeys};
 use crate::probe_pages::{
-    check_footprint, check_room, check_same_grid, PagedFrame, ProbeCell, ProbeCellDesc,
-    ProbePageStats, ProbePages, ProbePlace, ProbeRoomDesc,
+    check_footprint, check_room, check_same_grid, place_openings, PagedFrame, ProbeCell,
+    ProbeCellDesc, ProbeOpening, ProbePageStats, ProbePages, ProbePlace, ProbeRoomDesc,
 };
 use crate::probes::{cube_face_rotation, ProbeVolume, ShL2};
 use crate::radiance_cache::{RadianceCache, RadianceCacheSettings, RadianceCacheStats};
@@ -1134,7 +1134,7 @@ impl LightingHandle {
     /// it replaces what `room` held. While it has a key loaded and is over a leaf cell of
     /// [`Self::set_probe_cell`], whatever is in its box is lit by its probes and by no others: the
     /// smallest room that holds a point, of at most 16 over one leaf cell. The light steps where
-    /// the box ends. Without cells rooms wait.
+    /// the box ends, but not behind [`Self::set_probe_room_openings`]. Without cells rooms wait.
     pub fn set_probe_room(&self, room: u64, desc: ProbeRoomDesc) -> Result<(), LightingError> {
         check_room(desc.bounds_min, desc.bounds_max).map_err(LightingError::BadProbeVolume)?;
         let desc = ProbeCellDesc {
@@ -1144,6 +1144,30 @@ impl LightingHandle {
             points: desc.points,
         };
         self.place_probes(ProbePlace::Room(room), desc)
+    }
+
+    /// The openings of a placed room, in place of those it had (LGT-69): for a metre behind each the
+    /// light of the other side is blended in, as far as it is open. The four largest of those within
+    /// half a metre of the box's sides are read, shut or not. Placing the room again takes them away.
+    /// Two rooms that share a door should both have it, each naming the other, with boxes that touch;
+    /// then each blends to one half. A room whose other side has it not blends the whole way.
+    pub fn set_probe_room_openings(
+        &self,
+        room: u64,
+        openings: &[ProbeOpening],
+    ) -> Result<(), LightingError> {
+        let bad = |why: String| LightingError::BadProbeVolume(format!("room {room:#x}: {why}"));
+        let mut s = self.lock();
+        s.next_probe_generation += 1;
+        let now = s.next_probe_generation;
+        let entry = s
+            .probe_cells
+            .get_mut(&ProbePlace::Room(room))
+            .ok_or_else(|| bad("not placed".into()))?;
+        let (min, max) = (entry.desc.footprint_min, entry.desc.footprint_max);
+        entry.openings = place_openings(min, max, openings).map_err(bad)?;
+        entry.openings_set = now;
+        Ok(())
     }
 
     fn place_probes(&self, place: ProbePlace, desc: ProbeCellDesc) -> Result<(), LightingError> {
@@ -1162,6 +1186,8 @@ impl LightingHandle {
                 },
                 volumes: vec![None; keys],
                 generation,
+                openings: Vec::new(),
+                openings_set: generation,
             },
         );
         Ok(())

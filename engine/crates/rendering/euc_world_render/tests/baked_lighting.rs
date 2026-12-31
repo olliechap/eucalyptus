@@ -26,15 +26,15 @@ use euc_lighting::{
     LightingSettings, LightmapReceiver, PagedCell, PagedProbes, ShadowMethod, LIT_HDR,
 };
 use euc_lighting_bake::{
-    baked_cell_payloads, baked_interior_payloads, generate_lightmap_uvs, BakeContent, BakeMaterial,
-    BakeSun, CellBake, CellBakeSettings, CellBaker, CellPayload, InteriorBake, InteriorPayload,
-    LightmapMesh, LightmapSettings, StaticLight, StaticLighting, TimeKey, UvSettings,
+    baked_cell_payloads, baked_interior_payloads, generate_lightmap_uvs, point_light, BakeContent,
+    BakeMaterial, BakeSun, CellBake, CellBakeSettings, CellBaker, CellPayload, InteriorBake,
+    InteriorPayload, LightmapMesh, LightmapSettings, StaticLighting, TimeKey, UvSettings,
     STATIC_LIGHTING_KIND,
 };
 use euc_math::{DAabb, DVec3, Quat, Vec3, WorldPos};
 use euc_renderer::{
-    FrameInput, GeometryId, InstanceDesc, MaterialParams, MeshData, QualityTier, Renderer,
-    RendererDesc, View, ViewId, FLAG_CAST_SHADOW, MATERIAL_FLAG_TRANSLUCENT,
+    FrameInput, GeometryId, InstanceDesc, MaterialId, MaterialParams, MeshData, QualityTier,
+    Renderer, RendererDesc, View, ViewId, FLAG_CAST_SHADOW, MATERIAL_FLAG_TRANSLUCENT,
 };
 use euc_rhi::Device;
 use euc_world::{
@@ -179,7 +179,7 @@ fn world() -> (ManifestBuilder, Content) {
                 corner(cell).offset(Vec3::new(6.0, 0.01, 6.0)),
                 Vec3::ONE,
             ));
-            let lamp = StaticLight::point(
+            let lamp = point_light(
                 corner(cell).offset(Vec3::new(8.0, 2.0, 8.0)),
                 &LightCommon::default(),
                 &PointLight::default(),
@@ -340,6 +340,8 @@ struct Assets {
     cube: GeometryId,
     slab: GeometryId,
     slab_mesh: AssetId,
+    /// A mesh with none of these is drawn with the default material.
+    materials: BTreeMap<AssetId, MaterialId>,
 }
 
 impl StaticAssets for Assets {
@@ -349,6 +351,11 @@ impl StaticAssets for Assets {
         } else {
             self.cube
         })
+    }
+
+    fn material(&mut self, material: AssetId) -> Option<MaterialId> {
+        let known = self.materials.get(&material).copied();
+        Some(known.unwrap_or(MaterialId::DEFAULT))
     }
 }
 
@@ -425,6 +432,7 @@ impl Rig {
                 cube,
                 slab,
                 slab_mesh: cooked.slab,
+                materials: BTreeMap::new(),
             },
             tick: 0,
             cooked,
@@ -887,6 +895,21 @@ fn the_room_comes_and_goes(mut rig: Rig) {
     assert_eq!(rig.renderer.device().take_validation_errors().len(), 0);
 }
 
+/// A cooked world's folder: its manifest, and each file by the asset id in its name.
+fn read_folder(dir: &std::path::Path) -> (Vec<u8>, BTreeMap<AssetId, Vec<u8>>) {
+    let manifest = std::fs::read(dir.join(euc_world_cook::manifest_name(WORLD))).unwrap();
+    let mut files = BTreeMap::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|e| e != "manifest") {
+            let id = path.file_stem().unwrap().to_str().unwrap();
+            let id = AssetId(u128::from_str_radix(id, 16).unwrap());
+            assert!(files.insert(id, std::fs::read(&path).unwrap()).is_none());
+        }
+    }
+    (manifest, files)
+}
+
 /// The world of [`world_with_room`], without its lamp, as `eucalyptus-cook world hlod --out` and
 /// `eucalyptus-cook light bake --list` cook it from a world file and its content.
 fn cooked_by_the_commands() -> Cooked {
@@ -984,16 +1007,7 @@ fn cooked_by_the_commands() -> Cooked {
     )
     .unwrap();
 
-    let manifest = std::fs::read(out.join(euc_world_cook::manifest_name(WORLD))).unwrap();
-    let mut payloads = BTreeMap::new();
-    for entry in std::fs::read_dir(&out).unwrap() {
-        let path = entry.unwrap().path();
-        if path.extension().is_some_and(|e| e != "manifest") {
-            let id = path.file_stem().unwrap().to_str().unwrap();
-            let id = AssetId(u128::from_str_radix(id, 16).unwrap());
-            assert!(payloads.insert(id, std::fs::read(&path).unwrap()).is_none());
-        }
-    }
+    let (manifest, payloads) = read_folder(&out);
     // The room's two meshes, by guid: the post, then the slab.
     let read = WorldManifest::open(manifest.as_slice()).unwrap();
     let room = read.find_interior(ROOM).unwrap();
@@ -1412,6 +1426,38 @@ impl Rig {
     }
 }
 
+impl Rig {
+    /// Opens or shuts the sealed room's door, and lets a tick and a frame go by.
+    fn open_door(&mut self, open: f32) {
+        assert!(self.partition.set_portal_openness(PortalId(1), open));
+        self.run(AT_ROOM, 1);
+    }
+
+    /// Lays a plank through the door and gives the light along it, a reading a centimetre, from 1.1 m
+    /// outside of the room's box to 1.1 m in it.
+    fn along_the_plank(&mut self) -> Vec<[f32; 4]> {
+        self.white_slab(in_sealed(3.0, 0.27, 0.0), Vec3::new(0.8, 0.04, 2.4), false);
+        let eye = in_sealed(3.0, 2.2, 0.0);
+        let down = in_sealed(3.0, 0.29, 0.001);
+        let fov = 2.0 * (1.1f32 / 1.91).atan();
+        let texels = self.look_at_size([64, 220], eye, down, fov);
+        let mut row: Vec<[f32; 4]> = (0..220).map(|y| texels[y * 64 + 32]).collect();
+        // Up in the picture is towards the inside or the outside: the sun is outside.
+        let sum = |part: &[[f32; 4]]| part.iter().map(luminance).sum::<f32>();
+        if sum(&row[..20]) < sum(&row[200..]) {
+            row.reverse();
+        }
+        row
+    }
+}
+
+/// The step in the light at the box's edge, of what is brighter of its sides: from one centimetre to
+/// the next, so that the light's own fall towards a wall in the shade is not in it.
+fn edge_step(row: &[[f32; 4]]) -> f32 {
+    let (outside, inside) = (luminance(&row[109]), luminance(&row[110]));
+    (outside - inside).abs() / outside.max(inside)
+}
+
 const SHOT: [u32; 2] = [96, 72];
 
 fn luminance(p: &[f32; 4]) -> f32 {
@@ -1428,6 +1474,9 @@ fn a_sealed_room_is_dark_at_noon() {
     // of its frame, so each is a run of its own with the same frames.
     let run = |forward: bool, own: bool| {
         let mut rig = sealed_rig(false, noon())?;
+        // The manifest has a door in the wall. It is shut, and once it was open and is sealed.
+        assert!(rig.partition.set_portal_sealed(PortalId(1), true));
+        rig.open_door(1.0);
         if !own {
             rig.lighting.remove_probe_room(ROOM.0.into());
         }
@@ -1479,6 +1528,257 @@ fn a_sealed_room_is_dark_at_noon() {
     }
 }
 
+/// LGT-69, the gate: along a plank through an open door the light falls without a step, in the sun and
+/// in the shade; outside of the room and on the wall beside the door all is as it is with the door
+/// shut, to the bit, where the light steps at the room's edge.
+#[test]
+fn light_goes_through_a_doorway_without_a_step() {
+    let (sunny, shady) = (noon(), Vec3::new(noon().x, noon().y, -noon().z));
+    let run = |sun: Vec3, open: f32| {
+        let mut rig = sealed_rig(true, sun)?;
+        rig.open_door(open);
+        let row = rig.along_the_plank();
+        let size = [160, 120];
+        let (eye, to) = (in_sealed(3.0, 1.5, 4.5), in_sealed(3.0, 1.5, 0.25));
+        let wall = rig.look_at_size(size, eye, to, 1.0);
+        // From 20 cm beside the jambs on: 25.9 texels a metre.
+        let beside = (10..88).flat_map(|y| (0..160).map(move |x| (x, y)));
+        let beside: Vec<_> = beside
+            .filter(|(x, _)| (19.0..66.0).contains(&(*x as f32 + 0.5 - 80.0).abs()))
+            .map(|(x, y)| wall[y * 160 + x].map(f32::to_bits))
+            .collect();
+        Some((row, beside))
+    };
+    for (side, sun) in [("in the sun", sunny), ("in the shade", shady)] {
+        let Some((open, wall)) = run(sun, 1.0) else {
+            return;
+        };
+        let (shut, shut_wall) = run(sun, 0.0).unwrap();
+        let outside = |row: &[[f32; 4]]| -> Vec<_> {
+            row[..109].iter().map(|t| t.map(f32::to_bits)).collect()
+        };
+        assert!(
+            outside(&open) == outside(&shut),
+            "{side}: the outside changed"
+        );
+        assert!(
+            wall == shut_wall,
+            "{side}: the wall beside the door changed"
+        );
+        let light: Vec<f32> = open.iter().map(luminance).collect();
+        // Of the light a metre outside.
+        let of = light[5];
+        let readings: Vec<f32> = light.iter().skip(5).step_by(10).copied().collect();
+        let most = readings
+            .windows(2)
+            .map(|w| (w[0] - w[1]).abs() / of)
+            .fold(0.0, f32::max);
+        println!(
+            "measure: a door {side}: at the edge {:.1} %, shut {:.1} %; from 10 cm to 10 cm at most \
+             {:.1} %",
+            100.0 * edge_step(&open),
+            100.0 * edge_step(&shut),
+            100.0 * most
+        );
+        assert!(edge_step(&open) <= 0.03, "{side}: {}", edge_step(&open));
+        assert!(edge_step(&shut) >= 0.4, "{side}: {}", edge_step(&shut));
+        assert!(most <= 0.12, "{side}: {most}: {readings:?}");
+        let mut least = f32::INFINITY;
+        for l in &light[110..] {
+            assert!(*l <= least + 0.02 * of, "{side}: up again: {readings:?}");
+            least = least.min(*l);
+        }
+    }
+}
+
+/// Writes a picture for review to `EUC_ROOM_SHOTS`, when that names a folder.
+fn save(name: &str, texels: &[[f32; 4]], size: [u32; 2], exposure: f32) {
+    let Some(dir) = std::env::var_os("EUC_ROOM_SHOTS").map(std::path::PathBuf::from) else {
+        return;
+    };
+    let code = |v: f32| {
+        let v = (v * exposure).max(0.0);
+        (255.0 * (v / (1.0 + v)).powf(1.0 / 2.2)).round() as u8
+    };
+    let bytes = texels
+        .iter()
+        .flat_map(|t| [code(t[0]), code(t[1]), code(t[2]), 255])
+        .collect();
+    let image = euc_verify::image::Image::new(size[0], size[1], bytes).unwrap();
+    image.save_png(&dir.join(format!("{name}.png"))).unwrap();
+}
+
+/// LGT-68's picture and figures: a closed white room with one red wall, 4 m by 3 m by 4 m, lit by a
+/// lamp of 800 lm, cooked and baked by the two commands from a world file, with and without the lamp
+/// in it. The game sets the same lamp itself. With `EUC_ROOM_SHOTS=<dir>` it writes the pictures.
+#[test]
+#[ignore = "a measurement"]
+fn measure_a_room_lit_from_a_world_file() {
+    let _alone = euc_verify_harness::bench::exclusive();
+    const RED: [f32; 3] = [0.8, 0.05, 0.05];
+    const WHITE: [f32; 3] = [0.8; 3];
+    let root = euc_verify_harness::scratch_dir("euc-room-from-a-file");
+    let content = root.join("content");
+    std::fs::create_dir_all(&content).unwrap();
+    std::fs::create_dir_all(root.join("config")).unwrap();
+    let write = |name: &str, text: &str| {
+        let path = root.join(name);
+        std::fs::write(&path, text).unwrap();
+        path
+    };
+    let cube = MeshData::cube(0.5);
+    for (name, [r, g, b]) in [("red", RED), ("white", WHITE)] {
+        let mut obj = format!("mtllib {name}.mtl\nusemtl {name}\n");
+        for [x, y, z] in &cube.positions {
+            obj.push_str(&format!("v {x} {y} {z}\n"));
+        }
+        for t in cube.indices.as_chunks::<3>().0 {
+            obj.push_str(&format!("f {} {} {}\n", t[0] + 1, t[1] + 1, t[2] + 1));
+        }
+        write(&format!("content/{name}.obj"), &obj);
+        let mtl = format!("newmtl {name}\nKd {r} {g} {b}\n");
+        write(&format!("content/{name}.mtl"), &mtl);
+    }
+    write(
+        "config/lighting-gi.ron",
+        "{ \"r.gi.bake_rays_per_probe\": 1024, \"r.gi.bake_margin_m\": 4.0, \
+         \"r.gi.bake_probe_min_spacing_m\": 0.5 }",
+    );
+    let night = write(
+        "bake.ron",
+        "(keys: [(to_sun: Some((0.0, -1.0, 0.0)), sky_upper: (0.0, 0.0, 0.0), \
+         sky_lower: (0.0, 0.0, 0.0))])",
+    );
+    let at = |p: WorldPos| format!("({:?}, {:?}, {:?})", p.0.x, p.0.y, p.0.z);
+    let slabs = [
+        ("white", [0.0, 0.0, 0.0], [4.0, 0.2, 4.0]),
+        ("white", [0.0, 2.8, 0.0], [4.0, 3.0, 4.0]),
+        ("red", [0.0, 0.0, 0.0], [0.2, 3.0, 4.0]),
+        ("white", [3.8, 0.0, 0.0], [4.0, 3.0, 4.0]),
+        ("white", [0.0, 0.0, 0.0], [4.0, 3.0, 0.2]),
+        ("white", [0.0, 0.0, 3.8], [4.0, 3.0, 4.0]),
+        // Furniture.
+        ("white", [1.4, 0.2, 1.4], [2.2, 0.9, 2.2]),
+    ];
+    let mut objects = Vec::new();
+    for (i, (paint, lo, hi)) in slabs.into_iter().enumerate() {
+        let mid: [f32; 3] = [0, 1, 2].map(|a| 0.5 * (lo[a] + hi[a]));
+        objects.push(format!(
+            "(guid: {}, interior: Some({}), mesh: \"{paint}.obj\", \
+             materials: [\"{paint}.obj#material/{paint}\"], position: {}, \
+             scale: ({:?}, {:?}, {:?}))",
+            i + 1,
+            ROOM.0,
+            at(in_sealed(mid[0], mid[1], mid[2])),
+            hi[0] - lo[0],
+            hi[1] - lo[1],
+            hi[2] - lo[2],
+        ));
+    }
+    let lamp_at = in_sealed(2.6, 2.3, 2.6);
+    let world = |lights: &str| {
+        format!(
+            "(world: \"{:x}\", grid: (leaf_size_m: 16.0, levels: 3, size_log2: 5, \
+             slab_height_m: 64.0), interiors: [(id: {room}, bounds: ({}, {}))], \
+             portals: [(id: 1, from: {room}, kind: Door, centre: {}, normal: (0.0, 0.0, -1.0), \
+             half_extents: (0.5, 0.9))], {lights} objects: [{}])",
+            WORLD.0,
+            at(in_sealed(0.0, 0.0, 0.0)),
+            at(in_sealed(4.0, 3.0, 4.0)),
+            at(in_sealed(2.0, 1.1, 0.0)),
+            objects.join(", "),
+            room = ROOM.0,
+        )
+    };
+    let lit = format!(
+        "lights: [(position: {}, kind: Point(lumens: 800.0))],",
+        at(lamp_at)
+    );
+    let size = [640, 480];
+    for (name, lights) in [("before", ""), ("after", lit.as_str())] {
+        let file = write("world.ron", &world(lights));
+        let out = root.join(name);
+        let report = euc_world_cook::cook_world_hlod(
+            &root,
+            &content,
+            &file,
+            Some(&out),
+            &euc_world_cook::HlodSettings::default(),
+        )
+        .unwrap();
+        println!("measure: {name}: {}", report.lines()[1]);
+        let bake = euc_lighting_bake::cook_light_bake(
+            &root,
+            &content,
+            &out,
+            &night,
+            &[],
+            None,
+            euc_lighting_bake::BakePayloads::World,
+        )
+        .unwrap();
+        let (manifest, payloads) = read_folder(&out);
+        // The two materials, as the folder names them.
+        let mut paints = Vec::new();
+        for entry in std::fs::read_dir(&out).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|e| e == "bake_material") {
+                let id = path.file_stem().unwrap().to_str().unwrap();
+                let id = AssetId(u128::from_str_radix(id, 16).unwrap());
+                let red = std::fs::read_to_string(&path).unwrap().contains("0.05");
+                paints.push((id, if red { RED } else { WHITE }));
+            }
+        }
+        assert_eq!(paints.len(), 2);
+        let cooked = Cooked {
+            manifest,
+            payloads,
+            bakes: bake.cells,
+            added: Vec::new(),
+            rooms: bake.interiors,
+            room_added: Vec::new(),
+            slab: SLAB,
+        };
+        let Some(mut rig) = Rig::over(1, || cooked) else {
+            return;
+        };
+        for (id, [r, g, b]) in paints {
+            let material = rig.renderer.scene_mut().add_material(MaterialParams {
+                base_color: [r, g, b, 1.0],
+                ..MaterialParams::default()
+            });
+            rig.assets.materials.insert(id, material);
+        }
+        rig.lighting.remove_light(1);
+        let lamp = LightDesc::point(lamp_at, 800.0, 12.0).with_shadows(true);
+        rig.lighting.set_light(7, lamp);
+        rig.lighting.set_sky(SkyLight {
+            intensity_scale: 1.0,
+            upper_hemisphere_color: [0.0; 3],
+            lower_hemisphere_color: [0.0; 3],
+        });
+        rig.lighting.set_settings(LightingSettings {
+            gi_method: GiMethod::Baked,
+            shadow_method: ShadowMethod::Baked,
+            ..LightingSettings::for_tier(QualityTier::High)
+        });
+        rig.lighting.set_key_sun(Some(Vec3::new(0.0, -1.0, 0.0)));
+        rig.run(AT_ROOM, 20);
+        assert_eq!(rig.lighting.probe_page_stats().rooms, 1);
+        let (eye, to) = (in_sealed(3.6, 1.9, 3.6), in_sealed(0.9, 0.8, 0.9));
+        let texels = rig.look_at_size(size, eye, to, 1.3);
+        save(&format!("file-lamp-{name}"), &texels, size, 0.04);
+        // The table's low z side, which the lamp does not reach.
+        let (eye, to) = (in_sealed(1.8, 0.6, 0.5), in_sealed(1.8, 0.5, 1.4));
+        let shade = rig.look(eye, to, 0.3);
+        let mean = [0, 1, 2].map(|i| {
+            let sum: f64 = shade.iter().map(|t| f64::from(t[i])).sum();
+            sum / shade.len() as f64
+        });
+        println!("measure: {name}: in the table's shade {mean:.4?} nits");
+    }
+}
+
 /// LGT-67's figures and pictures: the light along a plank through an open door, from 1 m outside to
 /// 1 m inside, and the step where the room's probes begin, for a door that faces the sun and one that
 /// does not; and what a room's probes take. With `EUC_ROOM_SHOTS=<dir>` it writes the
@@ -1487,20 +1787,6 @@ fn a_sealed_room_is_dark_at_noon() {
 #[ignore = "a measurement"]
 fn measure_a_room_with_an_open_door() {
     let _alone = euc_verify_harness::bench::exclusive();
-    let dir = std::env::var_os("EUC_ROOM_SHOTS").map(std::path::PathBuf::from);
-    let save = |name: &str, texels: &[[f32; 4]], size: [u32; 2], exposure: f32| {
-        let Some(dir) = &dir else { return };
-        let code = |v: f32| {
-            let v = (v * exposure).max(0.0);
-            (255.0 * (v / (1.0 + v)).powf(1.0 / 2.2)).round() as u8
-        };
-        let bytes = texels
-            .iter()
-            .flat_map(|t| [code(t[0]), code(t[1]), code(t[2]), 255])
-            .collect();
-        let image = euc_verify::image::Image::new(size[0], size[1], bytes).unwrap();
-        image.save_png(&dir.join(format!("{name}.png"))).unwrap();
-    };
     let size = [640, 480];
     let (sunny, shady) = (noon(), Vec3::new(noon().x, noon().y, -noon().z));
     for (door, sun, own) in [
@@ -1510,6 +1796,8 @@ fn measure_a_room_with_an_open_door() {
         (Some("sunny"), sunny, true),
         (Some("shady"), shady, false),
         (Some("shady"), shady, true),
+        (Some("sunny-blended"), sunny, true),
+        (Some("shady-blended"), shady, true),
     ] {
         let Some(mut rig) = sealed_rig(door.is_some(), sun) else {
             return;
@@ -1517,32 +1805,29 @@ fn measure_a_room_with_an_open_door() {
         if !own {
             rig.lighting.remove_probe_room(ROOM.0.into());
         }
+        let blended = door.is_some_and(|door| door.ends_with("blended"));
+        rig.open_door(if blended { 1.0 } else { 0.0 });
         let probes = if own { "own" } else { "cells" };
         // Things that only probes light: a post, a crate and a plank through the doorway.
         rig.white_slab(in_sealed(1.2, 1.1, 4.6), Vec3::new(0.4, 1.7, 0.4), false);
         rig.white_slab(in_sealed(4.5, 0.65, 4.2), Vec3::new(0.8, 0.8, 0.8), false);
         if let Some(side) = door {
-            rig.white_slab(in_sealed(3.0, 0.27, 0.0), Vec3::new(0.8, 0.04, 2.4), false);
-            let eye = in_sealed(3.0, 2.2, 0.0);
-            let down = in_sealed(3.0, 0.29, 0.001);
-            // 1.1 m to each side of the door at the plank's height.
-            let fov = 2.0 * (1.1f32 / 1.91).atan();
-            let texels = rig.look_at_size([64, 220], eye, down, fov);
-            let mut row: Vec<f32> = (0..220).map(|y| luminance(&texels[y * 64 + 32])).collect();
-            // Up in the picture is towards the inside or the outside: the sun is outside.
-            if row[..20].iter().sum::<f32>() < row[200..].iter().sum::<f32>() {
-                row.reverse();
-            }
-            let line: Vec<String> = row.iter().step_by(10).map(|l| format!("{l:.3}")).collect();
-            let (outside, inside) = (row[107], row[112]);
+            let row = rig.along_the_plank();
+            let line: Vec<String> = row
+                .iter()
+                .step_by(10)
+                .map(|l| format!("{:.3}", luminance(l)))
+                .collect();
             println!(
                 "measure: {side} door, probes {probes}: along the plank, from 1.1 m outside, every 10 cm: {}",
                 line.join(" ")
             );
             println!(
-                "measure: at the box's edge {outside:.3} outside, {inside:.3} inside: {:.1} %",
-                100.0 * (outside - inside).abs() / outside.max(inside)
+                "measure: at the box's edge a step of {:.1} %",
+                100.0 * edge_step(&row)
             );
+            // Somebody stands in the doorway.
+            rig.white_slab(in_sealed(3.0, 1.19, 0.0), Vec3::new(0.4, 1.8, 0.4), false);
             let (eye, to) = (in_sealed(4.6, 2.2, -4.5), in_sealed(2.8, 0.8, 1.5));
             let texels = rig.look_at_size(size, eye, to, 0.9);
             save(&format!("{side}-door-outside-{probes}"), &texels, size, 0.6);

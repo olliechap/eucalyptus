@@ -13,7 +13,7 @@ use euc_lighting::settings::{SHADOW_METHOD, TIME_KEY_BLEND};
 use euc_lighting::time_keys::blend_probe_entries;
 use euc_lighting::{
     LightDesc, LightingFeature, LightingHandle, LightingSettings, PagedCell, PagedProbes,
-    PagedRoom, ProbeCellDesc, ProbeRoomDesc, ProbeVolume,
+    PagedRoom, ProbeCellDesc, ProbeOpening, ProbeRoomDesc, ProbeVolume,
 };
 use euc_math::{DVec3, Vec3, WorldPos};
 use euc_reflect::settings::SettingValue;
@@ -569,12 +569,14 @@ fn leaf_cells(volumes: &[ProbeVolume; 2]) -> [PagedCell<'_>; 2] {
     })
 }
 
-fn paged_room((min, max): Corners, volume: &ProbeVolume) -> PagedRoom<'_> {
+fn paged_room(room: u64, (min, max): Corners, volume: &ProbeVolume) -> PagedRoom<'_> {
     PagedRoom {
+        room,
         bounds_min: pos(min),
         bounds_max: pos(max),
         volume,
         lights: [PROBE_CHANNEL_SUN, 0, 0, 0],
+        openings: &[],
     }
 }
 
@@ -615,7 +617,8 @@ fn rooms_match_their_twin() {
     let rooms: Vec<PagedRoom> = ROOMS
         .into_iter()
         .zip(&volumes)
-        .map(|(c, v)| paged_room(c, v))
+        .zip(0..)
+        .map(|((c, v), i)| paged_room(i, c, v))
         .collect();
     let twin_rooms = PagedProbes::build_with_rooms(&leaf_cells(&leaves), &rooms, true).unwrap();
     let results = rig.render(1);
@@ -634,6 +637,289 @@ fn rooms_match_their_twin() {
     }
     let bits = |all: &[[f32; 4]]| -> Vec<_> { all.iter().map(|v| v.map(f32::to_bits)).collect() };
     assert_eq!(bits(&rig.render(1)), bits(&without));
+    assert_eq!(rig.r.device().take_validation_errors().len(), 0);
+}
+
+fn opening(
+    centre: [f64; 3],
+    normal: [f32; 3],
+    half_extents: [f32; 2],
+    to_room: Option<u64>,
+) -> ProbeOpening {
+    ProbeOpening {
+        centre: pos(centre),
+        normal: Vec3::new(normal[0], normal[1], normal[2]),
+        half_extents,
+        to_room,
+        open: 1.0,
+    }
+}
+
+/// Doors and hatches of [`ROOMS`]: between two rooms that touch, to the outside where the leaf cell
+/// has probes near, where it has none that are valid and where it has no page, out of a room into the
+/// one around it, in a ceiling, and in a wall at 30°.
+fn room_openings() -> [Vec<ProbeOpening>; 4] {
+    let door = [0.5, 1.0];
+    let (x, z) = ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
+    let mut ajar = opening([13.5, 1.0, 4.1], z, [0.4, 0.9], None);
+    ajar.open = 0.6;
+    [
+        vec![
+            opening([20.0, 1.0, 7.0], x, door, Some(2)),
+            // In the middle of its wall, and with a normal that is not of unit length.
+            opening([12.12, 1.0, 8.0], [-2.0, 0.0, 0.0], [0.6, 1.1], None),
+            ajar,
+            opening([17.0, 4.0, 7.0], [0.0, 1.0, 0.0], [0.7, 0.6], None),
+            // The door of the room inside this one, which is in none of its walls.
+            opening([14.0, 1.0, 7.0], z, door, Some(1)),
+        ],
+        vec![opening([14.0, 1.0, 7.0], z, door, Some(0))],
+        vec![
+            opening([20.0, 1.0, 7.0], x, door, Some(0)),
+            opening([22.0, 1.0, 10.0], [0.5, 0.0, 0.866], door, None),
+        ],
+        vec![opening([5.0, 1.0, 18.0], z, door, None)],
+    ]
+}
+
+/// Points behind every opening: in it, on the box's side, and beside it, at several depths.
+fn opening_samples(rooms: &[Corners], openings: &[Vec<ProbeOpening>]) -> Vec<(Vec3, Vec3)> {
+    let mut out = Vec::new();
+    for ((min, max), openings) in rooms.iter().zip(openings) {
+        let mid = Vec3::new(
+            0.5 * (min[0] + max[0]) as f32,
+            0.5 * (min[1] + max[1]) as f32,
+            0.5 * (min[2] + max[2]) as f32,
+        );
+        for o in openings {
+            let c = o.centre.relative_to(WorldPos::ORIGIN);
+            let n = o.normal.normalize_or_zero();
+            let n = if n.dot(mid - c) < 0.0 { n * -1.0 } else { n };
+            let up = if n.y.abs() > 0.99 { Vec3::Z } else { Vec3::Y };
+            let across = up.cross(n);
+            for d in [-0.2, 0.0, 0.06, 0.13, 0.31, 0.52, 0.77, 0.98, 1.3] {
+                for (u, v) in [
+                    (0.01, 0.02),
+                    (0.45, -0.3),
+                    (-0.61, 0.2),
+                    (0.74, 0.8),
+                    (0.2, 1.15),
+                ] {
+                    let p = c + n * d + across * u + up * v;
+                    // Twice: the reader does something else before every other one.
+                    for normal in [Vec3::ZERO, Vec3::ZERO, n, n, up, up] {
+                        out.push((p, normal));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// LGT-69: light that comes in through openings is read on the GPU as in the twin, and a room whose
+/// openings are shut, or that has none, reads what it did without, to the bit.
+#[test]
+fn openings_match_their_twin() {
+    let openings = room_openings();
+    let mut samples = room_samples(&ROOMS);
+    samples.extend(opening_samples(&ROOMS, &openings));
+    let Some(mut rig) = Rig::with_normals(samples.clone(), settings(&[])) else {
+        return;
+    };
+    let mut leaves = [volume(0.0, 0.0, 2.0, 1.0), volume(16.0, 16.0, 4.0, 2.0)];
+    // No valid probe of the leaf cell is near the door at x = 12.
+    for i in 0..leaves[0].len() {
+        let [nx, ny, _] = leaves[0].dims;
+        let (x, z) = (i as u32 % nx, i as u32 / (nx * ny));
+        if (5..=6).contains(&x) && (3..=4).contains(&z) {
+            leaves[0].valid[i] = false;
+        }
+    }
+    place_leaves(&rig.lighting, &leaves);
+    let mut volumes: Vec<ProbeVolume> = (0..4u8)
+        .map(|i| room_volume(ROOMS[i as usize].0, ROOMS[i as usize].1, 5.0 + f32::from(i)))
+        .collect();
+    // The third room's probes do not hold the sun.
+    volumes[2].shadow_sun = false;
+    volumes[2].shadow.clear();
+    for (i, v) in (0..).zip(&volumes) {
+        let desc = room_desc(ROOMS[i as usize], 1);
+        rig.lighting.set_probe_room(i, desc).unwrap();
+        rig.lighting
+            .set_probe_room_key(i, 0, Some(v.clone()))
+            .unwrap();
+    }
+    let twin_of = |openings: &[Vec<ProbeOpening>]| {
+        let rooms: Vec<PagedRoom> = (0..4)
+            .map(|i| {
+                let mut room = paged_room(i as u64, ROOMS[i], &volumes[i]);
+                room.openings = &openings[i];
+                if i == 2 {
+                    room.lights = [0; 4];
+                }
+                room
+            })
+            .collect();
+        PagedProbes::build_with_rooms(&leaf_cells(&leaves), &rooms, true).unwrap()
+    };
+    let none = [const { Vec::new() }; 4];
+    let without = rig.render(1);
+    check_at(&samples, &without, &twin_of(&none), "no openings");
+
+    let set = |rig: &Rig, openings: &[Vec<ProbeOpening>]| {
+        for (i, o) in (0..).zip(openings) {
+            rig.lighting.set_probe_room_openings(i, o).unwrap();
+        }
+    };
+    set(&rig, &openings);
+    let results = rig.render(1);
+    check_at(&samples, &results, &twin_of(&openings), "openings");
+    let bits = |all: &[[f32; 4]]| -> Vec<_> { all.iter().map(|v| v.map(f32::to_bits)).collect() };
+    let (before, after) = (bits(&without), bits(&results));
+    let changed = samples.iter().enumerate().filter(|(i, _)| {
+        let at = i * PER_SAMPLE..(i + 1) * PER_SAMPLE;
+        before[at.clone()] != after[at]
+    });
+    assert!(changed.count() > 200);
+
+    let shut = openings.map(|mut openings| {
+        for o in &mut openings {
+            o.open = 0.0;
+        }
+        openings
+    });
+    set(&rig, &shut);
+    assert_eq!(bits(&rig.render(1)), before);
+    set(&rig, &none);
+    assert_eq!(bits(&rig.render(1)), before);
+    assert_eq!(rig.r.device().take_validation_errors().len(), 0);
+}
+
+/// LGT-69: a door opens and shuts, the room behind it goes and comes back, and the pages pack again;
+/// the light through it follows. More than four are the largest four, and what is not an opening is
+/// refused.
+#[test]
+fn an_opening_follows_its_door() {
+    let openings = room_openings();
+    let samples = opening_samples(&ROOMS, &openings);
+    let Some(mut rig) = Rig::with_normals(samples.clone(), settings(&[])) else {
+        return;
+    };
+    let leaves = [volume(0.0, 0.0, 2.0, 1.0), volume(16.0, 16.0, 4.0, 2.0)];
+    place_leaves(&rig.lighting, &leaves);
+    let extra = |i: usize| -> Corners {
+        let x = 17.0 + (i % 5) as f64 * 3.0;
+        let z = 17.0 + (i / 5) as f64 * 3.0;
+        ([x, 0.0, z], [x + 2.0, 3.0, z + 2.0])
+    };
+    let corners = |i: usize| ROOMS.get(i).copied().unwrap_or_else(|| extra(i - 4));
+    let volumes: Vec<ProbeVolume> = (0..16)
+        .map(|i| room_volume(corners(i).0, corners(i).1, 5.0 + i as f32))
+        .collect();
+    let place = |rig: &Rig, i: usize| {
+        let desc = room_desc(corners(i), 1);
+        rig.lighting.set_probe_room(i as u64, desc).unwrap();
+        let v = Some(volumes[i].clone());
+        rig.lighting.set_probe_room_key(i as u64, 0, v).unwrap();
+    };
+    let check_rooms = |rig: &mut Rig, rooms: &[usize], of: &[Vec<ProbeOpening>], what: &str| {
+        let results = rig.render(1);
+        let rooms: Vec<PagedRoom> = rooms
+            .iter()
+            .map(|i| {
+                let mut room = paged_room(*i as u64, corners(*i), &volumes[*i]);
+                room.openings = of.get(*i).map_or(&[], Vec::as_slice);
+                room
+            })
+            .collect();
+        let want = PagedProbes::build_with_rooms(&leaf_cells(&leaves), &rooms, true).unwrap();
+        check_at(&samples, &results, &want, what);
+    };
+    for (i, openings) in openings.iter().enumerate() {
+        place(&rig, i);
+        rig.lighting
+            .set_probe_room_openings(i as u64, openings)
+            .unwrap();
+    }
+    let all = [0, 1, 2, 3];
+    check_rooms(&mut rig, &all, &openings, "open");
+    let packed = rig.lighting.probe_page_stats();
+    let mut now = openings.clone();
+    for open in [0.6, 0.0, 0.3, 1.0] {
+        now[0][0].open = open;
+        rig.lighting.set_probe_room_openings(0, &now[0]).unwrap();
+        check_rooms(&mut rig, &all, &now, "a door that moves");
+    }
+    // No page moved for it.
+    assert_eq!(rig.lighting.probe_page_stats(), packed);
+
+    // The room behind the door goes: the leaf cell's probes are read through it, until it is back.
+    rig.lighting.remove_probe_room(2);
+    check_rooms(&mut rig, &[0, 1, 3], &now, "the other room gone");
+    place(&rig, 2);
+    now[2].clear();
+    check_rooms(&mut rig, &all, &now, "back, without its openings");
+    now[2] = openings[2].clone();
+    rig.lighting.set_probe_room_openings(2, &now[2]).unwrap();
+    check_rooms(&mut rig, &all, &now, "back");
+
+    // More rooms, until the pages pack again.
+    let mut placed = all.to_vec();
+    while rig.lighting.probe_page_stats().repacks == packed.repacks {
+        let i = placed.len();
+        assert!(i < volumes.len(), "never packed again");
+        place(&rig, i);
+        placed.push(i);
+        check_rooms(&mut rig, &placed, &now, "more rooms");
+    }
+
+    // A fifth, larger than the fourth, takes its place; one that is not in the room's walls, none.
+    let [mut small, mut large, beside] = [now[0][2], now[0][2], now[0][0]];
+    small.half_extents = [0.1, 0.1];
+    large.centre = pos([18.0, 1.0, 10.0]);
+    now[0].push(large);
+    now[0][2] = small;
+    let mut given = now[0].clone();
+    given.push(ProbeOpening {
+        centre: pos([20.0, 9.0, 7.0]),
+        half_extents: [3.0, 3.0],
+        ..beside
+    });
+    rig.lighting.set_probe_room_openings(0, &given).unwrap();
+    now[0].remove(2);
+    check_rooms(&mut rig, &placed, &now, "the largest four");
+
+    let good = now[0][0];
+    let nan = f32::NAN;
+    for bad in [
+        ProbeOpening {
+            normal: Vec3::ZERO,
+            ..good
+        },
+        ProbeOpening {
+            normal: Vec3::new(nan, 0.0, 0.0),
+            ..good
+        },
+        ProbeOpening {
+            half_extents: [0.0, 1.0],
+            ..good
+        },
+        ProbeOpening {
+            half_extents: [1.0, nan],
+            ..good
+        },
+        ProbeOpening { open: nan, ..good },
+        ProbeOpening {
+            centre: pos([f64::NAN, 0.0, 0.0]),
+            ..good
+        },
+    ] {
+        assert!(rig.lighting.set_probe_room_openings(0, &[bad]).is_err());
+    }
+    assert!(rig.lighting.set_probe_room_openings(99, &[good]).is_err());
+    // What was refused changed nothing.
+    check_rooms(&mut rig, &placed, &now, "refused");
     assert_eq!(rig.r.device().take_validation_errors().len(), 0);
 }
 
@@ -671,7 +957,7 @@ fn rooms_come_go_and_blend() {
     let twin_of = |rooms: &[usize]| {
         let rooms: Vec<PagedRoom> = rooms
             .iter()
-            .map(|i| paged_room(all[*i], &volumes[*i]))
+            .map(|i| paged_room(*i as u64, all[*i], &volumes[*i]))
             .collect();
         PagedProbes::build_with_rooms(&leaf_cells(&leaves), &rooms, true).unwrap()
     };
@@ -723,8 +1009,10 @@ fn rooms_come_go_and_blend() {
         .set_probe_room_key(3, 0, Some(other.clone()))
         .unwrap();
     let results = rig.render(1);
-    let mut rooms: Vec<PagedRoom> = (0..most).map(|i| paged_room(all[i], &volumes[i])).collect();
-    rooms[3] = paged_room(moved, &other);
+    let mut rooms: Vec<PagedRoom> = (0..most)
+        .map(|i| paged_room(i as u64, all[i], &volumes[i]))
+        .collect();
+    rooms[3] = paged_room(3, moved, &other);
     let want = PagedProbes::build_with_rooms(&leaf_cells(&leaves), &rooms, true).unwrap();
     check_at(&samples, &results, &want, "room 3 elsewhere");
 
@@ -753,7 +1041,7 @@ fn rooms_come_go_and_blend() {
         }
         blend.shadow[i][0] = e[i * 9 + 1][3];
     }
-    let room = [paged_room(all[0], &blend)];
+    let room = [paged_room(0, all[0], &blend)];
     let want = PagedProbes::build_with_rooms(&leaf_cells(&leaves), &room, true).unwrap();
     check_at(&samples, &results, &want, "two keys");
     assert!(rig.lighting.probe_page_stats().blends > 0);
@@ -1005,8 +1293,9 @@ fn measure_probe_pages() {
     let Some(device) = Device::headless_for_test() else {
         return;
     };
-    // `rooms` boxes of 3 m and more over the cell, all apart from the view's ground but in the list.
-    let resolve_ms = |paged: bool, rooms: u32| -> f64 {
+    // `rooms` boxes of 3 m and more over the cell, all apart from the view's ground but in the list,
+    // or with `around` about it; with `doors`, four a room, so wide that all of it is behind them.
+    let resolve_ms = |paged: bool, rooms: u32, around: bool, doors: bool| -> f64 {
         let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
         let feature = LightingFeature::new();
         let lighting = feature.handle();
@@ -1030,13 +1319,25 @@ fn measure_probe_pages() {
             for i in 0..rooms {
                 let x = f64::from(i % 4) * 4.0;
                 let z = f64::from(i / 4) * 4.0;
-                let corners = ([x, 0.5, z], [x + 3.0, 3.5, z + 3.0]);
+                let y = if around { -1.0 } else { 0.5 };
+                let corners = ([x, y, z], [x + 3.0, y + 3.0, z + 3.0]);
                 let room = u64::from(i);
                 lighting
                     .set_probe_room(room, room_desc(corners, 1))
                     .unwrap();
                 let v = room_volume(corners.0, corners.1, 1.0);
                 lighting.set_probe_room_key(room, 0, Some(v)).unwrap();
+                if doors {
+                    let (mx, mz) = (x + 1.5, z + 1.5);
+                    let doors = [
+                        ([x, 0.5, mz], [1.0, 0.0, 0.0]),
+                        ([x + 3.0, 0.5, mz], [1.0, 0.0, 0.0]),
+                        ([mx, 0.5, z], [0.0, 0.0, 1.0]),
+                        ([mx, 0.5, z + 3.0], [0.0, 0.0, 1.0]),
+                    ]
+                    .map(|(c, n)| opening(c, n, [1.5, 1.5], None));
+                    lighting.set_probe_room_openings(room, &doors).unwrap();
+                }
             }
         } else {
             lighting.set_probes(Some(v));
@@ -1064,20 +1365,28 @@ fn measure_probe_pages() {
         samples.sort_by(f64::total_cmp);
         samples[samples.len() / 2]
     };
-    let runs = [(false, 0), (true, 0), (true, 1), (true, 4), (true, 16)];
-    let mut times = [const { Vec::new() }; 5];
+    let runs = [
+        ("flat", (false, 0, false, false)),
+        ("paged", (true, 0, false, false)),
+        ("1 room apart", (true, 1, false, false)),
+        ("4 rooms apart", (true, 4, false, false)),
+        ("16 rooms apart", (true, 16, false, false)),
+        ("16 with 4 doors each", (true, 16, false, true)),
+        ("the ground in 16 rooms", (true, 16, true, false)),
+        (
+            "the ground in 16 rooms, behind doors",
+            (true, 16, true, true),
+        ),
+    ];
+    let mut times = runs.map(|_| Vec::new());
     for _ in 0..5 {
-        for (t, (paged, rooms)) in times.iter_mut().zip(runs) {
-            t.push(resolve_ms(paged, rooms));
+        for (t, (_, (paged, rooms, around, doors))) in times.iter_mut().zip(runs) {
+            t.push(resolve_ms(paged, rooms, around, doors));
         }
     }
-    let [flat, paged_ms, one, four, sixteen] = times.map(|mut t| {
+    println!("measure: lighting.resolve, 256² view, medians of 5 runs of 20 frames, in ms:");
+    for ((what, _), mut t) in runs.into_iter().zip(times) {
         t.sort_by(f64::total_cmp);
-        t[2]
-    });
-    println!(
-        "measure: lighting.resolve, 256² view, medians of 5 runs of 20 frames: flat {flat:.3} ms, \
-         paged {paged_ms:.3} ms, with 1, 4 and 16 rooms over the cell {one:.3}, {four:.3} and \
-         {sixteen:.3} ms"
-    );
+        println!("measure: {what}: {:.3} ({:.3} to {:.3})", t[2], t[0], t[4]);
+    }
 }
