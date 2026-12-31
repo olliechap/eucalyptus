@@ -1453,3 +1453,53 @@ fn lights_on_an_interior_are_refused() {
     // A cell out of the room's reach still bakes.
     assert!(cell_scene(&manifest, &content, leaf(C), &settings).is_ok());
 }
+
+/// LGT-68: a lamp far over its own cell's content is found by the cell beside it, whose content is
+/// up there with it.
+#[test]
+fn a_lamp_high_over_its_cell_lights_its_neighbour() {
+    let mut content = Content::default();
+    content.meshes.insert(BOX, unit_box());
+    let mut manifest = ManifestBuilder::new(grid());
+    let mut add = |cell, kind, id, bytes: Vec<u8>| {
+        manifest.add_payload(
+            cell,
+            PayloadRecord {
+                kind,
+                layer: None,
+                asset: AssetId(id),
+                level: 0,
+                stored_bytes: bytes.len() as u32,
+                raw_bytes: bytes.len() as u32,
+            },
+        );
+        content.payloads.insert(AssetId(id), bytes);
+    };
+    for (x, y, id) in [(A, 0.0, 1), (B, 7.0, 2)] {
+        let cell = leaf(x);
+        let size = Vec3::new(8.0, 1.0, 8.0);
+        let meshes = vec![placed(BOX, GREY, at(cell, 1.0, y, 4.0), size)];
+        let bytes = StaticMeshes { cell, meshes }.encode().unwrap();
+        add(cell, STATIC_MESHES_KIND, id, bytes);
+    }
+    let lamp = point_light(
+        at(leaf(A), 15.0, 8.0, 8.0),
+        &LightCommon::default(),
+        &PointLight::default(),
+    );
+    let lighting = StaticLighting::new(vec![lamp], Vec::new());
+    let bytes = lighting.encode().unwrap();
+    add(leaf(A), STATIC_LIGHTING_KIND, 3, bytes);
+    manifest.include_height(leaf(A), 0.0, 1.0);
+    manifest.include_height(leaf(B), 7.0, 9.0);
+    let manifest = WorldManifest::open(manifest.finish().unwrap()).unwrap();
+    let mut settings = quick(vec![sunny()]);
+    settings.margin_m = 2.0;
+    let scene = cell_scene(&manifest, &content, leaf(B), &settings).unwrap();
+    assert_eq!(scene.point_sources, [(leaf(A), 0)]);
+    // A's box is too far under B's to be in the scene.
+    assert_eq!(scene.scene.triangles.len(), 12);
+    settings.margin_m = 0.5;
+    let scene = cell_scene(&manifest, &content, leaf(B), &settings).unwrap();
+    assert!(scene.point_sources.is_empty());
+}

@@ -623,9 +623,23 @@ fn gather<B: AsRef<[u8]>>(
         .collect();
 
     for other in manifest.cells() {
-        // A room's lamps are in its host's payload, and a deep room is under its host's content.
-        let near = other.content_bounds(grid).intersects(reach_world);
-        if !near && !rooms.iter().any(|room| room.host == other.id) {
+        // A room's lamps are in its host's payload, and a deep room is under its host's content. A
+        // lamp may be far over its cell's content, so the ground alone says whether lamps are near.
+        let content_at = other.content_bounds(grid);
+        let near = content_at.intersects(reach_world);
+        let column = DAabb {
+            min: WorldPos(DVec3::new(
+                content_at.min.0.x,
+                reach_world.min.0.y,
+                content_at.min.0.z,
+            )),
+            max: WorldPos(DVec3::new(
+                content_at.max.0.x,
+                reach_world.max.0.y,
+                content_at.max.0.z,
+            )),
+        };
+        if !column.intersects(reach_world) && !rooms.iter().any(|room| room.host == other.id) {
             continue;
         }
         let own = Own::Cell(other.id) == own;

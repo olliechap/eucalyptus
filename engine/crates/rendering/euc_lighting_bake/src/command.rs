@@ -4,9 +4,10 @@
 //!
 //! The world is a folder `eucalyptus-cook world hlod --out` wrote (LGT-66): `<world>.manifest`,
 //! whose name gives the world's asset id, and each payload and cooked mesh the manifest names as
-//! a file `<asset id, 32 hex digits>.<anything>`. The bake file (RON) gives what a cooked world
-//! does not hold yet, the time-of-day keys and each material's bake values; everything else
-//! comes from the project's `config/lighting-gi.ron` ([`CellBakeSettings::load`]):
+//! a file `<asset id, 32 hex digits>.<anything>`. Its static lamps, its reflection captures and
+//! each material's one colour (`<material>.bake_material`) are there too (LGT-68). The bake file
+//! (RON) gives the time-of-day keys, and in `materials` a colour set by hand, which goes before the
+//! folder's; everything else comes from the project's `config/lighting-gi.ron` ([`CellBakeSettings::load`]):
 //!
 //! ```ron
 //! (
@@ -15,7 +16,7 @@
 //!         sky_upper: (3000.0, 4000.0, 6000.0),
 //!         sky_lower: (500.0, 500.0, 500.0),
 //!     )],
-//!     // By asset id, hex. The default material (id 0) is a mid grey unless listed.
+//!     // Optional, by asset id, hex. The default material (id 0) is a mid grey unless listed.
 //!     materials: { "a0001": (albedo: (0.5, 0.4, 0.3)) },  // emission, one_sided optional
 //!     lightmaps: true,          // optional
 //!     capture_samples: 64,      // optional; 0 bakes no captures
@@ -50,7 +51,7 @@ use euc_asset_pipeline::Cooker;
 use euc_world::{
     payload_kind_hash, CellId, InteriorId, PayloadRecord, WorldManifest, STATIC_MESHES_KIND,
 };
-use euc_world_cook::{manifest_name, ManifestBuilder};
+use euc_world_cook::{manifest_name, ManifestBuilder, BAKE_MATERIAL_EXTENSION};
 use serde::Deserialize;
 
 use crate::cell::{
@@ -151,6 +152,16 @@ struct MaterialFile {
     one_sided: bool,
 }
 
+impl MaterialFile {
+    fn material(&self) -> BakeMaterial {
+        BakeMaterial {
+            albedo: v3(self.albedo),
+            emission: self.emission.map_or([0.0; 3], v3),
+            one_sided: self.one_sided,
+        }
+    }
+}
+
 fn yes() -> bool {
     true
 }
@@ -185,6 +196,26 @@ impl DirContent {
     }
 }
 
+impl DirContent {
+    /// The colour the world cook gave a material (LGT-68).
+    fn cooked_material(&self, material: AssetId) -> Result<BakeMaterial, String> {
+        let path = self
+            .files
+            .get(&material)
+            .filter(|path| {
+                path.extension()
+                    .is_some_and(|e| e == BAKE_MATERIAL_EXTENSION)
+            })
+            .ok_or(
+                "not in the bake file's materials, and the world's folder has no colour for it",
+            )?;
+        let shown = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+        let text = std::fs::read_to_string(path).map_err(|e| shown(&e))?;
+        let file: MaterialFile = euc_reflect::from_ron(&text).map_err(|e| shown(&e))?;
+        Ok(file.material())
+    }
+}
+
 impl BakeContent for DirContent {
     fn payload(&self, asset: AssetId) -> Result<Vec<u8>, String> {
         self.read(asset)
@@ -196,7 +227,7 @@ impl BakeContent for DirContent {
         match self.materials.get(&material) {
             Some(m) => Ok(*m),
             None if material == AssetId::NONE => Ok(BakeMaterial::diffuse([0.5; 3])),
-            None => Err("not in the bake file's materials".into()),
+            None => self.cooked_material(material),
         }
     }
 }
@@ -390,14 +421,7 @@ pub fn cook_light_bake_at(
     let mut materials = BTreeMap::new();
     for (id, m) in &file.materials {
         let id = hex_id(id).ok_or_else(|| format!("material {id:?} is not a hex asset id"))?;
-        materials.insert(
-            id,
-            BakeMaterial {
-                albedo: v3(m.albedo),
-                emission: m.emission.map_or([0.0; 3], v3),
-                one_sided: m.one_sided,
-            },
-        );
+        materials.insert(id, m.material());
     }
     let to_sun: Vec<Option<euc_math::Vec3>> = file
         .keys

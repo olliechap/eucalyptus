@@ -25,7 +25,9 @@ mod hlod;
 mod hlod_atlas;
 mod hlod_cache;
 mod instances;
+mod lights;
 mod manifest;
+mod material_colour;
 mod regions;
 mod statics;
 mod world_command;
@@ -59,7 +61,11 @@ pub use instances::{
     check_instances, InstanceCheck, InstanceDesc, InstanceError, InstanceListBuilder,
     InstanceOverride, LevelBuilder,
 };
+pub use lights::{
+    build_static_lighting, static_lighting_asset_id, StaticLightingBuild, StaticLightingPayload,
+};
 pub use manifest::{InteriorDesc, ManifestBuilder, ManifestError, PortalDesc, PORTAL_SLACK_M};
+pub use material_colour::{bake_colour, BakeColour};
 pub use regions::physics_region_size_m;
 pub use statics::{
     build_interior_static_meshes, build_static_meshes, interior_static_meshes_asset_id,
@@ -68,7 +74,7 @@ pub use statics::{
 };
 pub use world_command::{
     cook_world_hlod, manifest_name, placed_world, PlacedMesh, PlacedWorld, WorldHlodReport,
-    HLOD_RECORD_DIR,
+    BAKE_MATERIAL_EXTENSION, HLOD_RECORD_DIR,
 };
 
 use euc_math::DAabb;
