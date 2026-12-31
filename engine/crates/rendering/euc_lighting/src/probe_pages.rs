@@ -1326,6 +1326,7 @@ mod tests {
             "fn through_openings",
             "fn find_own_page",
             "fn own_page",
+            "fn pages_sh",
             "fn paged_sh",
             "fn pages_visibility",
             "fn paged_visibility",

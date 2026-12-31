@@ -648,21 +648,25 @@ fn pages_sh(q: vec3<f32>, own: u32) -> array<vec4<f32>, 9> {
 fn paged_sh(p: vec3<f32>) -> array<vec4<f32>, 9> {
     let q = p - lighting.probe_origin.xyz;
     let own = own_page(q);
-    var near = pages_sh(q, own.page);
-    if (own.w <= 0.0) {
-        return near;
+    // One read in a loop, not two in a row: a second copy of it in the shader costs a software
+    // device half as much again on every pixel, also where nothing is paged.
+    var light: array<vec4<f32>, 9>;
+    var page = own.page;
+    for (var side = 0u; side < 2u; side = side + 1u) {
+        let sh = pages_sh(q, page);
+        if (side == 0u || light[0].w <= 0.0) {
+            light = sh;
+        } else if (sh[0].w > 0.0) {
+            for (var i = 0u; i < 9u; i = i + 1u) {
+                light[i] = light[i] * (1.0 - own.w) + sh[i] * own.w;
+            }
+        }
+        if (own.w <= 0.0) {
+            break;
+        }
+        page = own.other;
     }
-    let far = pages_sh(q, own.other);
-    if (far[0].w <= 0.0) {
-        return near;
-    }
-    if (near[0].w <= 0.0) {
-        return far;
-    }
-    for (var i = 0u; i < 9u; i = i + 1u) {
-        near[i] = near[i] * (1.0 - own.w) + far[i] * own.w;
-    }
-    return near;
+    return light;
 }
 // The static visibility at q of the light whose channel code is `code`, read from the page `own` and
 // those it blends with at a border; -1 where no page covers q. A page without a channel for the light
@@ -722,16 +726,21 @@ fn paged_visibility(p: vec3<f32>, code: u32) -> f32 {
     }
     let q = p - lighting.probe_origin.xyz;
     let own = own_page(q);
-    let near = pages_visibility(q, own.page, code, own.w > 0.0);
-    if (own.w <= 0.0) {
-        return select(near, 1.0, near < 0.0);
+    var seen = -1.0;
+    var page = own.page;
+    for (var side = 0u; side < 2u; side = side + 1u) {
+        let v = pages_visibility(q, page, code, own.w > 0.0);
+        if (seen < 0.0) {
+            seen = v;
+        } else if (v >= 0.0) {
+            seen = seen * (1.0 - own.w) + v * own.w;
+        }
+        if (own.w <= 0.0) {
+            break;
+        }
+        page = own.other;
     }
-    let far = pages_visibility(q, own.other, code, true);
-    if (near < 0.0 || far < 0.0) {
-        let one = max(near, far);
-        return select(one, 1.0, one < 0.0);
-    }
-    return near * (1.0 - own.w) + far * own.w;
+    return select(seen, 1.0, seen < 0.0);
 }
 // What each of probe_shadow's channels holds at p: the uniform's, or paged, the channels of the
 // page that holds p (LGT-37).
@@ -827,12 +836,12 @@ fn probe_shadow(p: vec3<f32>) -> vec4<f32> {
     }
     if ((lighting.counts.w & FLAG_PROBE_PAGED) != 0u) {
         let lights = probe_shadow_lights(p);
-        return vec4<f32>(
-            paged_visibility(p, lights.x),
-            paged_visibility(p, lights.y),
-            paged_visibility(p, lights.z),
-            paged_visibility(p, lights.w),
-        );
+        // A loop, so the shader holds the read once and not four times.
+        var seen = vec4<f32>(1.0);
+        for (var c = 0u; c < 4u; c = c + 1u) {
+            seen[c] = paged_visibility(p, lights[c]);
+        }
+        return seen;
     }
     let hi = vec3<f32>(dims) - vec3<f32>(1.0);
     let outside = (p - lighting.probe_origin.xyz) / lighting.probe_origin.w;

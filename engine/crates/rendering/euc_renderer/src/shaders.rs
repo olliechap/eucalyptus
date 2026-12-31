@@ -2010,21 +2010,25 @@ fn fwd_pages_sh(q: vec3<f32>, own: u32) -> array<vec4<f32>, 9> {
 fn fwd_paged_sh(p: vec3<f32>) -> array<vec4<f32>, 9> {
     let q = p - fwd_view_light.probe_origin.xyz;
     let own = fwd_own_page(q);
-    var near = fwd_pages_sh(q, own.page);
-    if (own.w <= 0.0) {
-        return near;
+    // One read in a loop, not two in a row: a second copy of it in the shader costs a software
+    // device half as much again on every pixel, also where nothing is paged.
+    var light: array<vec4<f32>, 9>;
+    var page = own.page;
+    for (var side = 0u; side < 2u; side = side + 1u) {
+        let sh = fwd_pages_sh(q, page);
+        if (side == 0u || light[0].w <= 0.0) {
+            light = sh;
+        } else if (sh[0].w > 0.0) {
+            for (var i = 0u; i < 9u; i = i + 1u) {
+                light[i] = light[i] * (1.0 - own.w) + sh[i] * own.w;
+            }
+        }
+        if (own.w <= 0.0) {
+            break;
+        }
+        page = own.other;
     }
-    let far = fwd_pages_sh(q, own.other);
-    if (far[0].w <= 0.0) {
-        return near;
-    }
-    if (near[0].w <= 0.0) {
-        return far;
-    }
-    for (var i = 0u; i < 9u; i = i + 1u) {
-        near[i] = near[i] * (1.0 - own.w) + far[i] * own.w;
-    }
-    return near;
+    return light;
 }
 // The static visibility at q of the light whose channel code is `code`, read from the page `own` and
 // those it blends with at a border; -1 where no page covers q. A page without a channel for the light
@@ -2084,16 +2088,21 @@ fn fwd_paged_visibility(p: vec3<f32>, code: u32) -> f32 {
     }
     let q = p - fwd_view_light.probe_origin.xyz;
     let own = fwd_own_page(q);
-    let near = fwd_pages_visibility(q, own.page, code, own.w > 0.0);
-    if (own.w <= 0.0) {
-        return select(near, 1.0, near < 0.0);
+    var seen = -1.0;
+    var page = own.page;
+    for (var side = 0u; side < 2u; side = side + 1u) {
+        let v = fwd_pages_visibility(q, page, code, own.w > 0.0);
+        if (seen < 0.0) {
+            seen = v;
+        } else if (v >= 0.0) {
+            seen = seen * (1.0 - own.w) + v * own.w;
+        }
+        if (own.w <= 0.0) {
+            break;
+        }
+        page = own.other;
     }
-    let far = fwd_pages_visibility(q, own.other, code, true);
-    if (near < 0.0 || far < 0.0) {
-        let one = max(near, far);
-        return select(one, 1.0, one < 0.0);
-    }
-    return near * (1.0 - own.w) + far * own.w;
+    return select(seen, 1.0, seen < 0.0);
 }
 
 // Light 0's static visibility at p from the probes (LGT-23): coefficient 1's w blended over the

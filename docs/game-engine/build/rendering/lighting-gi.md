@@ -8778,6 +8778,23 @@ and sealed, is at 0.000 %.
 
 A pixel in a doorway reads two pages: a third more when all the picture is one.
 
+**After the merge check: the read is in the shader once.** `xtask web-3d` did not settle in its 420 s. As first written
+the two pages were read in a row, which put the whole read into the shader twice. SwiftShader, which Chrome draws with
+where there is no graphics card, then took half as much again on every pixel, also without paged probes. Now both pages
+are read in a loop of one turn or two, and the four shadow channels in one of four, with the same results.
+
+| SwiftShader (the one in Chrome, by itself), `lighting.resolve`, 128², ms | LGT-67 | First | Now |
+|---|---|---|---|
+| Flat probes | 116 | 179 | 120 |
+| Paged, no rooms | 119 | 173 | 120 |
+| 16 rooms apart from the view | 119 | 175 | 125 |
+| The view's ground in 16 rooms, all of it within a metre of open doors | | 186 | 128 |
+
+On lavapipe the new form takes 1.48 ms with paged probes and no rooms against 1.39 to 1.44, and 2.87 to 2.93 behind
+doors against 2.87 to 2.89. Without the short way for a point away from the border band (one more copy of the read)
+SwiftShader took 4 % less, but lavapipe 24 % more, so it stays. To measure on SwiftShader: `measure_probe_pages` with
+`VK_DRIVER_FILES` set to the `vk_swiftshader_icd.json` beside Chrome, a 128² view and few frames.
+
 **By hand, all fail as told:** the rectangle not widened, and widened by all of the depth; one shader with another depth;
 a page without valid probes counted; the leaf's page not read; openings that changed not written; openings not written
 with the lists; the share one half without the other room, and whole with it; the seal not read; nothing handed over.
