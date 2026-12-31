@@ -8441,10 +8441,9 @@ their extensions for `--payloads`, `--list` and the removal.
 - No setting, format, step version, shader or golden changed.
 
 **Still open:**
-- The bake file still names materials by hex asset id, and a material it does not list is refused. A world
-  whose objects name materials needs those ids: LGT-68.
-- A world made by commands has no static lamps, and only meshes with a second UV set in their source get
-  lightmaps: LGT-68.
+- Done, LGT-68: the bake file had to name each material by hex asset id, and a world made by commands had no
+  static lamps.
+- Only meshes with a second UV set in their source get lightmaps: LGT-71.
 - Files of the world cook that a new cook no longer writes stay in the folder. They are not listed and do no
   harm; an empty folder and a new cook clear them.
 - A leaf cell the manifest does not list gets no probes, also when a larger object of a higher cell stands in
@@ -8800,7 +8799,7 @@ them: `EUC_ROOM_SHOTS=<dir> cargo test -p euc_world_render --test baked_lighting
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | LGT-66, LGT-67 | todo |
+| P5 | M | LGT-66, LGT-67 | review |
 
 **Goal.** A world file lists its static lamps and reflection captures, and its objects' own materials give the bake
 their colours. `eucalyptus-cook world hlod --out` and `light bake --list` then light a room by its lamp, with the
@@ -8962,6 +8961,47 @@ under the same number.
 
 **Review.** Step 1's diff as a move; the gate's probes in a table; one picture of the room with the lamp, drawn by
 `euc_world_render`'s test, if a device is there.
+
+**Built, and what differs.** As written, in four files of their own: `euc_world/src/static_lighting.rs`,
+`euc_lighting_bake/src/lighting_payload.rs` (what needs lighting's types), `euc_world_cook/src/lights.rs` and
+`material_colour.rs`.
+
+- **The renderer's emission is in nits,** as the ruling asked to check: `pbr_from_ir` hands `MaterialIr::emissive`
+  over as it is, the G-buffer keeps it, and the resolve adds it to the light a surface sends back. So the bake's factor
+  is 1.
+- **A point light with a `rotation` or `two_sided` is refused too.** Neither means anything on it.
+- **The error of the payload is `WorldError::BadStaticLighting`,** a new variant, since a payload does not name its cell.
+- **A light's own fault is found before the cook** also by `terrain shelter`, which reads the same file.
+- **The file's extension is a constant,** `BAKE_MATERIAL_EXTENSION`, that both crates use. A file of another extension
+  by a material's id is no colour.
+- **An HDR texture's texels count as 1 at most,** since `level_rgba8` clamps them.
+- `BAKE_MATERIAL_EXTENSION`, `static_lighting_asset_id`, `StaticLightingBuild::add_to_manifest`, `StaticLight::check`
+  and `StaticCapture::check` are public beside what the ruling lists.
+
+The gate's room, 512 rays a probe and a metre apart: every probe above 0 with the lamp and at 0 without it, and those of
+the leaf cell outside of its walls at 0.
+
+| Red over green, the probe nearest to the middle of | |
+|---|---|
+| the red wall | 3.26 |
+| the white wall across | 1.61 |
+
+That is 2.03 times, against the 1.2 asked for. In a room of the same size with a table in it, drawn with the lamp at run
+time too, the table's shaded side has 10.0, 5.7 and 5.7 nits, and none without the lamp in the world file. By hand: 800
+lm over the room's 68 m² of white and red give 12 and 5 nits (`measure_a_room_lit_from_a_world_file` writes the
+pictures).
+
+| `world hlod` on the gate's folder, all cached, median of 21, two rounds, ms | |
+|---|---|
+| With the colours | 2.73, 2.95 |
+| Without | 2.78, 2.89 |
+
+The two colours are 154 bytes. One textured material takes 0.6 ms at 2048² and 0.2 ms at 256².
+
+**By hand, all fail as told:** a field of the payload moved; another weight for green; faces up to 2,048; the old test of
+the height; the leaf cell for a room's lamp, the larger room, the host for a capture; an empty payload; the lamp's height
+in its cell's; the mean of the stored bytes, no weight by alpha, another slot's texture; no lights written; grey for all;
+the folder's colour first.
 
 ### LGT-71 Lightmap UVs from the mesh's own cook
 

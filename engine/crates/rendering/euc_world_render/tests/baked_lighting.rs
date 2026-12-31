@@ -33,8 +33,8 @@ use euc_lighting_bake::{
 };
 use euc_math::{DAabb, DVec3, Quat, Vec3, WorldPos};
 use euc_renderer::{
-    FrameInput, GeometryId, InstanceDesc, MaterialParams, MeshData, QualityTier, Renderer,
-    RendererDesc, View, ViewId, FLAG_CAST_SHADOW, MATERIAL_FLAG_TRANSLUCENT,
+    FrameInput, GeometryId, InstanceDesc, MaterialId, MaterialParams, MeshData, QualityTier,
+    Renderer, RendererDesc, View, ViewId, FLAG_CAST_SHADOW, MATERIAL_FLAG_TRANSLUCENT,
 };
 use euc_rhi::Device;
 use euc_world::{
@@ -340,6 +340,8 @@ struct Assets {
     cube: GeometryId,
     slab: GeometryId,
     slab_mesh: AssetId,
+    /// What a mesh with none of these is drawn with is the default material.
+    materials: BTreeMap<AssetId, MaterialId>,
 }
 
 impl StaticAssets for Assets {
@@ -349,6 +351,10 @@ impl StaticAssets for Assets {
         } else {
             self.cube
         })
+    }
+
+    fn material(&mut self, material: AssetId) -> Option<MaterialId> {
+        self.materials.get(&material).copied()
     }
 }
 
@@ -425,6 +431,7 @@ impl Rig {
                 cube,
                 slab,
                 slab_mesh: cooked.slab,
+                materials: BTreeMap::new(),
             },
             tick: 0,
             cooked,
@@ -887,6 +894,21 @@ fn the_room_comes_and_goes(mut rig: Rig) {
     assert_eq!(rig.renderer.device().take_validation_errors().len(), 0);
 }
 
+/// A cooked world's folder: its manifest, and each file by the asset id in its name.
+fn read_folder(dir: &std::path::Path) -> (Vec<u8>, BTreeMap<AssetId, Vec<u8>>) {
+    let manifest = std::fs::read(dir.join(euc_world_cook::manifest_name(WORLD))).unwrap();
+    let mut files = BTreeMap::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|e| e != "manifest") {
+            let id = path.file_stem().unwrap().to_str().unwrap();
+            let id = AssetId(u128::from_str_radix(id, 16).unwrap());
+            assert!(files.insert(id, std::fs::read(&path).unwrap()).is_none());
+        }
+    }
+    (manifest, files)
+}
+
 /// The world of [`world_with_room`], without its lamp, as `eucalyptus-cook world hlod --out` and
 /// `eucalyptus-cook light bake --list` cook it from a world file and its content.
 fn cooked_by_the_commands() -> Cooked {
@@ -984,16 +1006,7 @@ fn cooked_by_the_commands() -> Cooked {
     )
     .unwrap();
 
-    let manifest = std::fs::read(out.join(euc_world_cook::manifest_name(WORLD))).unwrap();
-    let mut payloads = BTreeMap::new();
-    for entry in std::fs::read_dir(&out).unwrap() {
-        let path = entry.unwrap().path();
-        if path.extension().is_some_and(|e| e != "manifest") {
-            let id = path.file_stem().unwrap().to_str().unwrap();
-            let id = AssetId(u128::from_str_radix(id, 16).unwrap());
-            assert!(payloads.insert(id, std::fs::read(&path).unwrap()).is_none());
-        }
-    }
+    let (manifest, payloads) = read_folder(&out);
     // The room's two meshes, by guid: the post, then the slab.
     let read = WorldManifest::open(manifest.as_slice()).unwrap();
     let room = read.find_interior(ROOM).unwrap();
@@ -1577,6 +1590,194 @@ fn light_goes_through_a_doorway_without_a_step() {
     }
 }
 
+/// Writes a picture for review to `EUC_ROOM_SHOTS`, when that names a folder.
+fn save(name: &str, texels: &[[f32; 4]], size: [u32; 2], exposure: f32) {
+    let Some(dir) = std::env::var_os("EUC_ROOM_SHOTS").map(std::path::PathBuf::from) else {
+        return;
+    };
+    let code = |v: f32| {
+        let v = (v * exposure).max(0.0);
+        (255.0 * (v / (1.0 + v)).powf(1.0 / 2.2)).round() as u8
+    };
+    let bytes = texels
+        .iter()
+        .flat_map(|t| [code(t[0]), code(t[1]), code(t[2]), 255])
+        .collect();
+    let image = euc_verify::image::Image::new(size[0], size[1], bytes).unwrap();
+    image.save_png(&dir.join(format!("{name}.png"))).unwrap();
+}
+
+/// LGT-68's picture and figures: a closed white room with one red wall, 4 m by 3 m by 4 m, lit by a
+/// lamp of 800 lm, cooked and baked by the two commands from a world file, with and without the lamp
+/// in it. The game sets the same lamp itself. With `EUC_ROOM_SHOTS=<dir>` it writes the pictures.
+#[test]
+#[ignore = "a measurement"]
+fn measure_a_room_lit_from_a_world_file() {
+    let _alone = euc_verify_harness::bench::exclusive();
+    const RED: [f32; 3] = [0.8, 0.05, 0.05];
+    const WHITE: [f32; 3] = [0.8; 3];
+    let root = euc_verify_harness::scratch_dir("euc-room-from-a-file");
+    let content = root.join("content");
+    std::fs::create_dir_all(&content).unwrap();
+    std::fs::create_dir_all(root.join("config")).unwrap();
+    let write = |name: &str, text: &str| {
+        let path = root.join(name);
+        std::fs::write(&path, text).unwrap();
+        path
+    };
+    let cube = MeshData::cube(0.5);
+    for (name, [r, g, b]) in [("red", RED), ("white", WHITE)] {
+        let mut obj = format!("mtllib {name}.mtl\nusemtl {name}\n");
+        for [x, y, z] in &cube.positions {
+            obj.push_str(&format!("v {x} {y} {z}\n"));
+        }
+        for t in cube.indices.as_chunks::<3>().0 {
+            obj.push_str(&format!("f {} {} {}\n", t[0] + 1, t[1] + 1, t[2] + 1));
+        }
+        write(&format!("content/{name}.obj"), &obj);
+        let mtl = format!("newmtl {name}\nKd {r} {g} {b}\n");
+        write(&format!("content/{name}.mtl"), &mtl);
+    }
+    write(
+        "config/lighting-gi.ron",
+        "{ \"r.gi.bake_rays_per_probe\": 1024, \"r.gi.bake_margin_m\": 4.0, \
+         \"r.gi.bake_probe_min_spacing_m\": 0.5 }",
+    );
+    let night = write(
+        "bake.ron",
+        "(keys: [(to_sun: Some((0.0, -1.0, 0.0)), sky_upper: (0.0, 0.0, 0.0), \
+         sky_lower: (0.0, 0.0, 0.0))])",
+    );
+    let at = |p: WorldPos| format!("({:?}, {:?}, {:?})", p.0.x, p.0.y, p.0.z);
+    let slabs = [
+        ("white", [0.0, 0.0, 0.0], [4.0, 0.2, 4.0]),
+        ("white", [0.0, 2.8, 0.0], [4.0, 3.0, 4.0]),
+        ("red", [0.0, 0.0, 0.0], [0.2, 3.0, 4.0]),
+        ("white", [3.8, 0.0, 0.0], [4.0, 3.0, 4.0]),
+        ("white", [0.0, 0.0, 0.0], [4.0, 3.0, 0.2]),
+        ("white", [0.0, 0.0, 3.8], [4.0, 3.0, 4.0]),
+        // Furniture.
+        ("white", [1.4, 0.2, 1.4], [2.2, 0.9, 2.2]),
+    ];
+    let mut objects = Vec::new();
+    for (i, (paint, lo, hi)) in slabs.into_iter().enumerate() {
+        let mid: [f32; 3] = [0, 1, 2].map(|a| 0.5 * (lo[a] + hi[a]));
+        objects.push(format!(
+            "(guid: {}, interior: Some({}), mesh: \"{paint}.obj\", \
+             materials: [\"{paint}.obj#material/{paint}\"], position: {}, \
+             scale: ({:?}, {:?}, {:?}))",
+            i + 1,
+            ROOM.0,
+            at(in_sealed(mid[0], mid[1], mid[2])),
+            hi[0] - lo[0],
+            hi[1] - lo[1],
+            hi[2] - lo[2],
+        ));
+    }
+    let lamp_at = in_sealed(2.6, 2.3, 2.6);
+    let world = |lights: &str| {
+        format!(
+            "(world: \"{:x}\", grid: (leaf_size_m: 16.0, levels: 3, size_log2: 5, \
+             slab_height_m: 64.0), interiors: [(id: {room}, bounds: ({}, {}))], \
+             portals: [(id: 1, from: {room}, kind: Door, centre: {}, normal: (0.0, 0.0, -1.0), \
+             half_extents: (0.5, 0.9))], {lights} objects: [{}])",
+            WORLD.0,
+            at(in_sealed(0.0, 0.0, 0.0)),
+            at(in_sealed(4.0, 3.0, 4.0)),
+            at(in_sealed(2.0, 1.1, 0.0)),
+            objects.join(", "),
+            room = ROOM.0,
+        )
+    };
+    let lit = format!(
+        "lights: [(position: {}, kind: Point(lumens: 800.0))],",
+        at(lamp_at)
+    );
+    let size = [640, 480];
+    for (name, lights) in [("before", ""), ("after", lit.as_str())] {
+        let file = write("world.ron", &world(lights));
+        let out = root.join(name);
+        let report = euc_world_cook::cook_world_hlod(
+            &root,
+            &content,
+            &file,
+            Some(&out),
+            &euc_world_cook::HlodSettings::default(),
+        )
+        .unwrap();
+        println!("measure: {name}: {}", report.lines()[1]);
+        let bake = euc_lighting_bake::cook_light_bake(
+            &root,
+            &content,
+            &out,
+            &night,
+            &[],
+            None,
+            euc_lighting_bake::BakePayloads::World,
+        )
+        .unwrap();
+        let (manifest, payloads) = read_folder(&out);
+        // The two materials, as the folder names them.
+        let mut paints = Vec::new();
+        for entry in std::fs::read_dir(&out).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|e| e == "bake_material") {
+                let id = path.file_stem().unwrap().to_str().unwrap();
+                let id = AssetId(u128::from_str_radix(id, 16).unwrap());
+                let red = std::fs::read_to_string(&path).unwrap().contains("0.05");
+                paints.push((id, if red { RED } else { WHITE }));
+            }
+        }
+        assert_eq!(paints.len(), 2);
+        let cooked = Cooked {
+            manifest,
+            payloads,
+            bakes: bake.cells,
+            added: Vec::new(),
+            rooms: bake.interiors,
+            room_added: Vec::new(),
+            slab: SLAB,
+        };
+        let Some(mut rig) = Rig::over(1, || cooked) else {
+            return;
+        };
+        for (id, [r, g, b]) in paints {
+            let material = rig.renderer.scene_mut().add_material(MaterialParams {
+                base_color: [r, g, b, 1.0],
+                ..MaterialParams::default()
+            });
+            rig.assets.materials.insert(id, material);
+        }
+        rig.lighting.remove_light(1);
+        let lamp = LightDesc::point(lamp_at, 800.0, 12.0).with_shadows(true);
+        rig.lighting.set_light(7, lamp);
+        rig.lighting.set_sky(SkyLight {
+            intensity_scale: 1.0,
+            upper_hemisphere_color: [0.0; 3],
+            lower_hemisphere_color: [0.0; 3],
+        });
+        rig.lighting.set_settings(LightingSettings {
+            gi_method: GiMethod::Baked,
+            shadow_method: ShadowMethod::Baked,
+            ..LightingSettings::for_tier(QualityTier::High)
+        });
+        rig.lighting.set_key_sun(Some(Vec3::new(0.0, -1.0, 0.0)));
+        rig.run(AT_ROOM, 20);
+        assert_eq!(rig.lighting.probe_page_stats().rooms, 1);
+        let (eye, to) = (in_sealed(3.6, 1.9, 3.6), in_sealed(0.9, 0.8, 0.9));
+        let texels = rig.look_at_size(size, eye, to, 1.3);
+        save(&format!("file-lamp-{name}"), &texels, size, 0.04);
+        // The table's low z side, which the lamp does not reach.
+        let (eye, to) = (in_sealed(1.8, 0.6, 0.5), in_sealed(1.8, 0.5, 1.4));
+        let shade = rig.look(eye, to, 0.3);
+        let mean = [0, 1, 2].map(|i| {
+            let sum: f64 = shade.iter().map(|t| f64::from(t[i])).sum();
+            sum / shade.len() as f64
+        });
+        println!("measure: {name}: in the table's shade {mean:.4?} nits");
+    }
+}
+
 /// LGT-67's figures and pictures: the light along a plank through an open door, from 1 m outside to
 /// 1 m inside, and the step where the room's probes begin, for a door that faces the sun and one that
 /// does not; and what a room's probes take. With `EUC_ROOM_SHOTS=<dir>` it writes the
@@ -1585,20 +1786,6 @@ fn light_goes_through_a_doorway_without_a_step() {
 #[ignore = "a measurement"]
 fn measure_a_room_with_an_open_door() {
     let _alone = euc_verify_harness::bench::exclusive();
-    let dir = std::env::var_os("EUC_ROOM_SHOTS").map(std::path::PathBuf::from);
-    let save = |name: &str, texels: &[[f32; 4]], size: [u32; 2], exposure: f32| {
-        let Some(dir) = &dir else { return };
-        let code = |v: f32| {
-            let v = (v * exposure).max(0.0);
-            (255.0 * (v / (1.0 + v)).powf(1.0 / 2.2)).round() as u8
-        };
-        let bytes = texels
-            .iter()
-            .flat_map(|t| [code(t[0]), code(t[1]), code(t[2]), 255])
-            .collect();
-        let image = euc_verify::image::Image::new(size[0], size[1], bytes).unwrap();
-        image.save_png(&dir.join(format!("{name}.png"))).unwrap();
-    };
     let size = [640, 480];
     let (sunny, shady) = (noon(), Vec3::new(noon().x, noon().y, -noon().z));
     for (door, sun, own) in [

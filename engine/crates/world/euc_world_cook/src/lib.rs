@@ -9,7 +9,9 @@
 //! [`InstanceListBuilder`] write cooked levels and the instances that place them, and
 //! [`check_instances`] checks what they expand to (WPART-11). [`build_static_meshes`] writes
 //! each cell's and data layer's `static_meshes` payload (WPART-35), and
-//! [`build_static_colliders`] its `static_colliders` payload (PHYS-06c).
+//! [`build_static_colliders`] its `static_colliders` payload (PHYS-06c). [`build_static_lighting`]
+//! writes each cell's `static_lighting` payload and [`bake_colour`] a material's one colour, for the
+//! light bake (LGT-68).
 //!
 //! Cook output is deterministic: the same objects give the same result whatever order they
 //! arrive in.

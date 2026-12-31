@@ -467,13 +467,15 @@ impl ManifestBuilder {
             entry.bad_height = true;
             return self;
         }
-        // Adding +0.0 turns -0.0 into +0.0 and leaves every other finite value as it is.
-        let (min_y, max_y) = (min_y + 0.0, max_y + 0.0);
         let (lo, hi) = (min_y.min(max_y), min_y.max(max_y));
-        entry.height = Some(match entry.height {
+        let (lo, hi) = match entry.height {
             Some((a, b)) => (a.min(lo), b.max(hi)),
             None => (lo, hi),
-        });
+        };
+        // Adding +0.0 turns -0.0 into +0.0 and leaves every other finite value as it is. It comes
+        // after the last `min` and `max`: an optimised build drops it before them, since either may
+        // return any zero.
+        entry.height = Some((lo + 0.0, hi + 0.0));
         self
     }
 

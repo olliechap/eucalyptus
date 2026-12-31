@@ -94,6 +94,35 @@ These are the player's settings, and the quality presets set them. The rows are 
 | Shadows stop a little way off | `r.shadow.distance_m` |
 | You cannot tell which part is wrong | `client.features.light_debug(mode)`, which draws one part of the lighting |
 
+## Bake a world's lamps
+
+List the lamps that never move, and the places that shiny things reflect, in the world file:
+
+```ron
+lights: [
+    // Lumens; a bulb has 800 to 1,600. `color` is linear, white when left out; only its hue counts.
+    (position: (21.0, 2.4, 5.0), kind: Point(lumens: 800.0), color: (1.0, 0.8, 0.55)),
+    // Nits. It shines along its own -Z; `rotation` is optional, `two_sided` false when left out.
+    (position: (21.0, 2.9, 5.0), rotation: (-0.70710677, 0.0, 0.0, 0.70710677),
+     kind: Rect(width: 1.2, height: 0.3, nits: 3000.0)),
+    (position: (29.0, 3.0, 9.0), kind: Disc(radius: 0.2, nits: 8000.0), two_sided: true),
+],
+captures: [
+    // `centre` is the position when left out; `rotation`, `blend_m` (1.0) and `face_size` (128) are optional.
+    (position: (21.0, 1.5, 5.0), half_extents: (3.0, 1.5, 3.0)),
+],
+```
+
+Then cook the world and bake it: `eucalyptus-cook world hlod --out DIR`, `eucalyptus-cook light bake --world DIR
+--list`. The bake takes each object's colour from its own first material; `materials` in the bake file is only for a
+colour you want to set by hand. For a room at night give a key without a sun and with a dark sky.
+
+- The bake holds the bounced light. Set the same lamp in the game with `set_light` too, at the same place and as
+  bright, for the light that falls straight from it (until LGT-72).
+- `WorldBakedLighting::sync` asks which of your lights a baked lamp is, by its `position`, so its baked shadows fall
+  only on its own light. Answer `Some(LightKey::User(n))`, with the number you gave `set_light`.
+- A lamp the player can switch off does not belong in the list: its bounced light would stay.
+
 ## Light in rooms
 
 `eucalyptus-cook light bake --list` gives each interior of the world file an atlas for its lightmapped meshes and
