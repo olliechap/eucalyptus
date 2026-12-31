@@ -26,9 +26,9 @@ use euc_lighting::{
     LightingSettings, LightmapReceiver, PagedCell, PagedProbes, ShadowMethod, LIT_HDR,
 };
 use euc_lighting_bake::{
-    baked_cell_payloads, baked_interior_payloads, generate_lightmap_uvs, BakeContent, BakeMaterial,
-    BakeSun, CellBake, CellBakeSettings, CellBaker, CellPayload, InteriorBake, InteriorPayload,
-    LightmapMesh, LightmapSettings, StaticLight, StaticLighting, TimeKey, UvSettings,
+    baked_cell_payloads, baked_interior_payloads, generate_lightmap_uvs, point_light, BakeContent,
+    BakeMaterial, BakeSun, CellBake, CellBakeSettings, CellBaker, CellPayload, InteriorBake,
+    InteriorPayload, LightmapMesh, LightmapSettings, StaticLighting, TimeKey, UvSettings,
     STATIC_LIGHTING_KIND,
 };
 use euc_math::{DAabb, DVec3, Quat, Vec3, WorldPos};
@@ -179,7 +179,7 @@ fn world() -> (ManifestBuilder, Content) {
                 corner(cell).offset(Vec3::new(6.0, 0.01, 6.0)),
                 Vec3::ONE,
             ));
-            let lamp = StaticLight::point(
+            let lamp = point_light(
                 corner(cell).offset(Vec3::new(8.0, 2.0, 8.0)),
                 &LightCommon::default(),
                 &PointLight::default(),

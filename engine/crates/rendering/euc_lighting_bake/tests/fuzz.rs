@@ -5,10 +5,10 @@
 
 use euc_lighting::{CaptureBox, CaptureDesc, CaptureEncoding};
 use euc_lighting_bake::{
-    generate_lightmap_uvs, BakeMaterial, BakePoint, BakeScene, BakeSun, CaptureBakeSettings,
-    LightmapInstance, LightmapMesh, LightmapReceivers, LightmapSettings, LightmapUvs,
-    MeshSdfSettings, ProbeBakeSettings, StaticLight, StaticLightShape, StaticLighting, SunKeys,
-    SurfaceCardSettings, UvSettings,
+    generate_lightmap_uvs, static_capture, BakeMaterial, BakePoint, BakeScene, BakeSun,
+    CaptureBakeSettings, LightmapInstance, LightmapMesh, LightmapReceivers, LightmapSettings,
+    LightmapUvs, MeshSdfSettings, ProbeBakeSettings, StaticLight, StaticLightShape, StaticLighting,
+    SunKeys, SurfaceCardSettings, UvSettings,
 };
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use euc_memory::CountingAllocator;
@@ -105,7 +105,7 @@ fn static_lighting() -> Vec<Vec<u8>> {
             ),
             light(StaticLightShape::Disc { radius: 0.25 }, 50.0, false),
         ],
-        vec![room(64), room(128)],
+        vec![static_capture(&room(64)), static_capture(&room(128))],
     );
     [StaticLighting::default(), full]
         .iter()

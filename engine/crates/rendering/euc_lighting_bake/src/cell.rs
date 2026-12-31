@@ -36,11 +36,12 @@ use euc_lighting::units;
 use euc_math::{DAabb, DVec3, Quat, Vec3, WorldPos};
 use euc_reflect::settings::{SettingValue, Values};
 use euc_world::{
-    CellId, InteriorId, InteriorRecord, StaticMeshes, WorldManifest, STATIC_MESHES_KIND,
+    CellId, InteriorId, InteriorRecord, StaticLightShape, StaticLighting, StaticMeshes,
+    WorldManifest, STATIC_LIGHTING_KIND, STATIC_MESHES_KIND,
 };
 
 use crate::capture::{CaptureBakeCook, CaptureBakeSettings, CaptureBaker, SunKeys};
-use crate::lighting_payload::{StaticLightShape, StaticLighting, STATIC_LIGHTING_KIND};
+use crate::lighting_payload::capture_desc;
 use crate::lightmap::{
     LightmapBaker, LightmapCook, LightmapInstance, LightmapReceivers, LightmapSettings,
     MAX_SAMPLES_PER_TEXEL,
@@ -642,7 +643,8 @@ fn gather<B: AsRef<[u8]>>(
                 let lighting = StaticLighting::decode(&bytes)
                     .map_err(|e| BakeError::BadScene(format!("cell {}: {e}", other.id)))?;
                 if own {
-                    gatherer.out.captures.extend_from_slice(&lighting.captures);
+                    let captures = lighting.captures.iter().map(capture_desc);
+                    gatherer.out.captures.extend(captures);
                 }
                 for (light_index, light) in lighting.lights.iter().enumerate() {
                     let at = relative(light.position, origin);

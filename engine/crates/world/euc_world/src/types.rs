@@ -152,6 +152,9 @@ pub enum WorldError {
         kind: &'static str,
         reason: String,
     },
+    /// Static lights or captures no payload may hold, or a damaged payload of them (LGT-68).
+    #[error("bad static lighting: {0}")]
+    BadStaticLighting(String),
     /// A cell delta that is damaged or malformed, or a persistence call made at the wrong
     /// time (WPART-13).
     #[error("bad cell delta: {0}")]

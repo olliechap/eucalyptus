@@ -14,11 +14,11 @@ use euc_ddc::{DerivedDataCache, StepRunner};
 use euc_lighting::captures::{CaptureBox, CaptureDesc};
 use euc_lighting::components::{AreaLight, AreaShape, LightCommon, PointLight};
 use euc_lighting_bake::{
-    bake_probe_volume, baked_interior_payloads, capture_scene, cell_bake_keys, cell_scene,
-    generate_lightmap_uvs, interior_scene, BakeContent, BakeError, BakeMaterial, BakeScene,
-    BakeSun, CellBakeSettings, CellBaker, InteriorBake, LightmapMesh, LightmapSettings,
-    ProbeBakeSettings, StaticLight, StaticLightShape, StaticLighting, TimeKey, UvSettings,
-    STATIC_LIGHTING_KIND,
+    area_light, bake_probe_volume, baked_interior_payloads, capture_scene, cell_bake_keys,
+    cell_scene, generate_lightmap_uvs, interior_scene, point_light, static_capture, BakeContent,
+    BakeMaterial, BakeScene, BakeSun, CellBakeSettings, CellBaker, InteriorBake, LightmapMesh,
+    LightmapSettings, ProbeBakeSettings, StaticLight, StaticLightShape, StaticLighting, TimeKey,
+    UvSettings, STATIC_LIGHTING_KIND,
 };
 use euc_math::{DAabb, DVec3, Quat, Vec3, WorldPos};
 use euc_world::{
@@ -259,7 +259,7 @@ impl World {
         );
 
         // A lamp and a capture in A; a one-sided panel in B.
-        let lamp = StaticLight::point(
+        let lamp = point_light(
             at(leaf(A), 6.0, 2.5, 6.0),
             &LightCommon::default(),
             &PointLight::default(),
@@ -273,7 +273,10 @@ impl World {
         if self.far_capture {
             captures.push(far_capture());
         }
-        let lighting = StaticLighting::new(vec![lamp], captures).encode().unwrap();
+        let lighting =
+            StaticLighting::new(vec![lamp], captures.iter().map(static_capture).collect())
+                .encode()
+                .unwrap();
         add(
             &mut manifest,
             &mut content,
@@ -281,7 +284,7 @@ impl World {
             STATIC_LIGHTING_KIND,
             lighting,
         );
-        let panel = StaticLight::area(
+        let panel = area_light(
             at(leaf(B), 8.0, 2.0, 8.0),
             down(),
             &LightCommon::default(),
@@ -338,7 +341,7 @@ fn quick(keys: Vec<TimeKey>) -> CellBakeSettings {
 
 #[test]
 fn the_payload_reads_back_and_refuses_damage() {
-    let dim = StaticLight::point(
+    let dim = point_light(
         WorldPos::ORIGIN,
         &LightCommon::default(),
         &PointLight {
@@ -346,7 +349,7 @@ fn the_payload_reads_back_and_refuses_damage() {
             ..PointLight::default()
         },
     );
-    let bright = StaticLight::area(
+    let bright = area_light(
         WorldPos(DVec3::new(1.0e5, 2.0, -3.0e4)),
         down(),
         &LightCommon::default(),
@@ -378,7 +381,10 @@ fn the_payload_reads_back_and_refuses_damage() {
         lights: vec![dim, bright],
         captures: Vec::new(),
     };
-    assert!(matches!(swapped.encode(), Err(BakeError::BadScene(_))));
+    assert!(matches!(
+        swapped.encode(),
+        Err(euc_world::WorldError::BadStaticLighting(_))
+    ));
     let mut wrong = bright;
     wrong.shape = StaticLightShape::Rect {
         width: 0.0,
@@ -454,7 +460,7 @@ fn panel_probes(two_sided: bool) -> (f32, f32) {
     let cell = leaf(A);
     let light = StaticLight {
         two_sided,
-        ..StaticLight::area(
+        ..area_light(
             at(cell, 8.0, 2.5, 8.0),
             down(),
             &LightCommon::default(),
@@ -921,7 +927,7 @@ impl House {
             record
         };
         let over_floor = |y| self.low(leaf(A)).offset(Vec3::new(3.0, FLOOR_Y + y, 3.0));
-        let lamp = StaticLight::point(
+        let lamp = point_light(
             over_floor(2.5),
             &LightCommon::default(),
             &PointLight::default(),
@@ -930,7 +936,7 @@ impl House {
             shape: AreaShape::Disc { radius: 0.1 },
             ..AreaLight::default()
         };
-        let panel = StaticLight::area(over_floor(3.0), down(), &LightCommon::default(), &panel);
+        let panel = area_light(over_floor(3.0), down(), &LightCommon::default(), &panel);
         let lamp = StaticLighting::new(vec![lamp, panel], Vec::new())
             .encode()
             .unwrap();

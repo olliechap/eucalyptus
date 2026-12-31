@@ -87,10 +87,12 @@ pub use command::{
     cook_light_bake, cook_light_bake_at, parse_cell, BakePayloads, BakeQuality, LightBakeReport,
     ListedPayloads,
 };
-pub use lighting_payload::{
-    StaticLight, StaticLightShape, StaticLighting, MAX_STATIC_LIGHTS, STATIC_LIGHTING_KIND,
-    STATIC_LIGHTING_MAGIC, STATIC_LIGHTING_NAME, STATIC_LIGHTING_VERSION,
+/// The `static_lighting` payload the bake reads; its format is the world's.
+pub use euc_world::{
+    StaticCapture, StaticLight, StaticLightShape, StaticLighting, MAX_STATIC_LIGHTS,
+    STATIC_LIGHTING_KIND, STATIC_LIGHTING_MAGIC, STATIC_LIGHTING_NAME, STATIC_LIGHTING_VERSION,
 };
+pub use lighting_payload::{area_light, capture_desc, point_light, static_capture};
 pub use lightmap::{
     bake_lightmap, BakedLightmap, Lightmap, LightmapBakeStep, LightmapBaker, LightmapCook,
     LightmapInstance, LightmapReceivers, LightmapSettings, LightmapUvCook, LightmapUvStep,

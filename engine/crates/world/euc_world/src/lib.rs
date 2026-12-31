@@ -67,6 +67,7 @@ mod portal;
 mod scripted;
 mod settings;
 mod spatial;
+mod static_lighting;
 mod static_mesh;
 mod stats;
 mod stream;
@@ -138,6 +139,10 @@ pub use settings::{
 pub use spatial::{
     distance_squared_to_bounds, CellRayHit, QueryMask, SpatialEntry, SpatialIndex,
     SpatialIndexStats, SpatialQuery, WorldFrustum, WorldPlane,
+};
+pub use static_lighting::{
+    StaticCapture, StaticLight, StaticLightShape, StaticLighting, MAX_STATIC_LIGHTS,
+    STATIC_LIGHTING_KIND, STATIC_LIGHTING_MAGIC, STATIC_LIGHTING_NAME, STATIC_LIGHTING_VERSION,
 };
 pub use static_mesh::{
     StaticMesh, StaticMeshes, STATIC_MESHES_KIND, STATIC_MESHES_MAGIC, STATIC_MESHES_NAME,
