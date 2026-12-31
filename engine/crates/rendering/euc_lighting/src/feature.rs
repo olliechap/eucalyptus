@@ -910,7 +910,13 @@ impl LightingHandle {
         self.lock().user.remove(&key);
     }
 
-    /// Removes the caller's lights and emissive meshes (not the registered emitters).
+    /// The light set under `key`.
+    pub fn light(&self, key: u64) -> Option<LightDesc> {
+        self.lock().user.get(&key).copied()
+    }
+
+    /// Removes the caller's lights and emissive meshes (not the registered emitters). A streamed
+    /// world's lamps (`euc_world_render::WorldLamps`) go too, and come back at its next sync.
     pub fn clear_lights(&self) {
         let mut s = self.lock();
         s.user.clear();

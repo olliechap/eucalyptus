@@ -143,6 +143,8 @@ code reads are live. Casters whose material has an alpha-tested shadow pipeline 
 
 **Built (no bright rows on flat ground, LGT-70, review).** A page, and one volume's shadow channels, are read up to 0.55 of a spacing outside the grid (`PROBE_REACH`) and no longer up to 0.5: flat ground lies exactly half a spacing under a cell's lowest probes, so rounding took whole rows of pixels out of the probes' light and shade.
 
+**Built (a world's lamps at run time, LGT-72, review).** Ruling: `reviews/lgt72-ruling.md`. `euc_world_render::WorldLamps` registers the `static_lighting` payload kind and sets each listed point lamp's direct light while its cell, and its room if it has one, is active. A rectangle or a disc stays with the bake. `WorldLamps::light_key` gives the baked shadow channels their light. What a lamp's numbers become, and the limits, are under "Baked fallback" with LGT-66 and LGT-68. `LightingHandle::light` is new.
+
 **Built (a world file's lamps and material colours, LGT-68, review).** `eucalyptus-cook world hlod` writes a `static_lighting` payload for each cell that has a lamp or a reflection capture in the world file's `lights` and `captures`, and with `--out` each drawn material's colour, so `light bake --list` needs no hex ids and lights a room by its own lamp. The payload's format (`MSLG`, version 1, byte for byte as it was) is `euc_world::StaticLighting` now, beside `static_meshes`, and names no lighting type; `euc_lighting_bake`'s `point_light`, `area_light`, `capture_desc` and `static_capture` turn lighting's into it and back. `gather` looks for lamps by the ground alone, so one high over its cell's content is found by the neighbour that is up there with it. The gate: a closed white room with one red wall, a lamp of 800 lm and nothing in the bake file but a key without light, baked by the two commands.
 
 **Built (the `light_bake` agent tool, LGT-35, done).** `LightSurface::with_baker` offers `light_bake` (`asset.write`): `{world, bake, cells?, quality?, out?, payloads?, list?}`, paths relative to the project. `euc_lighting_bake::ProjectBaker` (its `tools` feature), which `euc_engine_mcp` registers, runs `cook_light_bake_at`, the bake `eucalyptus-cook light bake` runs, through the project's cook cache, and returns per cell its probe volumes, lightmaps, captures, steps and cache hits, and per interior its lightmaps, steps and cache hits (WPART-46, review). `quality` is `project` (the default: the project's values and the bake file's, the command's bytes), `preview` (128 rays a probe, 16 samples a lightmap texel, 8 a capture texel), `standard` (1,024, 256, 64) or `high` (4,096, 1,024, 256); a bake without captures keeps none. The gate: one cell of a generated world baked by the tool in one project and by the command in another gives the same files. Unlike the table's row, it runs to the end and returns the report, not a job id: the server has no job queue and the asset pipeline no cook farm yet.
@@ -384,12 +386,24 @@ its texture's mean in linear light, weighted by alpha under a mask, and the emis
 - A spot light, a lamp in a data layer and a colour temperature have no place in the world file.
 - A cell that holds only a lamp has the height range 0 to 0, so one layer of probes.
 - Two lamps in one place are two lamps.
-- A point light is baked without the light that falls straight from it, so a game sets it too, until LGT-72. A
-  rectangle or a disc is baked whole, so a game does not set it again; it then has no highlight on shiny things and
-  moving things cast no sharp shadow in its light.
+- A rectangle or a disc is baked whole and not set at run time; it has no highlight on shiny things and moving things
+  cast no sharp shadow in its light. Where GI comes from `sdf` its light is missing near the camera (LGT-74).
 - A listed lamp shines in every time key: a street lamp that goes on at dusk also lights the noon key.
 - An HDR texture's texels count as 1 at most, so an emissive one lights too little: give its colour in the bake file.
 - Only meshes with a second UV set in their source get lightmaps (LGT-71).
+
+A point lamp is baked without the light that falls straight from it. At run time `euc_world_render::WorldLamps`
+(LGT-72, review) sets that from the same `static_lighting` payloads: a lamp shines while its cell is active, and its
+room if it hangs in one, with the colour and lumens of the world file, shadows on, and a range that ends at 0.5 lux
+(1 to 64 m). `LightingHandle::light` says what is set under a key, so `sync` sends only changes and sets a lamp again
+that `clear_lights` took. `WorldLamps::light_key` names the light of a baked shadow channel, whether it is set yet or
+not. `set_scale` dims a lamp or puts it out, kept while its cell is away. The limits:
+
+- A lamp without a shadow map shines through walls (LGT-73).
+- A lamp comes and goes in one step with its cell or room. If that is seen, load the cells farther out.
+- The bake has no 0.5 lux end and no 64 m end.
+- The bounced light does not follow the scale.
+- A `LampId` holds until the world is cooked again with other lamps, so it is not for saves.
 
 ### Threading and memory
 
