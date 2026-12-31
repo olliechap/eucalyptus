@@ -36,7 +36,7 @@ use euc_lighting::units;
 use euc_math::{DAabb, DVec3, Quat, Vec3, WorldPos};
 use euc_reflect::settings::{SettingValue, Values};
 use euc_world::{
-    CellId, InteriorId, InteriorRecord, StaticLightShape, StaticLighting, StaticMeshes,
+    room_of, CellId, InteriorId, InteriorRecord, StaticLightShape, StaticLighting, StaticMeshes,
     WorldManifest, STATIC_LIGHTING_KIND, STATIC_MESHES_KIND,
 };
 
@@ -580,7 +580,8 @@ impl Gatherer<'_> {
 /// cell at any level and any interior, that touch `reach_world`, and every static light in it, lit
 /// by the first key; with an owner, its lightmapped instances whole (its receivers), its other
 /// instances as casters, and a cell's authored captures. Cells in manifest order, then interiors by
-/// id, instances and lights in payload order, then the brightest point lights first.
+/// id, instances and lights in payload order, then the point lights that matter most to the owner
+/// first.
 fn gather<B: AsRef<[u8]>>(
     manifest: &WorldManifest<B>,
     content: &dyn BakeContent,
@@ -676,6 +677,10 @@ fn gather<B: AsRef<[u8]>>(
                                     intensity: color.map(|c| c * cd),
                                 },
                                 (other.id, light_index as u32),
+                                room_of(
+                                    light.position,
+                                    rooms.iter().map(|room| (room.id, room.bounds)),
+                                ),
                             ));
                             continue;
                         }
@@ -731,11 +736,34 @@ fn gather<B: AsRef<[u8]>>(
             }
         }
     }
-    // The brightest point lights first: they get the shadow mask's channels.
-    points.sort_by(|(a, sa), (b, sb)| {
-        let lum = |p: &BakePoint| crate::trace::luminance(p.intensity);
-        lum(b)
-            .total_cmp(&lum(a))
+    // Few point lights get a shadow channel, the first ones: the owner's own lamps, then those that
+    // can give its box the most light (LGT-73). What owns nothing has the brightest first.
+    let margin = settings.margin_m;
+    let give = |p: &BakePoint| {
+        let light = crate::trace::luminance(p.intensity);
+        if own == Own::Nothing {
+            return light;
+        }
+        let away: f32 = (0..3)
+            .map(|i| {
+                let (lo, hi) = (reach.min[i] + margin, reach.max[i] - margin);
+                (lo - p.position[i])
+                    .max(p.position[i] - hi)
+                    .max(0.0)
+                    .powi(2)
+            })
+            .sum();
+        light / away.max(1.0)
+    };
+    let elsewhere = |home: Option<InteriorId>| match own {
+        Own::Nothing => false,
+        Own::Cell(_) => home.is_some(),
+        Own::Interior(room) => home != Some(room),
+    };
+    points.sort_by(|(a, sa, ha), (b, sb, hb)| {
+        elsewhere(*ha)
+            .cmp(&elsewhere(*hb))
+            .then_with(|| give(b).total_cmp(&give(a)))
             .then_with(|| {
                 let bits = |p: &BakePoint| p.position.map(f32::to_bits);
                 bits(a).cmp(&bits(b))
@@ -743,8 +771,8 @@ fn gather<B: AsRef<[u8]>>(
             .then_with(|| sa.cmp(sb))
     });
     let mut out = gatherer.out;
-    out.point_sources = points.iter().map(|(_, s)| *s).collect();
-    out.scene.points = points.into_iter().map(|(p, _)| p).collect();
+    out.point_sources = points.iter().map(|(_, s, _)| *s).collect();
+    out.scene.points = points.into_iter().map(|(p, _, _)| p).collect();
     Ok(out)
 }
 

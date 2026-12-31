@@ -125,9 +125,11 @@ pub const FORWARD_FROXEL_LIGHTS: &str = "forward.froxel_lights";
 /// `(x, z)` of [`ForwardProbeGrid`] at `z·dims.x + x`, whose `x` is the bits of the entry index
 /// of that cell's page ([`PROBE_NO_PAGE`] for none). A page is a [`PROBE_PAGE_HEADER`]-entry
 /// header, then its probes as above: entry 0 is the volume's probe (0, 0, 0) relative to the
-/// table's origin and its spacing; entry 1 the bits of its dims and [`PROBE_PAGE_SEAMS`]; entry
+/// table's origin and its spacing; entry 1 the bits of its dims, then [`PROBE_PAGE_SEAMS`] and from
+/// bit [`PROBE_PAGE_PLACE_SHIFT`] on the number of the page's place ([`place_number`]); entry
 /// 2 the bits of what each shadow channel holds (lighting's codes: 0 none, `u32::MAX` the
-/// shadowed directional light, slot + 1 a local light).
+/// shadowed directional light, slot + 1 a local light, with [`PROBE_CHANNEL_UNMAPPED`] one that
+/// counts only where it has no shadow map).
 ///
 /// Rooms may have pages of their own (LGT-67). A table cell's `y` is then the bits of the entry
 /// index of its list of rooms and its `z` how many there are, at most [`PROBE_ROOMS_PER_CELL`]; a
@@ -151,6 +153,23 @@ pub const PROBE_NO_PAGE: u32 = u32::MAX;
 /// Page flag: a point within half a spacing of the page's grid on the ground plane blends in the
 /// neighbouring page, so cells meet without a seam.
 pub const PROBE_PAGE_SEAMS: u32 = 1;
+/// Where the number of a page's place ([`place_number`]) begins in the word of its flags.
+pub const PROBE_PAGE_PLACE_SHIFT: u32 = 8;
+
+/// A place as a number from 1 to below 2^24, which a page's flags and a packed light's `f32` both
+/// hold: 1 outside, else a mix of the room's key, which two rooms seldom share. 0 is left for a
+/// place that is not known.
+pub fn place_number(room: Option<u64>) -> u32 {
+    const ROOMS: u64 = (1 << 24) - 2;
+    match room {
+        None => 1,
+        Some(key) => {
+            let mut h = key.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            h = (h ^ (h >> 32)).wrapping_mul(0xd6e8_feb8_6659_fd93);
+            2 + ((h ^ (h >> 32)) % ROOMS) as u32
+        }
+    }
+}
 /// The most rooms in a table cell's list (LGT-67).
 pub const PROBE_ROOMS_PER_CELL: u32 = 16;
 /// A point is in a room if it is in its box drawn in by this much on each side...
@@ -173,6 +192,10 @@ pub const ROOM_BLEND_M: f32 = 1.0;
 pub const OPENING_SPREAD: f32 = 0.5;
 /// A shadow channel's code for the shadowed directional light.
 pub const PROBE_CHANNEL_SUN: u32 = u32::MAX;
+/// With a local light's slot plus one, a shadow channel's code for a light that counts only in a
+/// view where it has no shadow map (LGT-73). [`PROBE_CHANNEL_SUN`] has the bit too: ask for that
+/// first.
+pub const PROBE_CHANNEL_UNMAPPED: u32 = 1 << 31;
 /// Depth32Float 2D texture, reverse-Z, one layer per cascade of directional light 0 and at
 /// least two layers, so its default view is a 2D array.
 pub const FORWARD_CASCADES: &str = "forward.cascades";
@@ -1865,18 +1888,73 @@ pub mod twin {
         code: u32,
         normal: Vec3,
     ) -> f32 {
+        placed_visibility(grid, probes, p, (code, 0), normal)
+    }
+
+    /// [`paged_visibility_at`] of a light's code and place ([`super::place_number`]).
+    fn placed_visibility(
+        grid: &ForwardProbeGrid,
+        probes: &[[f32; 4]],
+        p: Vec3,
+        light: (u32, u32),
+        normal: Vec3,
+    ) -> f32 {
         let q = p - grid.origin;
         let own = own_page(grid, probes, q, normal);
         if own.w <= 0.0 {
-            return pages_visibility(grid, probes, q, own.page, code, false).unwrap_or(1.0);
+            return pages_visibility(grid, probes, q, own.page, light, false).unwrap_or(1.0);
         }
-        let near = pages_visibility(grid, probes, q, own.page, code, true);
+        let near = pages_visibility(grid, probes, q, own.page, light, true);
         match (
             near,
-            pages_visibility(grid, probes, q, own.other, code, true),
+            pages_visibility(grid, probes, q, own.other, light, true),
         ) {
             (Some(near), Some(far)) => near * (1.0 - own.w) + far * own.w,
             (near, far) => near.or(far).unwrap_or(1.0),
+        }
+    }
+
+    /// The place a page's probes belong to ([`super::place_number`]), from its header.
+    fn page_place(probes: &[[f32; 4]], page: usize) -> u32 {
+        probes
+            .get(page + 1)
+            .map_or(0, |h| h[3].to_bits() >> super::PROBE_PAGE_PLACE_SHIFT)
+    }
+
+    /// The share of a local light that a shadowed point of the opaque scene sees past the scene's
+    /// static casters, as lighting's resolve has it (`static_visibility`, LGT-73). `code` is the
+    /// light's slot plus one, `place` where it hangs ([`super::place_number`], 0 for not known),
+    /// and `mapped` whether it has a shadow map in the view.
+    pub fn local_visibility(
+        grid: &ForwardProbeGrid,
+        probes: &[[f32; 4]],
+        p: Vec3,
+        normal: Vec3,
+        (code, place, mapped): (u32, u32, bool),
+    ) -> f32 {
+        let own = own_page(grid, probes, p - grid.origin, normal);
+        let Some(page) = own.page else {
+            return 1.0;
+        };
+        let lights = probes.get(page + 2).copied().unwrap_or([0.0; 4]);
+        let holds = |code: u32| lights.iter().any(|c| c.to_bits() == code);
+        if holds(code) {
+            return placed_visibility(grid, probes, p, (code, 0), normal);
+        }
+        let unmapped = code | super::PROBE_CHANNEL_UNMAPPED;
+        if mapped {
+            return 1.0;
+        }
+        if holds(unmapped) {
+            return placed_visibility(grid, probes, p, (unmapped, place), normal);
+        }
+        if place == 0 {
+            return 1.0;
+        }
+        let of = |page: usize| f32::from(page_place(probes, page) == place);
+        match own.other {
+            Some(other) if own.w > 0.0 => of(page) * (1.0 - own.w) + of(other) * own.w,
+            _ => of(page),
         }
     }
 
@@ -1888,17 +1966,21 @@ pub mod twin {
         probes: &[[f32; 4]],
         q: Vec3,
         own: Option<usize>,
-        code: u32,
+        (code, place): (u32, u32),
         known: bool,
     ) -> Option<f32> {
         let (mut total, mut weight) = (0.0f32, 0.0f32);
+        let unmapped =
+            code != super::PROBE_CHANNEL_SUN && code & super::PROBE_CHANNEL_UNMAPPED != 0;
         for (page, w) in pages_around(grid, probes, q, own) {
             let lights = probes
                 .get(page + 2)
                 .copied()
                 .unwrap_or([0.0; 4])
                 .map(f32::to_bits);
-            let mut v = 1.0;
+            // `channel_missing`: only the resolve asks for such a code.
+            let elsewhere = unmapped && place != 0 && page_place(probes, page) != place;
+            let mut v = if elsewhere { 0.0 } else { 1.0 };
             if let Some(channel) = lights.iter().position(|c| *c == code && code != 0) {
                 let corners = page_corners(probes, page, page_coord(probes, page, q));
                 let (mut sum, mut cw_sum) = (0.0, 0.0);
@@ -3244,5 +3326,19 @@ mod tests {
         // Without live probes the flag is not packed.
         view.probes = None;
         assert_eq!(view.flags() & FORWARD_FLAG_PROBE_SUN_SHADOW, 0);
+    }
+
+    /// A room's number is never that of outside or of a place not known, and a packed light's `f32`
+    /// holds it (LGT-73).
+    #[test]
+    fn a_places_number_fits_a_light() {
+        assert_eq!(super::place_number(None), 1);
+        let numbers: std::collections::BTreeSet<u32> = (0..10_000)
+            .map(|key| super::place_number(Some(key)))
+            .collect();
+        assert!(numbers.len() > 9_980, "{} apart", numbers.len());
+        for n in numbers {
+            assert!((2..1 << 24).contains(&n) && n as f32 as u32 == n, "{n}");
+        }
     }
 }

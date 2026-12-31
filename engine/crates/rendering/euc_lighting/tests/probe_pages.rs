@@ -12,13 +12,15 @@ use euc_lighting::lightmap::{Lightmap, LightmapReceiver};
 use euc_lighting::settings::{SHADOW_METHOD, TIME_KEY_BLEND};
 use euc_lighting::time_keys::blend_probe_entries;
 use euc_lighting::{
-    LightDesc, LightingFeature, LightingHandle, LightingSettings, PagedCell, PagedProbes,
-    PagedRoom, ProbeCellDesc, ProbeOpening, ProbeRoomDesc, ProbeVolume,
+    GpuLight, LightDesc, LightPlace, LightingFeature, LightingHandle, LightingSettings, PagedCell,
+    PagedProbes, PagedRoom, PlacedLight, ProbeCellDesc, ProbeOpening, ProbeRoomDesc, ProbeVolume,
 };
 use euc_math::{DVec3, Vec3, WorldPos};
 use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::create_pipeline;
-use euc_renderer::forward_light::{twin, PROBE_CHANNEL_SUN, PROBE_NO_PAGE, PROBE_ROOMS_PER_CELL};
+use euc_renderer::forward_light::{
+    twin, PROBE_CHANNEL_SUN, PROBE_CHANNEL_UNMAPPED, PROBE_NO_PAGE, PROBE_ROOMS_PER_CELL,
+};
 use euc_renderer::graph::RenderGraph;
 use euc_renderer::shaders::{FORWARD_LIGHT_WGSL, VIEW_WGSL};
 use euc_renderer::{
@@ -27,9 +29,9 @@ use euc_renderer::{
     Renderer, RendererDesc, View, ViewId, FLAG_CAST_SHADOW,
 };
 use euc_rhi::{
-    BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
-    BindingType, Buffer, BufferDesc, BufferUsage, ComputePassDesc, ComputePipelineDesc, Device,
-    PipelineDesc, PipelineHandle, ShaderStages,
+    BindGroupDesc, BindGroupEntry, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry,
+    BindingResource, BindingType, Buffer, BufferDesc, BufferUsage, ComputePassDesc,
+    ComputePipelineDesc, Device, PipelineDesc, PipelineHandle, ShaderLibrary, ShaderStages,
 };
 use std::sync::{Arc, Mutex};
 
@@ -1389,4 +1391,249 @@ fn measure_probe_pages() {
         t.sort_by(f64::total_cmp);
         println!("measure: {what}: {:.3} ({:.3} to {:.3})", t[2], t[0], t[4]);
     }
+}
+
+/// Runs the resolve's rule for a lamp (`static_visibility`) over the paged `probes` for each sample
+/// and light: its slot is its place in `lights`, and `slots` says which have a shadow map.
+fn resolve_visibility(
+    device: &Device,
+    probes: &PagedProbes,
+    lights: &[LightDesc],
+    slots: &[u32],
+    samples: &[(Vec3, Vec3)],
+) -> Vec<f32> {
+    use euc_lighting::shaders::{AMBIENT_WGSL, COMMON_WGSL, SHADOW_LOOKUP_WGSL, VOLUME_WGSL};
+    let globals: String = VOLUME_WGSL
+        .lines()
+        .filter(|l| l.starts_with("@group") && !l.contains("write>"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let source = format!(
+        "{VIEW_WGSL}{COMMON_WGSL}{AMBIENT_WGSL}{SHADOW_LOOKUP_WGSL}{globals}
+@group(3) @binding(0) var<storage, read> samples: array<vec4<f32>>;
+@group(3) @binding(1) var<storage, read_write> results: array<f32>;
+@compute @workgroup_size(1)
+fn lamps(@builtin(global_invocation_id) id: vec3<u32>) {{
+    let p = samples[id.x * 2u].xyz;
+    probe_normal = samples[id.x * 2u + 1u].xyz;
+    let held = static_lights_at(p);
+    let mask = probe_shadow(p, held);
+    let count = arrayLength(&lights);
+    for (var slot = 0u; slot < count; slot = slot + 1u) {{
+        results[id.x * count + slot] = static_visibility(slot, lights[slot], p, held, mask);
+    }}
+}}
+"
+    );
+    let binding = |name: &str| -> (u32, u32) {
+        let line = globals.lines().find(|l| l.contains(&format!(" {name}:")));
+        let line = line.unwrap_or_else(|| panic!("{name} is not bound"));
+        let number = |after: &str| {
+            let at = line.find(after).unwrap() + after.len();
+            line[at..at + line[at..].find(')').unwrap()]
+                .parse()
+                .unwrap()
+        };
+        (number("@group("), number("@binding("))
+    };
+    let buffer = |label: &str, bytes: Vec<u8>, usage: BufferUsage| {
+        let usage = usage | BufferUsage::COPY_DST | BufferUsage::COPY_SRC;
+        let desc = BufferDesc::new(label.to_string(), bytes.len() as u64, usage);
+        device.create_buffer_init(&desc, &bytes).unwrap()
+    };
+    let floats =
+        |v: &[[f32; 4]]| -> Vec<u8> { v.iter().flatten().flat_map(|f| f.to_le_bytes()).collect() };
+    let grid = probes.grid(WorldPos::ORIGIN);
+    let mut uniform = [[0.0f32; 4]; 54];
+    // Local shadows, the probes, their shadows, paged.
+    uniform[0][3] = f32::from_bits(16 | 4 | 32768 | 131_072);
+    uniform[11] = [grid.origin.x, grid.origin.y, grid.origin.z, grid.spacing_m];
+    let [x, y, z] = grid.dims;
+    uniform[12] = [x, y, z, x * y * z].map(f32::from_bits);
+    let packed: Vec<[f32; 4]> = lights
+        .iter()
+        .map(|l| GpuLight::pack(l, WorldPos::ORIGIN).unwrap())
+        .flat_map(|l| [l.pos_range, l.color, l.dir_kind, l.cone])
+        .collect();
+    let slot_bytes = slots.iter().flat_map(|s| s.to_le_bytes()).collect();
+    let input: Vec<[f32; 4]> = samples
+        .iter()
+        .flat_map(|(p, n)| [[p.x, p.y, p.z, 0.0], [n.x, n.y, n.z, 0.0]])
+        .collect();
+    let size = samples.len() * lights.len() * 4;
+    let storage = BufferUsage::STORAGE;
+    let output = buffer("test.lamp_results", vec![0; size], storage);
+    let bound = [
+        (
+            binding("lighting"),
+            BindingType::UniformBuffer,
+            buffer("test.lighting", floats(&uniform), BufferUsage::UNIFORM),
+        ),
+        (
+            binding("lights"),
+            BindingType::STORAGE_READ,
+            buffer("test.lights", floats(&packed), storage),
+        ),
+        (
+            binding("probes"),
+            BindingType::STORAGE_READ,
+            buffer("test.probes", floats(&probes.entries), storage),
+        ),
+        (
+            binding("shadow_slots"),
+            BindingType::STORAGE_READ,
+            buffer("test.slots", slot_bytes, storage),
+        ),
+        (
+            (3, 0),
+            BindingType::STORAGE_READ,
+            buffer("test.lamp_samples", floats(&input), storage),
+        ),
+        ((3, 1), BindingType::STORAGE_RW, output),
+    ];
+    let mut layouts = Vec::new();
+    let mut groups = Vec::new();
+    for group in 0..4 {
+        let of = bound.iter().filter(|((g, _), ..)| *g == group);
+        let entries = of
+            .clone()
+            .map(|((_, b), kind, _)| BindGroupLayoutEntry::new(*b, ShaderStages::COMPUTE, *kind));
+        let layout = device
+            .create_bind_group_layout(&BindGroupLayoutDesc::new("test.lamps", entries.collect()))
+            .unwrap();
+        let desc = BindGroupDesc {
+            label: "test.lamps".into(),
+            layout,
+            entries: of
+                .map(|((_, binding), _, buffer)| BindGroupEntry {
+                    binding: *binding,
+                    resource: BindingResource::buffer(*buffer),
+                })
+                .collect(),
+        };
+        layouts.push(layout);
+        groups.push(device.create_bind_group(&desc).unwrap());
+    }
+    let library = ShaderLibrary::new();
+    let pipeline = device.pipeline_cache().get_or_create_blocking(
+        &PipelineDesc::Compute(ComputePipelineDesc {
+            label: "test.lamps".into(),
+            shader: library.stage(&source, "lamps"),
+            layouts,
+            push_constant_bytes: 0,
+        }),
+        &library,
+    );
+    device.submit_with("test.lamps", |encoder| {
+        encoder.begin_compute_pass(&ComputePassDesc::new("test.lamps"));
+        encoder.set_pipeline(pipeline);
+        for (i, group) in (0..).zip(&groups) {
+            encoder.set_bind_group(i, *group);
+        }
+        encoder.dispatch(samples.len() as u32, 1, 1);
+        encoder.end_compute_pass();
+    });
+    let bytes = device.read_buffer(output, 0, size as u64).unwrap();
+    let words = bytes.as_chunks::<4>().0.iter();
+    words.map(|b| f32::from_le_bytes(*b)).collect()
+}
+
+/// LGT-73: what stops a lamp that has no shadow map: its channel in the page, else the walls of its
+/// place, blended at a door as the light is. The resolve does as its twin.
+#[test]
+fn lamps_without_a_map_match_their_twin() {
+    let openings = room_openings();
+    let mut samples = room_samples(&ROOMS);
+    samples.extend(opening_samples(&ROOMS, &openings));
+    let mid = |i: usize| {
+        let (lo, hi) = ROOMS[i];
+        pos([0, 1, 2].map(|a| 0.5 * (lo[a] + hi[a])))
+    };
+    let lamp = |at: WorldPos, place| {
+        LightDesc::point(at, 800.0, 40.0)
+            .with_shadows(true)
+            .with_place(place)
+    };
+    // In the first room's page and in its neighbour's; in no page; not listed; outside; with a map;
+    // one whose maps leave casters out; too far away; one that casts none.
+    let mut short = lamp(at(0.0, 0.0, 0.0), LightPlace::Outside);
+    short.range_m = 0.5;
+    let lights = [
+        lamp(mid(0), LightPlace::Room(0)),
+        lamp(mid(2), LightPlace::Room(2)),
+        lamp(mid(0), LightPlace::Unknown),
+        lamp(at(8.0, 3.0, 2.0), LightPlace::Outside),
+        lamp(mid(0), LightPlace::Room(0)),
+        lamp(mid(0), LightPlace::Room(0)),
+        short,
+        lamp(mid(2), LightPlace::Room(2)).with_shadows(false),
+        lamp(mid(1), LightPlace::Unknown),
+    ];
+    let slots = [0, 0, 0, 0, 1, 0, 0, 0, 0];
+    let bare = |slot: u32| (slot + 1) | PROBE_CHANNEL_UNMAPPED;
+    let leaves = [volume(0.0, 0.0, 2.0, 1.0), volume(16.0, 16.0, 4.0, 2.0)];
+    let volumes: Vec<ProbeVolume> = (0..4u8)
+        .map(|i| {
+            let mut v = room_volume(ROOMS[i as usize].0, ROOMS[i as usize].1, 5.0 + f32::from(i));
+            for (k, s) in v.shadow.iter_mut().enumerate() {
+                *s = [0, 1, 2, 3].map(|c| ((k * (c + 3) + i as usize) % 8) as f32 / 8.0);
+            }
+            v
+        })
+        .collect();
+    let rooms: Vec<PagedRoom> = (0..4)
+        .map(|i| {
+            let mut room = paged_room(i as u64, ROOMS[i], &volumes[i]);
+            room.openings = &openings[i];
+            room.lights = match i {
+                0 => [PROBE_CHANNEL_SUN, bare(0), bare(4), 5 + 1],
+                1 => [bare(8), 0, 0, 0],
+                2 => [PROBE_CHANNEL_SUN, bare(0), bare(6), 0],
+                _ => [0; 4],
+            };
+            room
+        })
+        .collect();
+    let probes = PagedProbes::build_with_rooms(&leaf_cells(&leaves), &rooms, true).unwrap();
+    let place = |l: &LightDesc| GpuLight::pack(l, WorldPos::ORIGIN).unwrap().dir_kind[0] as u32;
+    let twin_of = |(p, n): (Vec3, Vec3), slot: usize| {
+        let light = PlacedLight {
+            slot: slot as u32,
+            place: place(&lights[slot]),
+            mapped: slots[slot] != 0,
+        };
+        probes.local_visibility(at(p.x.into(), p.y.into(), p.z.into()), n, light)
+    };
+    // Its room's own light and its neighbour's, by the walls alone.
+    let inside = |i: usize| {
+        let c = mid(i).relative_to(WorldPos::ORIGIN);
+        (c + Vec3::new(0.0, 0.0, 1.9), Vec3::ZERO)
+    };
+    assert_eq!(twin_of(inside(2), 1), 1.0);
+    assert_eq!(twin_of(inside(3), 1), 0.0);
+    assert_eq!(twin_of(inside(3), 3), 0.0);
+    assert_eq!((twin_of(inside(3), 2), twin_of(inside(3), 7)), (1.0, 1.0));
+    assert_eq!(twin_of(inside(0), 4), 1.0);
+
+    let Some(device) = Device::headless_for_test() else {
+        return;
+    };
+    let got = resolve_visibility(&device, &probes, &lights, &slots, &samples);
+    let (mut part, mut none) = (0, 0);
+    for (i, sample) in samples.iter().enumerate() {
+        for slot in 0..lights.len() {
+            // One that does not reach the point adds no light, whatever is said of it.
+            if slot == 6 {
+                continue;
+            }
+            let (got, want) = (got[i * lights.len() + slot], twin_of(*sample, slot));
+            assert!(
+                (got - want).abs() < 1e-3,
+                "{sample:?}, light {slot}: {got} for {want}"
+            );
+            part += usize::from(want > 0.0 && want < 1.0);
+            none += usize::from(want == 0.0);
+        }
+    }
+    assert!(part > 500 && none > 500, "{part} in part, {none} dark");
 }

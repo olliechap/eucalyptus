@@ -113,6 +113,8 @@ const FLAG_CAPTURES: u32 = 65536u;
 const FLAG_PROBE_PAGED: u32 = 131072u;
 const PAGE_HEADER: u32 = 3u;
 const PAGE_SEAMS: u32 = 1u;
+// Where the number of the page's place begins in the same word.
+const PAGE_PLACE_SHIFT: u32 = 8u;
 // How far outside its grid a volume or a page is read, in spacings (LGT-70): half of one, which its
 // probes' cells cover, and a little more. Flat ground lies half a spacing under the lowest probes to
 // the bit, and a position from the depth buffer falls on both sides of it.
@@ -673,8 +675,8 @@ fn paged_sh(p: vec3<f32>) -> array<vec4<f32>, 9> {
     return light;
 }
 // The static visibility at q of the light whose channel code is `code`, read from the page `own` and
-// those it blends with at a border; -1 where no page covers q. A page without a channel for the light
-// sees it whole. So does one that has it and no valid probe near q, unless `known`: then it does not
+// those it blends with at a border; -1 where no page covers q. Of a light that a page has no channel
+// for it says channel_missing. So does one that has it and no valid probe near q, unless `known`: then it does not
 // count.
 fn pages_visibility(q: vec3<f32>, own: u32, code: u32, known: bool) -> f32 {
     if (own == NO_PAGE) {
@@ -695,7 +697,7 @@ fn pages_visibility(q: vec3<f32>, own: u32, code: u32, known: bool) -> f32 {
                 channel = c;
             }
         }
-        var v = 1.0;
+        var v = channel_missing(page, code);
         if (channel < 4u) {
             let g = page_coord(page, q);
             var sum = 0.0;
@@ -722,8 +724,8 @@ fn pages_visibility(q: vec3<f32>, own: u32, code: u32, known: bool) -> f32 {
     }
     return total / weight;
 }
-// The paged probes' static visibility of the light whose channel code is `code`: 1 from a page
-// without a channel for it or without a valid probe near p, and where no page covers p.
+// The paged probes' static visibility of the light whose channel code is `code`: channel_missing from
+// a page without a channel for it or without a valid probe near p, and 1 where no page covers p.
 fn paged_visibility(p: vec3<f32>, code: u32) -> f32 {
     if (code == 0u) {
         return 1.0;
@@ -832,14 +834,14 @@ fn sh_irradiance(sh: array<vec4<f32>, 9>, n: vec3<f32>) -> vec3<f32> {
 // The probes' shadow channels at `p` (LGT-23), blended with probe_sh's weights over the valid
 // probes from the w of coefficients 1 to 4; 1 where no probe covers `p` or the volume has none.
 // Each probe covers a cell one spacing wide, so a point up to half a spacing outside the grid
-// (the ground under the lowest layer) takes the nearest probes.
-fn probe_shadow(p: vec3<f32>) -> vec4<f32> {
+// (the ground under the lowest layer) takes the nearest probes. `lights` says what each channel holds,
+// probe_shadow_lights or fewer: paged, one with 0 is not read.
+fn probe_shadow(p: vec3<f32>, lights: vec4<u32>) -> vec4<f32> {
     let dims = lighting.probe_dims.xyz;
     if ((lighting.counts.w & FLAG_PROBE_SHADOW) == 0u || lighting.probe_dims.w == 0u) {
         return vec4<f32>(1.0);
     }
     if ((lighting.counts.w & FLAG_PROBE_PAGED) != 0u) {
-        let lights = probe_shadow_lights(p);
         // A loop, so the shader holds the read once and not four times; into an array, since Windows'
         // own compiler gives up on a vector's part written by index in a loop (LGT-65).
         var seen: array<f32, 4>;
@@ -882,6 +884,8 @@ fn probe_shadow(p: vec3<f32>) -> vec4<f32> {
 }
 
 const LIGHTMAP_SUN: u32 = 0xffffffffu;
+// The bit of a channel that holds a lamp only for the views where it has no map (LGT-73).
+const CHANNEL_UNMAPPED: u32 = 0x80000000u;
 
 // A light's share of its static shadow from the pixel's lightmap mask: 1 unless a channel holds
 // `light`.
@@ -2261,6 +2265,76 @@ fn cube_face(v: vec3<f32>) -> u32 {
     return select(5u, 4u, v.z >= 0.0);
 }
 
+// Whether a light has a shadow map in this view.
+fn local_mapped(slot: u32) -> bool {
+    let count = arrayLength(&shadow_slots);
+    return (lighting.counts.w & FLAG_LOCAL_SHADOW) != 0u && slot < count && shadow_slots[min(slot, count - 1u)] != 0u;
+}
+
+// Where a light hangs (lights.rs): 0 for not known, 1 for outside, else a room's number.
+fn light_place(light: GpuLight) -> u32 {
+    return select(0u, u32(light.dir_kind.x), light_kind(light) == KIND_POINT);
+}
+
+fn page_place(page: u32) -> u32 {
+    return bitcast<u32>(probes[page + 1u].w) >> PAGE_PLACE_SHIFT;
+}
+
+// What a page without a channel for a light says of it: 1, but for a lamp without a map, which the walls
+// of its place stop (LGT-73).
+fn channel_missing(page: u32, code: u32) -> f32 {
+    if (code == LIGHTMAP_SUN || (code & CHANNEL_UNMAPPED) == 0u) {
+        return 1.0;
+    }
+    let place = light_place(lights[(code & ~CHANNEL_UNMAPPED) - 1u]);
+    return select(0.0, 1.0, place == 0u || place == page_place(page));
+}
+
+// What the probes' channels hold at p that counts there: a lamp that they hold for want of a map counts
+// only where it has none in this view and reaches p, so its channel is not read in vain.
+fn static_lights_at(p: vec3<f32>) -> vec4<u32> {
+    let held = probe_shadow_lights(p);
+    var out: array<u32, 4>;
+    for (var c = 0u; c < 4u; c = c + 1u) {
+        out[c] = held[c];
+        if (held[c] != LIGHTMAP_SUN && (held[c] & CHANNEL_UNMAPPED) != 0u) {
+            let slot = (held[c] & ~CHANNEL_UNMAPPED) - 1u;
+            let reach = lights[slot].pos_range;
+            let to = reach.xyz - p;
+            if (local_mapped(slot) || dot(to, to) >= reach.w * reach.w) {
+                out[c] = 0u;
+            }
+        }
+    }
+    return vec4<u32>(out[0], out[1], out[2], out[3]);
+}
+
+// The share of a lamp that p sees past the static casters no map of this view holds, by the channels
+// of static_lights_at or of a lightmap (LGT-23, LGT-73). A lamp with neither a channel nor a map lights
+// its own place alone, blended at an opening as the light is.
+fn static_visibility(slot: u32, light: GpuLight, p: vec3<f32>, channels: vec4<u32>, mask: vec4<f32>) -> f32 {
+    let code = slot + 1u;
+    for (var k = 0u; k < 4u; k = k + 1u) {
+        if (channels[k] == code || channels[k] == (code | CHANNEL_UNMAPPED)) {
+            return mask[k];
+        }
+    }
+    let place = light_place(light);
+    let wanted = FLAG_PROBE_SHADOW | FLAG_PROBE_PAGED;
+    if (place == 0u || (lighting.counts.w & wanted) != wanted || local_mapped(slot)) {
+        return 1.0;
+    }
+    let own = own_page(p - lighting.probe_origin.xyz);
+    if (own.page == NO_PAGE) {
+        return 1.0;
+    }
+    let here = select(0.0, 1.0, place == page_place(own.page));
+    if (own.w <= 0.0 || own.other == NO_PAGE) {
+        return here;
+    }
+    return mix(here, select(0.0, 1.0, place == page_place(own.other)), own.w);
+}
+
 fn local_shadow(slot: u32, p: vec3<f32>, n: vec3<f32>, l: vec3<f32>, dist: f32, phi: f32) -> f32 {
     if ((lighting.counts.w & FLAG_LOCAL_SHADOW) == 0u || slot >= arrayLength(&shadow_slots)) {
         return 1.0;
@@ -2287,6 +2361,14 @@ fn local_shadow(slot: u32, p: vec3<f32>, n: vec3<f32>, l: vec3<f32>, dist: f32, 
         return 1.0;
     }
     return filter_local(layer, uv, ndc.z, phi);
+}
+"#;
+
+/// `channel_missing` for the shaders that take [`AMBIENT_WGSL`] without [`SHADOW_LOOKUP_WGSL`]: they
+/// read no lamp's channel.
+pub(crate) const NO_LAMP_CHANNELS_WGSL: &str = r#"
+fn channel_missing(page: u32, code: u32) -> f32 {
+    return 1.0;
 }
 "#;
 
@@ -2424,8 +2506,8 @@ fn build_volume(@builtin(global_invocation_id) gid: vec3<u32>) {
     let p = view_to_world(vec3<f32>(vxy, -d));
     let min2 = max(0.25 * width * width, 1e-4);
     // Static lights' shadows the maps leave out under `baked`, from the probes (LGT-23).
-    let static_mask = probe_shadow(p);
-    let static_lights = probe_shadow_lights(p);
+    let static_lights = static_lights_at(p);
+    let static_mask = probe_shadow(p, static_lights);
 
     // The local lights of the froxel that holds the cell, each shadowed where it has a map.
     var c0 = vec3<f32>(0.0);
@@ -2449,7 +2531,7 @@ fn build_volume(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (all(inc.e <= vec3<f32>(0.0))) {
             continue;
         }
-        let e = inc.e * local_shadow(slot, p, vec3<f32>(0.0), inc.l, inc.dist, 0.0) * lightmap_mask(static_lights, static_mask, slot + 1u);
+        let e = inc.e * local_shadow(slot, p, vec3<f32>(0.0), inc.l, inc.dist, 0.0) * static_visibility(slot, light, p, static_lights, static_mask);
         c0 = c0 + e * SH_Y0;
         c1y = c1y + e * (SH_Y1 * inc.l.y);
         c1z = c1z + e * (SH_Y1 * inc.l.z);
@@ -2807,9 +2889,9 @@ fn fs_resolve(@builtin(position) pos: vec4<f32>) -> ResolveOut {
         }
     }
     // Without a lightmap, static lights' shadows come from the probes (LGT-23).
-    if (lm_index == 0u && (flags & FLAG_PROBE_SHADOW) != 0u) {
-        lm_lights = probe_shadow_lights(p);
-        lm_mask = probe_shadow(p);
+    if ((lm_index == 0u || (flags & FLAG_LIGHTMAP_SHADOW) == 0u) && (flags & FLAG_PROBE_SHADOW) != 0u) {
+        lm_lights = static_lights_at(p);
+        lm_mask = probe_shadow(p, lm_lights);
     }
     let n_view = dir_to_view(n);
     var direct = vec3<f32>(0.0);
@@ -2917,7 +2999,7 @@ fn fs_resolve(@builtin(position) pos: vec4<f32>) -> ResolveOut {
         if (attenuation <= 0.0) {
             continue;
         }
-        var shadow = local_shadow(slot, p, shadow_side(model, n, l), l, dist, phi) * lightmap_mask(lm_lights, lm_mask, slot + 1u);
+        var shadow = local_shadow(slot, p, shadow_side(model, n, l), l, dist, phi) * static_visibility(slot, light, p, lm_lights, lm_mask);
         let mapped = slot < arrayLength(&shadow_slots) && shadow_slots[min(slot, arrayLength(&shadow_slots) - 1u)] != 0u;
         if ((flags & FLAG_LOCAL_CONTACT) != 0u && light.cone.w > 0.5 && mapped && shadow > 0.0 && dot(n, l) > 0.0) {
             let len = min(lighting.sun_bias.z, 0.95 * dist);

@@ -30,7 +30,7 @@
 
 use std::borrow::Cow;
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -71,8 +71,8 @@ use crate::captures::{
 use crate::card_capture_gpu::{CaptureSources, CardCaptureStats, SURFACE_CACHE_CAPTURE_PASS};
 use crate::cluster::{ClusterConfig, ClusterGrid};
 use crate::components::{
-    AreaLight, DirectionalLight, EmissiveMeshLight, LightCommon, LightDesc, LightKind, PointLight,
-    SkyLight, SpotLight,
+    AreaLight, DirectionalLight, EmissiveMeshLight, LightCommon, LightDesc, LightKind, LightPlace,
+    PointLight, SkyLight, SpotLight,
 };
 use crate::denoise::{DenoiseInputs, DenoiseSignal, Denoiser, TemporalAtrous};
 use crate::emitters::{decompose, EmitterId, EmitterMesh, EmitterPart};
@@ -111,8 +111,8 @@ use crate::settings::{
 };
 use crate::shaders::{
     lean, shading_models_wgsl, AMBIENT_WGSL, CLUSTER_WGSL, COMMON_WGSL, GTAO_WGSL, LEAN_FLAGS,
-    LIT_STORE_WGSL, LTC_WGSL, PREPARE_WGSL, RESOLVE_WGSL, SHADOW_LOOKUP_WGSL,
-    SPECULAR_AMBIENT_WGSL, SSGI_WGSL, SSR_WGSL, VOLUME_WGSL,
+    LIT_STORE_WGSL, LTC_WGSL, NO_LAMP_CHANNELS_WGSL, PREPARE_WGSL, RESOLVE_WGSL,
+    SHADOW_LOOKUP_WGSL, SPECULAR_AMBIENT_WGSL, SSGI_WGSL, SSR_WGSL, VOLUME_WGSL,
 };
 use crate::shadow::{
     build_caster_draws, build_impostor_draws, cascade_splits, collect_casters, fit_cascades,
@@ -3045,7 +3045,7 @@ impl RenderFeature for LightingFeature {
             device,
             ctx.shaders,
             "lighting.ssgi",
-            &[AMBIENT_WGSL, SSGI_WGSL],
+            &[AMBIENT_WGSL, NO_LAMP_CHANNELS_WGSL, SSGI_WGSL],
             "fs_ssgi",
             vec![view, tex4_layout, ssgi_layout],
             hdr,
@@ -3054,7 +3054,13 @@ impl RenderFeature for LightingFeature {
             device,
             ctx.shaders,
             "lighting.ssr",
-            &[AMBIENT_WGSL, CAPTURE_WGSL, SPECULAR_AMBIENT_WGSL, SSR_WGSL],
+            &[
+                AMBIENT_WGSL,
+                NO_LAMP_CHANNELS_WGSL,
+                CAPTURE_WGSL,
+                SPECULAR_AMBIENT_WGSL,
+                SSR_WGSL,
+            ],
             "fs_ssr",
             vec![view, tex4_layout, ssr_layout],
             hdr,
@@ -3485,9 +3491,11 @@ impl RenderFeature for LightingFeature {
             };
             // Streamed cells' pages (LGT-37), after the lightmap frame, which says which
             // lights' maps leave baked casters out.
+            let casting: BTreeSet<u32> = self.shadow_candidates.iter().map(|c| c.0).collect();
             if paging {
                 let lights_list = &self.lights;
                 let frame = &self.lightmap_frame;
+                let casting = &casting;
                 let codes = |cell: &ProbeCell, v: &ProbeVolume| -> [u32; 4] {
                     if v.shadow_channels() == 0 || v.shadow.len() != v.len() {
                         return [0; 4];
@@ -3498,7 +3506,7 @@ impl RenderFeature for LightingFeature {
                         .iter()
                         .map(|k| lights_list.slot(*k))
                         .collect();
-                    frame.probe_lights(v.shadow_sun, &slots)
+                    frame.probe_lights(v.shadow_sun, &slots, casting)
                 };
                 let slot = &mut self.probe_buffer;
                 let mut buffer = |device: &Device, size: u64| {
@@ -4086,7 +4094,9 @@ impl LightingFeature {
                         .iter()
                         .map(|k| self.lights.slot(*k))
                         .collect();
-                    self.lightmap_frame.probe_lights(p.shadow_sun, &slots)
+                    let casting = self.shadow_candidates.iter().map(|c| c.0).collect();
+                    self.lightmap_frame
+                        .probe_lights(p.shadow_sun, &slots, &casting)
                 });
             (
                 s.settings,
@@ -4257,6 +4267,7 @@ impl LightingFeature {
         let planes = view_proj.frustum_planes();
         let eye = view.position.relative_to(origin);
         let local_res = settings.local_resolution.clamp(16, 4096);
+        // Every one that reaches the view, the best first.
         let mut picked = pick_shadowed(
             self.shadow_candidates.iter().map(|(slot, d)| {
                 (
@@ -4269,8 +4280,19 @@ impl LightingFeature {
             }),
             &planes,
             eye,
-            settings.max_local_lights,
+            u32::MAX,
         );
+        // Whether a lamp of the view stays without a map and the probes may say more of it: that it is
+        // in a channel, or where it hangs (LGT-73).
+        let with_maps = picked.len().min(settings.max_local_lights as usize);
+        let bare_lamp = picked[with_maps..].iter().any(|(_, d)| {
+            d.kind == LightKind::Point
+                && match paged {
+                    Some(p) => p.unmapped || d.place != LightPlace::Unknown,
+                    None => probe_lights.iter().any(|c| lightmap_pass::is_unmapped(*c)),
+                }
+        });
+        picked.truncate(with_maps);
         if keep_still {
             // By slot, not by score, so a light keeps its layers while the same ones are picked.
             picked.sort_by_key(|(slot, d)| (matches!(d.kind, LightKind::Spot { .. }), *slot));
@@ -4838,8 +4860,9 @@ impl LightingFeature {
             flags |= 16384;
         }
         let probe_shadow = probes.is_some()
-            && settings.shadow_method == ShadowMethod::Baked
-            && (probe_lights != [0; 4] || paged.is_some_and(|p| p.shadow));
+            && (bare_lamp
+                || probe_lights.iter().any(|c| lightmap_pass::is_masked(*c))
+                || paged.is_some_and(|p| p.masked));
         if probe_shadow {
             flags |= 32768;
         }

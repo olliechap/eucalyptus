@@ -21,8 +21,9 @@ use std::collections::BTreeMap;
 
 use euc_math::{Vec3, WorldPos};
 use euc_renderer::forward_light::{
-    twin, ForwardProbeGrid, PROBE_NO_PAGE, PROBE_OPENINGS_PER_ROOM, PROBE_OPENING_ENTRIES,
-    PROBE_PAGE_HEADER, PROBE_PAGE_SEAMS, PROBE_ROOMS_PER_CELL, ROOM_FRONT_M,
+    place_number, twin, ForwardProbeGrid, PROBE_NO_PAGE, PROBE_OPENINGS_PER_ROOM,
+    PROBE_OPENING_ENTRIES, PROBE_PAGE_HEADER, PROBE_PAGE_PLACE_SHIFT, PROBE_PAGE_SEAMS,
+    PROBE_ROOMS_PER_CELL, ROOM_FRONT_M,
 };
 use euc_renderer::{InsertionPoint, PassKind, RenderError, RenderGraph};
 use euc_rhi::{
@@ -30,6 +31,7 @@ use euc_rhi::{
     PipelineHandle, ShaderLibrary,
 };
 
+use crate::lightmap_pass;
 use crate::lights::LightKey;
 use crate::probes::{ProbeVolume, ShL2, SH_COEFFS};
 use crate::settings::LightingSettings;
@@ -517,15 +519,17 @@ impl RoomLists {
 }
 
 /// A page's header: the volume's probe (0, 0, 0) relative to the table's corner and its spacing;
-/// its dims and flags; the bits of what each shadow channel holds.
+/// its dims, flags and place (`room`, or outside); the bits of what each shadow channel holds.
 pub fn page_header(
     table: &PageTable,
     volume: &ProbeVolume,
     lights: [u32; 4],
     seams: bool,
+    room: Option<u64>,
 ) -> [[f32; 4]; 3] {
     let o = volume.origin.relative_to(table.origin);
-    let flags = if seams { PROBE_PAGE_SEAMS } else { 0 };
+    let seams = if seams { PROBE_PAGE_SEAMS } else { 0 };
+    let flags = seams | (place_number(room) << PROBE_PAGE_PLACE_SHIFT);
     let d = volume.dims;
     [
         [o.x, o.y, o.z, volume.spacing_m],
@@ -615,13 +619,19 @@ impl PagedProbes {
                 ));
             }
             own[slot] = entries.len() as u32;
-            entries.extend(page_header(&table, cell.volume, cell.lights, seams));
+            entries.extend(page_header(&table, cell.volume, cell.lights, seams, None));
             entries.extend(cell.volume.gpu_coefficients());
         }
         let mut pages = Vec::with_capacity(rooms.len());
         for room in rooms {
             pages.push(entries.len() as u32);
-            entries.extend(page_header(&table, room.volume, room.lights, false));
+            entries.extend(page_header(
+                &table,
+                room.volume,
+                room.lights,
+                false,
+                Some(room.room),
+            ));
             entries.extend(room.volume.gpu_coefficients());
         }
         let head = lists.write(&table, &shapes, &own, &pages);
@@ -657,6 +667,30 @@ impl PagedProbes {
             &self.entries,
             p.relative_to(WorldPos::ORIGIN),
             code,
+        )
+    }
+}
+
+/// What the resolve asks of the paged probes for a local light: its slot, its place
+/// ([`euc_renderer::forward_light::place_number`], 0 for not known) and whether it has a shadow map
+/// in the view (LGT-73).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlacedLight {
+    pub slot: u32,
+    pub place: u32,
+    pub mapped: bool,
+}
+
+impl PagedProbes {
+    /// The share of the light at `p`, on a surface with this normal, that the baked static casters
+    /// and the walls of its place let through: the CPU twin of the resolve's `static_visibility`.
+    pub fn local_visibility(&self, p: WorldPos, normal: Vec3, light: PlacedLight) -> f32 {
+        twin::local_visibility(
+            &self.grid(WorldPos::ORIGIN),
+            &self.entries,
+            p.relative_to(WorldPos::ORIGIN),
+            normal,
+            (light.slot + 1, light.place, light.mapped),
         )
     }
 }
@@ -706,7 +740,9 @@ pub(crate) type GrowBuffer<'a> =
 pub(crate) struct PagedFrame {
     pub(crate) table: PageTable,
     /// Some page's channels hold a light whose map leaves baked casters out.
-    pub(crate) shadow: bool,
+    pub(crate) masked: bool,
+    /// Some page's channels hold a lamp for the views where it has no map (LGT-73).
+    pub(crate) unmapped: bool,
     /// Some page's first channel is the sun's.
     pub(crate) sun_channel: bool,
 }
@@ -935,7 +971,8 @@ impl ProbePages {
 
         let mut frame = PagedFrame {
             table,
-            shadow: false,
+            masked: false,
+            unmapped: false,
             sun_channel: false,
         };
         let mut most_resident = 0;
@@ -946,11 +983,16 @@ impl ProbePages {
             loaded += cell.volumes.iter().flatten().count() as u32;
             // The header: the channels' lights move with the light slots.
             let codes = lights(cell, template);
-            frame.shadow |= codes != [0; 4];
+            frame.masked |= codes.iter().any(|c| lightmap_pass::is_masked(*c));
+            frame.unmapped |= codes.iter().any(|c| lightmap_pass::is_unmapped(*c));
             frame.sun_channel |= codes[0] == crate::lightmap_pass::SUN_CHANNEL;
             // A room's page never blends with another.
             let seams = settings.probe_page_seams && !is_room(id);
-            let header = page_header(&table, template, codes, seams);
+            let room = match id {
+                ProbePlace::Cell(_) => None,
+                ProbePlace::Room(room) => Some(*room),
+            };
+            let header = page_header(&table, template, codes, seams, room);
             let bits = header.map(|e| e.map(f32::to_bits));
             if table_changed || page.header != Some(bits) {
                 let bytes: Vec<u8> = header
@@ -1169,6 +1211,25 @@ mod tests {
 
     fn at(x: f64, y: f64, z: f64) -> WorldPos {
         WorldPos(DVec3::new(x, y, z))
+    }
+
+    /// LGT-73: the number of a page's place and the seams' bit do not touch each other.
+    #[test]
+    fn a_header_holds_its_place_and_its_seams() {
+        let v = volume(0.0, 0.0, 4.0, 1.0, 0.0);
+        let table = PageTable::covering(&[(at(0.0, 0.0, 0.0), at(16.0, 0.0, 16.0))]);
+        let table = table.unwrap().unwrap();
+        for room in std::iter::once(None).chain((0..10_000).map(Some)) {
+            for seams in [false, true] {
+                let word = page_header(&table, &v, [0; 4], seams, room)[1][3].to_bits();
+                assert_eq!(word & PROBE_PAGE_SEAMS != 0, seams);
+                assert_eq!(
+                    word >> PROBE_PAGE_PLACE_SHIFT,
+                    place_number(room),
+                    "{room:?}"
+                );
+            }
+        }
     }
 
     /// LGT-67: the smallest of nested rooms is read, whatever the order they are given in, and with
