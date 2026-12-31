@@ -550,8 +550,8 @@ impl LightmapFrame {
     /// when the volume holds it and its maps leave baked casters out this frame, so no light
     /// is shadowed by its static casters twice. A point light whose maps, if it has any, hold them
     /// has [`UNMAPPED_CHANNEL`] too when it is in `casting`, the slots of the lights that cast
-    /// shadows: it counts in the views where it has no map (LGT-73). `sun` is whether the volume's first channel is
-    /// the sun; `points` the slots of its point channels' lights, in order.
+    /// shadows: it counts in the views where it has no map (LGT-73). `sun` is whether the volume's
+    /// first channel is the sun; `points` the slots of its point channels' lights, in order.
     pub(crate) fn probe_lights(
         &self,
         sun: bool,

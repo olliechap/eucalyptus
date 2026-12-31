@@ -143,6 +143,8 @@ code reads are live. Casters whose material has an alpha-tested shadow pipeline 
 
 **Built (no bright rows on flat ground, LGT-70, review).** A page, and one volume's shadow channels, are read up to 0.55 of a spacing outside the grid (`PROBE_REACH`) and no longer up to 0.5: flat ground lies exactly half a spacing under a cell's lowest probes, so rounding took whole rows of pixels out of the probes' light and shade.
 
+**Built (a lamp without a shadow map stops at walls, LGT-73, review).** Ruling: `reviews/lgt73-ruling.md`. A light has a place (`LightDesc::place`: not known, outside, or a room), which `WorldLamps` gives and `GpuLight` holds as a number in a point light's unused direction, as each probe page does in its header. A lamp that has no shadow map in a view is stopped by its channel in the probes, whatever `r.shadow.method` is (`PROBE_CHANNEL_UNMAPPED` marks a channel that counts only so), and where the page has none, by the walls of its place. The bake gives the channels to the owner's own lamps first. The rule and its limits are under "Baked fallback".
+
 **Built (a world's lamps at run time, LGT-72, review).** Ruling: `reviews/lgt72-ruling.md`. `euc_world_render::WorldLamps` registers the `static_lighting` payload kind and sets each listed point lamp's direct light while its cell, and its room if it has one, is active. A rectangle or a disc stays with the bake. `WorldLamps::light_key` gives the baked shadow channels their light. What a lamp's numbers become, and the limits, are under "Baked fallback" with LGT-66 and LGT-68. `LightingHandle::light` is new.
 
 **Built (a world file's lamps and material colours, LGT-68, review).** `eucalyptus-cook world hlod` writes a `static_lighting` payload for each cell that has a lamp or a reflection capture in the world file's `lights` and `captures`, and with `--out` each drawn material's colour, so `light bake --list` needs no hex ids and lights a room by its own lamp. The payload's format (`MSLG`, version 1, byte for byte as it was) is `euc_world::StaticLighting` now, beside `static_meshes`, and names no lighting type; `euc_lighting_bake`'s `point_light`, `area_light`, `capture_desc` and `static_capture` turn lighting's into it and back. `gather` looks for lamps by the ground alone, so one high over its cell's content is found by the neighbour that is up there with it. The gate: a closed white room with one red wall, a lamp of 800 lm and nothing in the bake file but a key without light, baked by the two commands.
@@ -399,11 +401,23 @@ room if it hangs in one, with the colour and lumens of the world file, shadows o
 that `clear_lights` took. `WorldLamps::light_key` names the light of a baked shadow channel, whether it is set yet or
 not. `set_scale` dims a lamp or puts it out, kept while its cell is away. The limits:
 
-- A lamp without a shadow map shines through walls (LGT-73).
 - A lamp comes and goes in one step with its cell or room. If that is seen, load the cells farther out.
 - The bake has no 0.5 lux end and no 64 m end.
 - The bounced light does not follow the scale.
 - A `LampId` holds until the world is cooked again with other lamps, so it is not for saves.
+
+`r.shadow.max_local_lights` lamps have a shadow map in a view. For any other that casts shadows, the resolve and the
+lighting volume take what the probes know (LGT-73, review): its channel in the pixel's page, else 1 if the page is of the
+lamp's own place and 0 if not, blended with the other side's page in the metre behind an open portal. A light whose place
+is not known shines as it did. Few lamps get a channel: the owner's own first, then those that can give its box the most
+light. The limits:
+
+- Without a map a lamp's shadow is as coarse as the probes, and moving things cast none.
+- A listed lamp beyond the page's three or four channels lights only its own room, not through a window.
+- Glass, particles and other translucent things take every lamp unshadowed. So does the volumetric fog.
+- Without baked probes nothing stops a lamp that has no map.
+- A light that the game sets shines as before, unless it is given a place.
+- A world baked before LGT-73 keeps its channels, so a room may have a soft shadow less until it is baked again.
 
 ### Threading and memory
 

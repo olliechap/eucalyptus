@@ -2038,33 +2038,39 @@ fn a_world_lamp_draws_what_a_hand_set_one_draws() {
     }
 }
 
-/// LGT-73: where every lamp has a shadow map, it draws the same to the bit whether its place is known
-/// or not, under both shadow methods.
+/// LGT-73: a lamp that has the shadow map draws the same to the bit whether its place is known or
+/// not, under both shadow methods, and `cascaded` as if the bake held nothing of it. A speck of a
+/// lamp beside it has no map, so the probes' channels are read.
 #[test]
 fn a_lamp_with_a_map_is_as_before() {
-    let run = |method, place| {
+    let run = |method, key, place| {
         let mut rig = room_rig(1)?;
         rig.lighting.remove_light(1);
         rig.lighting.set_settings(LightingSettings {
             gi_method: GiMethod::Baked,
             shadow_method: method,
-            max_local_lights: 4,
+            max_local_lights: 1,
             ..LightingSettings::for_tier(QualityTier::High)
         });
         rig.lighting.set_key_sun(Some(key_suns()[1]));
         let at = corner(leaf(LIT)).offset(Vec3::new(8.0, 2.0, 8.0));
         let lamp = LightDesc::point(at, 800.0, 12.0).with_shadows(true);
-        rig.lighting.set_light(7, lamp.with_place(place));
+        rig.lighting.set_light(key, lamp.with_place(place));
+        let mut speck = LightDesc::point(in_room(2.2, 1.5, 2.0), 0.01, 0.1);
+        speck.casts_shadows = true;
+        let speck = speck.with_place(LightPlace::Outside);
+        rig.lighting.set_light(9, speck);
         rig.run(AT_ROOM, 22);
         assert_eq!(rig.room(), CellState::Active);
         Some(rig.hdr())
     };
-    for method in [ShadowMethod::Baked, ShadowMethod::Cascaded] {
-        let Some(before) = run(method, LightPlace::Unknown) else {
+    // The bake's light is the one under key 7.
+    for (method, key) in [(ShadowMethod::Baked, 7), (ShadowMethod::Cascaded, 8)] {
+        let Some(before) = run(method, key, LightPlace::Unknown) else {
             return;
         };
         assert!(before.iter().any(|b| *b != 0));
-        let after = run(method, LightPlace::Outside).unwrap();
+        let after = run(method, 7, LightPlace::Outside).unwrap();
         assert!(after == before, "{method:?}");
     }
 }

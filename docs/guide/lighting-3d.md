@@ -145,8 +145,11 @@ if let Some(lamp) = lamps.nearest(hit, 0.5) {
 
 - Its bounced light is baked and stays when the lamp is out, so the room does not go black.
 - Your own light numbers leave the top bit clear: the world's lights have it set.
-- `r.shadow.max_local_lights` lamps cast shadows, those that matter most to the view. The others shine through walls
-  (until LGT-73).
+- `r.shadow.max_local_lights` lamps cast shadows, those that matter most to the view. In a baked world
+  the others are stopped by the walls of their room, and their shadow is a soft one from the baked probes, which
+  moving things do not cast. Without a bake they shine through walls.
+- A lamp that you set yourself shines through walls too when it has no shadow map. To stop it, say where it hangs:
+  `.with_place(LightPlace::Room(room.0.into()))`, or `LightPlace::Outside`.
 - A wall or a table of the world file stops a lamp's light only with `flags: 1` on its object; without it nothing of
   it casts a shadow while the game runs, though the bake counts it.
 - A lamp's light ends where it gives half a lux: 11 m for 800 lumens, 64 m at most.
