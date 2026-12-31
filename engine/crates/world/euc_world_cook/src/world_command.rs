@@ -503,7 +503,7 @@ pub struct WorldHlodReport {
     /// The static lights and reflection captures in the `static_lighting` payloads (LGT-68).
     pub static_lights: usize,
     pub static_captures: usize,
-    /// The materials that give a light bake no colour, each as "material <path>: <why>" (LGT-68).
+    /// The materials that give a light bake no colour, each as `material <path>: <why>` (LGT-68).
     pub colourless: Vec<String>,
     /// The world's interiors and portals, and the static meshes inside interiors, which
     /// `static_payloads` and `static_meshes` do not count (WPART-41).
