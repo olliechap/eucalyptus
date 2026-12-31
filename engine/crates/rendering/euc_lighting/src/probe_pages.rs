@@ -41,6 +41,9 @@ use crate::LightingError;
 pub const MAX_TABLE_CELLS: u32 = 1 << 16;
 /// Table entries reserved at least, so a small world's table can grow without moving pages.
 const MIN_TABLE_CAPACITY: u32 = 64;
+/// How far from its room's box an opening's middle may be, along its normal: half of a wall a metre
+/// thick. Farther in, it is the door of a room inside this one.
+const OPENING_REACH_M: f64 = 0.5;
 /// The pass that blends pages' time keys.
 pub(crate) const PAGE_BLEND_PASS: &str = "lighting.probe_page_blend";
 const WORKGROUP: u32 = 256;
@@ -77,7 +80,8 @@ pub struct ProbeRoomDesc {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ProbeOpening {
     /// The middle of its rectangle. It is moved along the normal to the nearest side of the room's
-    /// box; where that line does not meet the box, the opening is not the room's and does nothing.
+    /// box; where that is more than half a metre, or the line does not meet the box, the opening is
+    /// not in the room's own walls and does nothing.
     pub centre: WorldPos,
     /// Across the opening, either way.
     pub normal: Vec3,
@@ -143,6 +147,9 @@ pub(crate) fn place_openings(
         } else {
             (leaves, n * -1.0)
         };
+        if step.abs() > OPENING_REACH_M {
+            continue;
+        }
         let mut centre = o.centre;
         centre.0.x += f64::from(n.x) * step;
         centre.0.y += f64::from(n.y) * step;
@@ -438,10 +445,10 @@ impl RoomLists {
         rooms: &[RoomShape<'_>],
         pages: &[u32],
     ) -> Vec<[f32; 4]> {
-        let page_of: BTreeMap<u64, u32> = rooms
+        let others: BTreeMap<u64, (u32, &[PlacedOpening])> = rooms
             .iter()
             .zip(pages)
-            .map(|(room, page)| (room.room, *page))
+            .map(|(room, page)| (room.room, (*page, room.openings)))
             .collect();
         let mut out = Vec::new();
         for (room, count) in rooms.iter().zip(&self.openings) {
@@ -450,10 +457,14 @@ impl RoomLists {
                 let open = || room.openings.iter().filter(|o| o.open > 0.0);
                 out.push([open().count() as u32, 0, 0, 0].map(f32::from_bits));
                 for o in open() {
-                    // Two rooms both blend to one half where they meet.
-                    let other = o.to_room.and_then(|room| page_of.get(&room));
-                    let share = if other.is_some() { 0.5 } else { 1.0 };
-                    let page = f32::from_bits(other.copied().unwrap_or(PROBE_NO_PAGE));
+                    let other = o.to_room.and_then(|to| others.get(&to));
+                    // Two rooms that both have the door blend to one half where they meet. A room
+                    // around this one has it not, and does not blend.
+                    let back = |(_, theirs): &(u32, &[PlacedOpening])| {
+                        theirs.iter().any(|o| o.to_room == Some(room.room))
+                    };
+                    let share = if other.is_some_and(back) { 0.5 } else { 1.0 };
+                    let page = f32::from_bits(other.map_or(PROBE_NO_PAGE, |(page, _)| *page));
                     let c = o.centre.relative_to(table.origin);
                     let (n, u, [width, height]) = (o.normal, o.across, o.half_extents);
                     out.push([c.x, c.y, c.z, page]);
@@ -1262,6 +1273,15 @@ mod tests {
         assert_eq!(read(&both, at(7.999, 1.0, 7.0)).round(), 15.0);
         assert_eq!(read(&both, at(8.001, 1.0, 7.0)).round(), 15.0);
         assert_eq!(read(&[first], at(7.5, 1.0, 7.0)), 5.5);
+        // A room inside the first, and the door that both have: it is in no wall of the first, so it
+        // lights nothing there, and the inner room blends the whole way.
+        let (theirs, own) = ([door(6.0, Vec3::X, Some(3))], [door(6.0, Vec3::X, Some(1))]);
+        let mut inner = room(3, [4.0, 6.0], &next, &own);
+        (inner.bounds_min, inner.bounds_max) = (at(4.0, 0.0, 6.0), at(6.0, 3.0, 8.0));
+        let nested = [room(1, [2.0, 8.0], &mine, &theirs), inner];
+        assert_eq!(read(&nested, at(7.5, 1.0, 7.0)), 10.0);
+        assert_eq!(read(&nested, at(2.5, 1.0, 7.0)), 10.0);
+        assert_eq!(read(&nested, at(5.999, 1.0, 7.0)).round(), 10.0);
 
         // A line along the normal that does not meet the box is not of this room.
         let (min, max) = (at(2.0, 0.0, 4.0), at(8.0, 4.0, 10.0));

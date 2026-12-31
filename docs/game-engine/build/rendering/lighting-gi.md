@@ -8748,9 +8748,11 @@ shaders, one text; `place_openings` and the blocks behind the lists in `probe_pa
   else it reads 1, which would let the sun in at a doorway whose leaf probes are buried in the building.
 - **Every chosen opening has its place in the buffer, open or shut,** and the open ones are written first. So a door that
   moves writes the openings and no page is packed again.
-- **The share is one half only while the other room has a page.** With the leaf's in its place it is 1.
-- **An opening whose normal never meets the box** is left out, not refused: one wrong portal must not cost a room the
-  others.
+- **The share is one half only while the other room has a page and reads an opening back to this one.** Else it is 1:
+  the leaf cell and a room around this one do not blend on their side.
+- **An opening whose normal never meets the box, or only more than 0.5 m away,** is left out, not refused: one wrong
+  portal must not cost a room the others. A portal goes to both of its rooms, so a flat gets the door of a cupboard
+  that is an interior of its own; moved to the flat's outer wall it lit a patch there (found by the review).
 - **The gate measures the step from one centimetre to the next** and not over 5 cm: in the shade the light outside falls
   by 8 % over 5 cm towards the wall by itself, with the cells' probes too. "The light outside" of the 12 % and the 2 % is
   the reading a metre before the door.
@@ -8794,19 +8796,199 @@ has one view depth, so look first at what is chosen by depth (a cascade's border
 them: `EUC_ROOM_SHOTS=<dir> cargo test -p euc_world_render --test baked_lighting open_door -- --ignored`, the picture
 `shady-door-outside-cells.png`.
 
-### LGT-68 A world file's lamps, lightmap UVs and materials reach the bake
+### LGT-68 A world file's lamps, captures and material colours reach the bake
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | LGT-66, LGT-30 | todo |
+| P5 | M | LGT-66, LGT-67 | todo |
 
-**Scope.** Outline, filed by `reviews/p5/lgt66-ruling.md`; expand before starting. After LGT-66 a world cooked
-and baked by commands has sun, sky and bounced light, and three things still need code or work by hand.
-Static lamps and reflection captures have no place in the world file, so no `static_lighting` payload is
-written. No cook command makes lightmap UVs, so only a mesh with a second UV set in its source gets a
-lightmap. The bake file lists each material's colour by hex asset id, though the cook has the
-material. To settle when expanding: who writes `static_lighting` (`euc_world_cook` must not depend on
-lighting); whether the lightmap mesh takes the place of the drawn mesh in `static_meshes`; and how a textured
-material becomes one colour.
+**Goal.** A world file lists its static lamps and reflection captures, and its objects' own materials give the bake
+their colours. `eucalyptus-cook world hlod --out` and `light bake --list` then light a room by its lamp, with the
+colour of its walls, and nothing is listed by hex id. Ruling: `reviews/lgt68-ruling.md`.
 
-**Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("Baked fallback").
+**Read first.** The ruling. `reviews/p5/lgt66-ruling.md`. `euc_lighting_bake/src/{lighting_payload,command,cell}.rs`;
+`euc_world/src/static_mesh.rs`; `euc_world_cook/src/{world_command,statics,hlod_atlas}.rs`; the tests
+`euc_lighting_bake/tests/{world_folder,cell_bake,fuzz}.rs` and `euc_world_cook/tests/world_command.rs`.
+
+**Change.**
+
+| File | What |
+|---|---|
+| `euc_world/src/static_lighting.rs`, new | The `MSLG` format, moved; `StaticCapture` |
+| `euc_lighting_bake/src/lighting_payload.rs` | What needs lighting's types: `point_light`, `area_light`, `capture_desc`, `static_capture` |
+| `euc_lighting_bake/src/cell.rs` | `gather` finds lights by the ground |
+| `euc_lighting_bake/src/command.rs` | `DirContent::material` reads `.bake_material` files |
+| `euc_world_cook/src/lights.rs`, new | `build_static_lighting` |
+| `euc_world_cook/src/material_colour.rs`, new | `bake_colour` |
+| `euc_world_cook/src/world_command.rs` | The two lists, the payloads, the colours, the report |
+| Tests of these crates and of `euc_world_render` that make a `StaticLight` | The constructors' new names |
+
+**API.**
+
+    // euc_world::static_lighting: StaticLight, StaticLightShape, StaticLighting, STATIC_LIGHTING_NAME, _KIND, _MAGIC,
+    // _VERSION and MAX_STATIC_LIGHTS as they are in euc_lighting_bake, with WorldError for BakeError, and:
+    /// A reflection capture as its level places it: where it is seen from, its box, how far inside of
+    /// the box its weight reaches 1, and its face's texels.
+    pub struct StaticCapture {
+        pub position: WorldPos,
+        pub centre: WorldPos,
+        pub half_extents: Vec3,
+        pub rotation: Quat,
+        pub blend_m: f32,
+        pub face_size: u32,
+    }
+    impl StaticLight {
+        /// `rgb`, linear, scaled to luminance 1; black stays black.
+        pub fn unit_color(rgb: [f32; 3]) -> [f32; 3];
+    }
+
+    // euc_lighting_bake
+    pub fn point_light(position: WorldPos, common: &LightCommon, light: &PointLight) -> StaticLight;
+    pub fn area_light(position: WorldPos, rotation: Quat, common: &LightCommon, light: &AreaLight) -> StaticLight;
+    pub fn capture_desc(capture: &StaticCapture) -> CaptureDesc;
+    pub fn static_capture(desc: &CaptureDesc) -> StaticCapture;
+
+    // euc_world_cook
+    /// One `static_lighting` payload a cell that has a light or a capture, in manifest order.
+    pub fn build_static_lighting(
+        grid: &GridDesc,
+        world: AssetId,
+        interiors: &[InteriorDesc],
+        lights: &[StaticLight],
+        captures: &[StaticCapture],
+    ) -> Result<StaticLightingBuild, String>;
+    /// What a cooked material is to a light bake: linear colour and emission, and whether its back is
+    /// the inside of something.
+    pub struct BakeColour { pub albedo: [f32; 3], pub emission: [f32; 3], pub one_sided: bool }
+    pub fn bake_colour(material: &HlodMaterialBytes) -> Result<BakeColour, String>;
+    // WorldHlodReport gains `static_lights`, `static_captures` and `colourless: Vec<String>`.
+
+The world file, both lists optional:
+
+    lights: [
+        // Lumens; a bulb has 800 to 1,600. `color` is linear, white when left out; only its hue counts.
+        (position: (21.0, 2.4, 5.0), kind: Point(lumens: 800.0), color: (1.0, 0.8, 0.55)),
+        // Nits. It shines along its own -Z; `rotation` is optional, `two_sided` false when left out.
+        (position: (21.0, 2.9, 5.0), rotation: (-0.70710677, 0.0, 0.0, 0.70710677),
+         kind: Rect(width: 1.2, height: 0.3, nits: 3000.0)),
+        (position: (29.0, 3.0, 9.0), kind: Disc(radius: 0.2, nits: 8000.0), two_sided: true),
+    ],
+    captures: [
+        // `centre` is the position when left out; `rotation`, `blend_m` (1.0) and `face_size` (128) are optional.
+        (position: (21.0, 1.5, 5.0), half_extents: (3.0, 1.5, 3.0)),
+    ],
+
+**Steps.**
+
+1. **Move the format.** The payload's bytes, its checks and its one order stay. The order needs lumens:
+   `PI * nits * area * sides`, in the same order of `f32` operations as `units::area_lumens`. `StaticCapture`'s check
+   has `CaptureDesc::check`'s rules. `euc_lighting_bake` exports the moved names, so
+   `euc_lighting_bake::STATIC_LIGHTING_KIND` still works. Land this step as a commit of its own, with every old test
+   green.
+2. **Lights by the ground** (`gather`). A cell's `static_lighting` is read when its content's bounds meet the reach on x
+   and z, whatever their heights, or when it hosts a room near by, as now. `static_meshes` stay with the full test. What
+   lies in the reach is still decided light by light.
+3. **The lists.** Each light goes to the host cell (`GridDesc::assign`) of the smallest interior, by volume, whose
+   bounds hold it, the lower id among equals; else to `CellId::from_world(position, 0, grid)`. Each capture goes to
+   the leaf cell. The payload's asset is `AssetId::derive(world, "static_lighting/<cell>")`, its file
+   `<asset>.static_lighting`. Refused, with the list's name and the entry's number from 0, before anything is cooked:
+   a position outside of `GridDesc::world_bounds`; what `StaticLight` or `StaticCapture` refuses. A world without the
+   two lists gives the manifest and the files of before, byte for byte, with step 4's beside them.
+4. **The colours.** For each material that is some object's first one, objects in layers and interiors too, take
+   `cooked_material` and `bake_colour`, and with `--out` write
+   `(albedo: (..), emission: Some((..)), one_sided: ..)` to `<material>.bake_material` with `write_atomic`. Colours are
+   clamped to 0 to 1, emission to 0 and above. Texels are read with `level_rgba8`, sRGB ones made linear, and summed as
+   `f64` in row order. Under a mask each texel weighs its alpha; if all are 0, the mean without weights. UV sets, vertex
+   colours, metal and roughness do not count. What cannot be read goes to `colourless` as "material <path>: <why>".
+5. **The report.** After the static meshes: "N static lights, M captures", when there are any. For each `colourless`
+   entry a line that ends "list it in the bake file's `materials`".
+6. **The bake.** `DirContent::material`: the bake file's entry; the default grey for `AssetId::NONE`; the folder's
+   file, read as an entry of `materials`; else the error of today, which now also says "and the world's folder has no
+   colour for it". The files count among those that are found by id, so no two of one id.
+
+**Tests.**
+
+| Test | Shows | By hand, must fail |
+|---|---|---|
+| `euc_lighting_bake/tests/cell_bake.rs`, `fuzz.rs`: the payload tests there are, and one with its bytes written out | The move changed no byte | One field moved |
+| `the_worlds_lights_are_lightings`: `unit_color` against `LightCommon::linear_color`, `StaticLight::lumens` against `units`, `StaticCapture`'s check against `CaptureDesc`'s, over a table of good and bad ones | `euc_world`'s copies of three rules | Another weight for green; faces up to 2,048 |
+| `a_lamp_high_over_its_cell_lights_its_neighbour` in `cell_bake.rs`: content 0 to 1 m, a lamp at 8 m, 1 m from the border; the neighbour's content at 7 to 9 m, a margin of 2 m | Step 2 | The old test of the height |
+| `lights_find_their_cells` in `euc_world_cook`: one outside, one in a room whose host is a level 1 cell, one in a room in that room, one just out of the bounds; a capture in the room | D3, D4 | The leaf cell for a room's lamp; the larger room; the host for a capture |
+| `a_world_without_lights_is_as_before`: the folder and the manifest | Step 3 | An empty payload written |
+| `a_light_leaves_the_height_alone`: a lamp at 8 m over a box of 1 m | D5 | `include_height` for the lamp |
+| `bad_lights_are_named`: outside of the world, no radius, `nan` lumens, a face of 100 | Step 3 | |
+| `a_materials_one_colour`: factors alone, exact; a texture half black and half white, 0.5 within 0.02; masked green on clear black, the green within 0.02; an emissive texture; two sided | D7, D8 | The mean of the sRGB bytes (0.21); no weight by alpha; another slot's texture |
+| `a_room_is_lit_by_its_lamp` in `world_folder.rs`, the gate | See below | No lights written; the colours not read (grey for all) |
+| `the_bake_file_wins`: a colour in the bake file over the folder's; a material without either refused by name | D9, D10 | The folder's first |
+
+**The gate.** A project whose objects have an OBJ's own materials: a closed room, 4 m by 3 m by 4 m, of white slabs with
+one red wall, and nothing in the bake file but one key without sun and with a black sky. `world hlod --out`, then
+`light bake --list`, both through their functions. With a lamp of 800 lm in the middle of the room:
+- every probe of the room is above 0 in all channels;
+- the probe nearest the red wall has at least 1.2 times the ratio of red to green of the one nearest the wall across;
+- the leaf cell's probes outside of the walls are at 0.
+Without the lamp every probe is at 0. A second run is all cached and leaves every file the same.
+If 1.2 is not reached, send the two ratios and do not move the line yourself.
+
+**Bench.** None at run time. Give the time of `world hlod` on the test's folder with and without step 4, and the size of
+what it adds.
+
+**Settings, goldens, formats.** None. `MSLG` stays version 1. The files `.static_lighting` and `.bake_material` are
+new in a cooked world's folder.
+
+**The rest.** `world_command.rs`'s and `command.rs`'s heads: the two lists, the new files, and that `materials` is
+only needed to set a colour by hand. LGT-66's two **Still open** bullets on materials and lamps: "Done: LGT-68", with
+LGT-71 for the UVs. The lighting spec ("Baked fallback", Implementation status), the world partition spec's list of
+what `world hlod` writes, `progress.md`. The guide, `lighting-3d.md`: a section "Bake a world's lamps" with the
+example above, that the game still sets the same lamps with `set_light` until LGT-72, and how
+`WorldBakedLighting::sync` asks for them.
+
+**Limits to write down.**
+- One colour a material: a wall half red and half white bounces pink. Metal bounces as if it were painted.
+- A masked or clear material stops light as a solid one does.
+- A lamp in a data layer, a spot light and a colour temperature have no place in the file.
+- A cell that holds only a lamp has the height range 0 to 0.
+- Two lamps in one place are two lamps.
+
+**Not in it.** Lightmap UVs (LGT-71). Lamps at run time (LGT-72). Lights read from entity payloads. Cones in the tracer.
+The light of lamps in the HLOD.
+
+**If it grows past an M:** steps 1 to 3 land first as they are, with the gate without its red wall; steps 4 to 6 follow
+under the same number.
+
+**Done when.** The tests and the gate pass, with each control tried by hand; the tests of `euc_world`,
+`euc_world_cook`, `euc_terrain_cook`, `euc_lighting_bake` (with `tools`) and `euc_world_render`; `doc_freshness`;
+`xtask check-deps`, `check-server`, `check-settings`, `check-plan`; and the merge check.
+
+**Review.** Step 1's diff as a move; the gate's probes in a table; one picture of the room with the lamp, drawn by
+`euc_world_render`'s test, if a device is there.
+
+### LGT-71 Lightmap UVs from the mesh's own cook
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | LGT-68 | todo |
+
+**Scope.** Outline, filed by `reviews/lgt68-ruling.md`; expand before starting. Only a mesh with a second UV set in
+its source gets a lightmap from the cook commands. Decided: the mesh's cook lays the UVs out when its source asks for
+it with an importer setting, `lightmap_uvs`, off when left out. The cooked mesh then has them under the same asset id,
+so `static_meshes`, the drawn mesh and the bake's are one file, and no command puts one mesh in place of another. A
+second UV set in the source wins. To settle when expanding: whether the asset pipeline may use `euc_geometry_build`'s
+charts (a crate edge that is not there; a mesh processor of `euc_lighting_bake` can only add files beside the mesh
+today); how the bake learns the size the charts were laid out for, which a cooked mesh does not say (`uv_resolution`
+is 0, so a small rect may let two charts run into each other); the density, `r.gi.lightmap_texels_per_m` or the
+source's own; and what more vertices cost.
+
+### LGT-72 A world's lamps light it at run time
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | LGT-68 | todo |
+
+**Scope.** Outline, filed by `reviews/lgt68-ruling.md`; expand before starting. After LGT-68 a game lists its static
+lamps twice: in the world file for the bake, and in code for the light that falls straight from them. `euc_world` can
+read the payload at run time since LGT-68. `euc_world_render` sets each active cell's lamps with
+`LightingHandle::set_light`, takes them away with the cell, and answers `WorldBakedLighting::sync` for the shadow
+channels. To settle when expanding: a room's lamps are in its host cell, which may be active while the room is not;
+how a game switches or dims one, and what the baked light does then; which lamps cast shadows; whether an area light
+is counted twice, in the bake and at run time; and the key numbers that stay the game's own.

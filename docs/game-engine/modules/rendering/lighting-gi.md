@@ -354,6 +354,8 @@ it is sealed. Outside of the bounds nothing changes. A room's four largest openi
   in a corner may show a line between them.
 - Light steps where the bounds end at an opening that has no portal, at the rim of a hatch, and between two rooms whose
   bounds overlap, by what the overlap is of a metre: let them touch.
+- An opening more than 0.5 m from the bounds' side does nothing. So a room inside another is blended on its own side
+  only, and its light ends at its bounds.
 - A light in the leaf cell's shadow channels and not in the room's is seen whole behind the opening, as at a border
   between cells.
 - In one interior probes still see through its inner walls.

@@ -670,6 +670,8 @@ fn room_openings() -> [Vec<ProbeOpening>; 4] {
             opening([12.12, 1.0, 8.0], [-2.0, 0.0, 0.0], [0.6, 1.1], None),
             ajar,
             opening([17.0, 4.0, 7.0], [0.0, 1.0, 0.0], [0.7, 0.6], None),
+            // The door of the room inside this one, which is in none of its walls.
+            opening([14.0, 1.0, 7.0], z, door, Some(1)),
         ],
         vec![opening([14.0, 1.0, 7.0], z, door, Some(0))],
         vec![

@@ -105,6 +105,8 @@ answer.
   the room, so a bit of street in them gets the room's light.
 - Give each door and open archway to the outside or to another interior a portal: light then goes through it without a
   step, as far as you have it open with `set_portal_openness`. An opening without one steps in a line across it.
+  The portal's rectangle covers the whole hole, and its centre lies in the wall, within half a metre of the bounds'
+  side. Of a room's portals the four largest let light through.
 - Let the bounds of two interiors that share a door touch and not overlap. A flat of several rooms can also be one
   interior; light then passes between the rooms through their doors, and also a little through the walls between them.
 - Over one leaf cell of the world only 16 active rooms have their own light, the smallest first. The others take the

@@ -1147,9 +1147,10 @@ impl LightingHandle {
     }
 
     /// The openings of a placed room, in place of those it had (LGT-69): for a metre behind each the
-    /// light of the other side is blended in, as far as it is open. The four largest are read, shut or
-    /// not. Placing the room again takes them away. Two rooms that share a door should both have it,
-    /// each naming the other, with boxes that touch.
+    /// light of the other side is blended in, as far as it is open. The four largest of those within
+    /// half a metre of the box's sides are read, shut or not. Placing the room again takes them away.
+    /// Two rooms that share a door should both have it, each naming the other, with boxes that touch;
+    /// then each blends to one half. A room whose other side has it not blends the whole way.
     pub fn set_probe_room_openings(
         &self,
         room: u64,
