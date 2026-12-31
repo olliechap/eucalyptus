@@ -1318,6 +1318,7 @@ mod tests {
             "const ROOMS_PER_CELL",
             "const ROOM_INSET_M",
             "const ROOM_FRONT_M",
+            "const PROBE_REACH",
             "const OPENINGS_PER_ROOM",
             "const OPENING_ENTRIES",
             "const ROOM_BLEND_M",
@@ -1443,6 +1444,17 @@ mod tests {
         assert!((edge.coeffs[0][0] - (1.0 + 0.05 * 2.0)).abs() < 1e-5);
         // Beyond half a spacing above the grid: nothing.
         assert!(paged.sample(at(8.0, 9.0, 8.0)).is_none());
+        // The ground is half a spacing under it, and rounding may take a point a little lower
+        // (LGT-70); 0.6 of one is outside.
+        let ground = paged.sample(at(8.0, 0.0, 8.0));
+        assert!(ground.is_some());
+        assert_eq!(
+            paged.sample(at(8.0, -0.04 * f64::from(v.spacing_m), 8.0)),
+            ground
+        );
+        assert!(paged
+            .sample(at(8.0, -0.1 * f64::from(v.spacing_m), 8.0))
+            .is_none());
     }
 
     /// The step across the border between two cells baked at different spacings, with and

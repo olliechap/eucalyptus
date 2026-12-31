@@ -1510,6 +1510,10 @@ const FWD_PROBE_SUN_SHADOW: u32 = 16u;
 const FWD_PROBES_PAGED: u32 = 32u;
 const FWD_PAGE_HEADER: u32 = 3u;
 const FWD_PAGE_SEAMS: u32 = 1u;
+// How far outside its grid a volume or a page is read, in spacings (LGT-70): half of one, which its
+// probes' cells cover, and a little more. Flat ground lies half a spacing under the lowest probes to
+// the bit, and a position from the depth buffer falls on both sides of it.
+const FWD_PROBE_REACH: f32 = 0.55;
 const FWD_NO_PAGE: u32 = 0xffffffffu;
 const FWD_ROOMS_PER_CELL: u32 = 16u;
 // How far a room's box is drawn in, and how far in front of a surface the box is looked for.
@@ -1901,11 +1905,11 @@ struct FwdPageRead {
     w: f32,
 };
 // The page's trilinear corner `corner` around g, clamped to its grid: the probe's first entry
-// and weight, weight 0 for an invalid probe or beyond half a spacing above or below the grid.
+// and weight, weight 0 for an invalid probe or beyond FWD_PROBE_REACH above or below the grid.
 fn fwd_page_corner(page: u32, g_in: vec3<f32>, corner: u32) -> FwdPageRead {
     let dims = fwd_page_dims(page);
     let hi = vec3<f32>(dims) - vec3<f32>(1.0);
-    if (any(dims == vec3<u32>(0u)) || g_in.y < -0.5 || g_in.y > hi.y + 0.5) {
+    if (any(dims == vec3<u32>(0u)) || g_in.y < -FWD_PROBE_REACH || g_in.y > hi.y + FWD_PROBE_REACH) {
         return FwdPageRead(0u, 0.0);
     }
     let g = clamp(g_in, vec3<f32>(0.0), hi);
@@ -2118,7 +2122,7 @@ fn fwd_probe_sun(p: vec3<f32>) -> f32 {
     let dims = fwd_view_light.probe_dims.xyz;
     let hi = vec3<f32>(dims) - vec3<f32>(1.0);
     let outside = (p - fwd_view_light.probe_origin.xyz) / fwd_view_light.probe_origin.w;
-    if (any(outside < vec3<f32>(-0.5)) || any(outside > hi + vec3<f32>(0.5))) {
+    if (any(outside < vec3<f32>(-FWD_PROBE_REACH)) || any(outside > hi + vec3<f32>(FWD_PROBE_REACH))) {
         return 1.0;
     }
     let g = clamp(outside, vec3<f32>(0.0), hi);

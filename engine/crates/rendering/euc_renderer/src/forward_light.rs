@@ -158,6 +158,11 @@ pub const ROOM_INSET_M: f32 = 0.05;
 /// ...or if the point this far along its surface's normal is in the box: a wall's face may lie in
 /// the box's side, and the normal says which side of the wall it is.
 pub const ROOM_FRONT_M: f32 = 0.1;
+/// How far outside its grid a probe volume or page is read, in spacings (LGT-70): half of one, which
+/// its probes' cells cover, and a little more. The bake puts the lowest probes half a spacing over
+/// flat ground, so the ground lies on that limit to the bit, and positions read back from a depth
+/// buffer fall on both sides of it.
+pub const PROBE_REACH: f32 = 0.55;
 /// The most openings of a room that light goes through without a step (LGT-69).
 pub const PROBE_OPENINGS_PER_ROOM: u32 = 4;
 /// Entries of an opening.
@@ -1481,7 +1486,7 @@ pub mod twin {
         let g = (p - grid.origin) * (1.0 / grid.spacing_m);
         let g = [g.x, g.y, g.z];
         let hi = |i: usize| dims[i] as f32 - 1.0;
-        if (0..3).any(|i| g[i] < -0.5 || g[i] > hi(i) + 0.5) {
+        if (0..3).any(|i| g[i] < -super::PROBE_REACH || g[i] > hi(i) + super::PROBE_REACH) {
             return 1.0;
         }
         let g: [f32; 3] = std::array::from_fn(|i| g[i].clamp(0.0, hi(i)));
@@ -1694,14 +1699,15 @@ pub mod twin {
     }
 
     /// The trilinear corners of a page's grid around `g`, clamped to the grid: each probe's
-    /// first entry and weight, over valid probes only; none beyond half a spacing above or below.
+    /// first entry and weight, over valid probes only; none beyond [`super::PROBE_REACH`]
+    /// above or below.
     fn page_corners(probes: &[[f32; 4]], page: usize, g: [f32; 3]) -> Vec<(usize, f32)> {
         let dims = page_dims(probes, page);
         if dims.contains(&0) {
             return Vec::new();
         }
         let hi = |i: usize| dims[i] as f32 - 1.0;
-        if g[1] < -0.5 || g[1] > hi(1) + 0.5 {
+        if g[1] < -super::PROBE_REACH || g[1] > hi(1) + super::PROBE_REACH {
             return Vec::new();
         }
         let g: [f32; 3] = std::array::from_fn(|i| g[i].clamp(0.0, hi(i)));
@@ -2659,6 +2665,7 @@ mod tests {
         assert_eq!(constant("FWD_OPENING_ENTRIES"), PROBE_OPENING_ENTRIES);
         for (name, value) in [
             ("FWD_ROOM_INSET_M", ROOM_INSET_M),
+            ("FWD_PROBE_REACH", PROBE_REACH),
             ("FWD_ROOM_FRONT_M", ROOM_FRONT_M),
             ("FWD_ROOM_BLEND_M", ROOM_BLEND_M),
             ("FWD_OPENING_SPREAD", OPENING_SPREAD),
@@ -3223,10 +3230,13 @@ mod tests {
             twin::probe_sun(&view, &probes, Vec3::new(2.9, 0.0, 0.0)),
             0.0
         );
-        assert_eq!(
-            twin::probe_sun(&view, &probes, Vec3::new(-1.1, 0.0, 0.0)),
-            1.0
-        );
+        // A little more than half is still in: ground half a spacing under the probes, rounded down.
+        for (y, want) in [(-1.0, 0.0), (-1.04, 0.0), (-1.2, 1.0)] {
+            assert_eq!(
+                twin::probe_sun(&view, &probes, Vec3::new(2.0, y, 0.0)),
+                want
+            );
+        }
         probes[0][3] = 0.0;
         assert_eq!(twin::probe_sun(&view, &probes, p), 0.0);
         probes[9][3] = 0.0;

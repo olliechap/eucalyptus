@@ -8792,11 +8792,13 @@ are read in a loop of one turn or two, and the four shadow channels in one of fo
 
 On lavapipe the new form takes 1.48 ms with paged probes and no rooms against 1.39 to 1.44, and 2.87 to 2.93 behind
 doors against 2.87 to 2.89. Without the short way for a point away from the border band (one more copy of the read)
-SwiftShader took 4 % less, but lavapipe 24 % more, so it stays. To measure on SwiftShader: `measure_probe_pages` with
+SwiftShader took 4 % less, but lavapipe 24 % more, so it stays. The form
+that merged, with the channels in an array, was timed once more: 120 to 127 ms on SwiftShader, 133 behind doors, and on
+lavapipe no difference that the spread of the readings (up to 15 %) lets one see. To measure on SwiftShader: `measure_probe_pages` with
 `VK_DRIVER_FILES` set to the `vk_swiftshader_icd.json` beside Chrome, a 128² view and few frames. After these timings
 the loop over the four shadow channels was changed to write into an array and not into a vector's part by index, which
-Windows' own compiler gives up on (LGT-65); the results are the same, and neither that compiler nor these timings were
-run again with it. Review: `reviews/lgt69-loop-review.md`.
+Windows' own compiler gives up on (LGT-65); the results are the same, and that compiler
+was not run on it. Review: `reviews/lgt69-loop-review.md`.
 
 **By hand, all fail as told:** the rectangle not widened, and widened by all of the depth; one shader with another depth;
 a page without valid probes counted; the leaf's page not read; openings that changed not written; openings not written
@@ -8806,7 +8808,7 @@ with the lists; the share one half without the other room, and whole with it; th
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | LGT-67 | todo |
+| P5 | S | LGT-67 | review |
 
 **Scope.** Outline, filed by `reviews/lgt67-review.md`; expand before starting. In the baked method, on flat ground
 that is partly in a building's shade, thin lines run right across the picture along rows of pixels, as bright as full
@@ -8814,6 +8816,24 @@ sun. They are in the pictures with the room's probes and without, so they are ol
 has one view depth, so look first at what is chosen by depth (a cascade's border, a step of the depth reads). To see
 them: `EUC_ROOM_SHOTS=<dir> cargo test -p euc_world_render --test baked_lighting open_door -- --ignored`, the picture
 `shady-door-outside-cells.png`.
+
+**Cause.** The cell bake puts the lowest probes half a spacing over the lowest content. On flat ground every point is
+then exactly half a spacing under them, and that was also the limit where a reader dropped the probes. A position read
+back from the depth buffer lies a hair above or below the ground, alike for a whole row of a level view. The rows below
+the limit had no probe: the baked sun shadow read 1, and the sky's plain light took the place of the probes'. So the
+lines are in both shadow methods, and they need only flat ground and baked probes, not a building.
+
+**Built.** `euc_renderer::forward_light::PROBE_REACH`, 0.55 of a spacing in place of 0.5, in the resolve, the forward
+shaders and the CPU twins, for pages above and below their grid and for one volume's shadow channels on every side.
+Which probes are read and their weights are as before: only points that had none get some. A page's border to the next
+cell is not touched. The bake, its bytes and its version are as before. Four hash pins of the translucent and particle
+materials change.
+
+In the picture above three rows read 3.11 to 3.12 beside 1.01, 1.41 and 2.12; now 1.01, 1.41 and 2.13. No other pixel of
+the two columns looked at changes, in six settings of the shadows, the ambient occlusion and the lighting volume.
+
+**Test.** `flat_ground_in_the_shade_has_no_bright_rows` (with 0.5: row 398 of the first column reads 3.16 beside 2.25);
+the twins at 0.52 and 0.6 of a spacing; the two shaders' constants against each other and the CPU's.
 
 ### LGT-68 A world file's lamps, captures and material colours reach the bake
 

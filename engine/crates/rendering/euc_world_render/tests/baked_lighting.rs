@@ -1865,3 +1865,39 @@ fn measure_a_room_with_an_open_door() {
         bake.probes[0].bytes.len()
     );
 }
+
+/// LGT-70: the ground lies half a spacing under the lowest probes to the bit, and what is read back
+/// from the depth buffer falls on both sides of that. No row of pixels may miss the probes and with
+/// them the building's shade.
+#[test]
+fn flat_ground_in_the_shade_has_no_bright_rows() {
+    let sun = Vec3::new(noon().x, noon().y, -noon().z);
+    let Some(mut rig) = sealed_rig(false, sun) else {
+        return;
+    };
+    let [w, h] = [640, 480];
+    let (eye, to) = (in_sealed(4.6, 2.2, -4.5), in_sealed(2.8, 0.8, 1.5));
+    let texels = rig.look_at_size([w, h], eye, to, 0.9);
+    let column = |x: u32| -> Vec<f32> {
+        (0..h)
+            .map(|y| luminance(&texels[(y * w + x) as usize]))
+            .collect()
+    };
+    for x in [100, 500, 620] {
+        let rows = column(x);
+        let shade = rows.iter().copied().fold(f32::MAX, f32::min);
+        let light = rows.iter().copied().fold(0.0, f32::max);
+        assert!(
+            shade < 0.8 * light,
+            "no shade in the picture: {shade} {light}"
+        );
+        for y in 2..rows.len() - 2 {
+            let beside = rows[y - 2].max(rows[y + 2]);
+            assert!(
+                rows[y] < 1.05 * beside,
+                "column {x}, row {y}: {} by {beside}",
+                rows[y]
+            );
+        }
+    }
+}
