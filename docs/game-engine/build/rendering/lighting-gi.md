@@ -8793,7 +8793,7 @@ are read in a loop of one turn or two, and the four shadow channels in one of fo
 On lavapipe the new form takes 1.48 ms with paged probes and no rooms against 1.39 to 1.44, and 2.87 to 2.93 behind
 doors against 2.87 to 2.89. Without the short way for a point away from the border band (one more copy of the read)
 SwiftShader took 4 % less, but lavapipe 24 % more, so it stays. To measure on SwiftShader: `measure_probe_pages` with
-`VK_DRIVER_FILES` set to the `vk_swiftshader_icd.json` beside Chrome, a 128² view and few frames.
+`VK_DRIVER_FILES` set to the `vk_swiftshader_icd.json` beside Chrome, a 128² view and few frames. Review: `reviews/lgt69-loop-review.md`.
 
 **By hand, all fail as told:** the rectangle not widened, and widened by all of the depth; one shader with another depth;
 a page without valid probes counted; the leaf's page not read; openings that changed not written; openings not written
