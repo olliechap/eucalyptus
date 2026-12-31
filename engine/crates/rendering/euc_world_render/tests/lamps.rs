@@ -238,6 +238,18 @@ fn a_loaded_cells_lamps_wait_until_it_is_active() {
     assert_eq!(counts(&rig), (1, 3, 0));
     kind.on_unloaded(cell, &mut rig.world);
     assert_eq!(counts(&rig), (0, 0, 0));
+    // Gone and back with another lamp between two syncs: the new one is set.
+    kind.on_loaded(cell, None, &bytes, &mut rig.world).unwrap();
+    kind.on_activate(cell, &mut rig.world);
+    assert_eq!(counts(&rig), (1, 3, 2));
+    kind.on_unloaded(cell, &mut rig.world);
+    let other = StaticLighting::new(lit_lights()[2..].to_vec(), Vec::new());
+    let other = other.encode().unwrap();
+    kind.on_loaded(cell, None, &other, &mut rig.world).unwrap();
+    kind.on_activate(cell, &mut rig.world);
+    assert_eq!(counts(&rig), (1, 2, 1));
+    assert_eq!(rig.set(0).unwrap().position, lit_lights()[2].position);
+    assert!(!rig.on(2));
     let cut = &bytes[..bytes.len() - 1];
     assert!(kind.on_loaded(cell, None, cut, &mut rig.world).is_err());
 }

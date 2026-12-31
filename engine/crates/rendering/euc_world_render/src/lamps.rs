@@ -13,7 +13,7 @@
 //! goes in one step. Every lamp may cast shadows, and `r.shadow.max_local_lights` picks those that
 //! do; one without a shadow map shines through walls (LGT-73).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use euc_ecs::World;
@@ -94,6 +94,9 @@ struct Lamp {
     light: StaticLight,
     room: Option<InteriorId>,
     live: bool,
+    key: u64,
+    /// The scale that lighting has it with, if it has it.
+    set: Option<f32>,
 }
 
 #[derive(Debug)]
@@ -103,20 +106,25 @@ struct Staged {
     wanted: bool,
     /// The lamps' rooms are found.
     placed: bool,
-    generation: u64,
 }
 
 #[derive(Default)]
 struct State {
     staged: BTreeMap<CellId, Staged>,
-    /// The lamps that lighting has: the generation of their cell and their scale.
-    set: BTreeMap<LampId, (u64, f32)>,
+    /// The keys of unloaded cells' lamps that lighting still has.
+    gone: Vec<u64>,
     /// Scales that are not 1.
     scales: BTreeMap<LampId, f32>,
-    next_generation: u64,
 }
 
 impl State {
+    fn unload(&mut self, cell: CellId) {
+        if let Some(staged) = self.staged.remove(&cell) {
+            let set = staged.lamps.iter().filter(|lamp| lamp.set.is_some());
+            self.gone.extend(set.map(|lamp| lamp.key));
+        }
+    }
+
     fn scale(&self, id: LampId) -> f32 {
         self.scales.get(&id).copied().unwrap_or(1.0)
     }
@@ -176,7 +184,10 @@ impl WorldLamps {
         if state.staged.values().any(|staged| !staged.placed) {
             find_rooms(&mut state.staged, partition);
         }
-        let mut on = BTreeSet::new();
+        // First: a cell that went and came between two syncs has its lamps under the same keys.
+        for key in state.gone.drain(..) {
+            lighting.remove_light(key);
+        }
         for (&cell, staged) in &mut state.staged {
             for lamp in &mut staged.lamps {
                 let there = |room| partition.interior_state(room) == CellState::Active;
@@ -185,25 +196,20 @@ impl WorldLamps {
                     cell,
                     index: lamp.index,
                 };
-                let scale = state.scales.get(&id).copied().unwrap_or(1.0);
-                if !lamp.live || scale <= 0.0 {
-                    continue;
-                }
-                on.insert(id);
-                let (key, now) = (world_lamp_key(id), (staged.generation, scale));
-                if state.set.get(&id) != Some(&now) || lighting.light(key).is_none() {
-                    lighting.set_light(key, desc(&lamp.light, scale));
-                    state.set.insert(id, now);
+                let scale = match state.scales.is_empty() {
+                    true => 1.0,
+                    false => state.scales.get(&id).copied().unwrap_or(1.0),
+                };
+                if lamp.live && scale > 0.0 {
+                    if lamp.set != Some(scale) || lighting.light(lamp.key).is_none() {
+                        lighting.set_light(lamp.key, desc(&lamp.light, scale));
+                        lamp.set = Some(scale);
+                    }
+                } else if lamp.set.take().is_some() {
+                    lighting.remove_light(lamp.key);
                 }
             }
         }
-        state.set.retain(|id, _| {
-            let stays = on.contains(id);
-            if !stays {
-                lighting.remove_light(world_lamp_key(*id));
-            }
-            stays
-        });
     }
 
     /// The run-time light of a baked shadow channel: what [`crate::WorldBakedLighting::sync`] asks
@@ -282,7 +288,11 @@ impl WorldLamps {
         WorldLampCounters {
             staged: state.staged.len() as u32,
             known: cells.clone().map(|s| s.lamps.len() as u32).sum(),
-            set: state.set.len() as u32,
+            set: cells
+                .clone()
+                .flat_map(|s| &s.lamps)
+                .filter(|lamp| lamp.set.is_some())
+                .count() as u32,
             area: cells.map(|s| s.area).sum(),
         }
     }
@@ -363,16 +373,17 @@ impl CellPayloadKind for WorldLampsKind {
                 light,
                 room: None,
                 live: false,
+                key: world_lamp_key(LampId { cell, index }),
+                set: None,
             })
             .collect();
         let mut state = self.lamps.lock();
-        state.next_generation += 1;
+        state.unload(cell);
         let staged = Staged {
             area: (all - lamps.len()) as u32,
             lamps,
             wanted: false,
             placed: false,
-            generation: state.next_generation,
         };
         state.staged.insert(cell, staged);
         Ok(())
@@ -387,7 +398,7 @@ impl CellPayloadKind for WorldLampsKind {
     }
 
     fn on_unloaded(&mut self, cell: CellId, _world: &mut World) {
-        self.lamps.lock().staged.remove(&cell);
+        self.lamps.lock().unload(cell);
     }
 
     fn on_layer_activate(&mut self, _cell: CellId, _layer: DataLayerId, _world: &mut World) {}
@@ -399,6 +410,8 @@ impl CellPayloadKind for WorldLampsKind {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
 
     #[test]

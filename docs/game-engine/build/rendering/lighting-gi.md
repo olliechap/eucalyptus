@@ -9235,7 +9235,7 @@ the table and the walls. It has them now, and the guide says so.
 | The table's side in the shade | 10.2 red, 5.9 green and blue |
 | Two rooms, a lamp in one, `r.shadow.max_local_lights` 0: the dark room's far wall, the lit room's | 0.517, 18.5 red and 13.6 green |
 | The same with 4 | 0.000, 18.5 and 13.6 |
-| `sync` with 999 lamps that do not change | SYNCTIME |
+| `sync` with 999 lamps that do not change | 0.03 ms (`--release`) |
 
 `r.shadow.method` `baked` and `cascaded` give the same through the wall, so LGT-73 is needed. With 4,096 rays a probe
 in place of 1,024 the blotches of LGT-68's picture are gone: they were the noise of the rays.
