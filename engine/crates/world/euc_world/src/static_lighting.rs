@@ -26,9 +26,9 @@
 //! get the shadow mask's channels, are the brightest; captures in the order given.
 //! [`StaticLighting::decode`] refuses anything else without panicking.
 
-use euc_math::{DVec3, Quat, Vec3, WorldPos};
+use euc_math::{DAabb, DVec3, Quat, Vec3, WorldPos};
 
-use crate::{payload_kind_hash, WorldError};
+use crate::{payload_kind_hash, InteriorId, WorldError};
 
 /// The payload kind's name.
 pub const STATIC_LIGHTING_NAME: &str = "static_lighting";
@@ -210,6 +210,28 @@ impl StaticCapture {
 pub struct StaticLighting {
     pub lights: Vec<StaticLight>,
     pub captures: Vec<StaticCapture>,
+}
+
+/// The smallest room, by volume, that holds `position`; the lower id among equals. The world cook
+/// puts a light in the payload of this room's host cell, and in that of the leaf cell under it
+/// where there is no such room.
+pub fn room_of(
+    position: WorldPos,
+    rooms: impl IntoIterator<Item = (InteriorId, DAabb)>,
+) -> Option<InteriorId> {
+    let volume = |bounds: &DAabb| {
+        let size = bounds.size();
+        size.x * size.y * size.z
+    };
+    rooms
+        .into_iter()
+        .filter(|(_, bounds)| bounds.contains_point(position))
+        .min_by(|a, b| {
+            volume(&a.1)
+                .total_cmp(&volume(&b.1))
+                .then_with(|| a.0.cmp(&b.0))
+        })
+        .map(|(id, _)| id)
 }
 
 /// Brightest first, then by bytes: the payload's one order.
@@ -444,6 +466,34 @@ mod tests {
     }
 
     /// The payload's bytes field by field, as the head of this file lays them out.
+    #[test]
+    fn a_light_is_in_the_smallest_room_round_it() {
+        let at = |x: f64| WorldPos(DVec3::new(x, 1.0, 1.0));
+        let room = |id: u32, low: f64, high: f64| {
+            let bounds = DAabb {
+                min: WorldPos(DVec3::new(low, 0.0, 0.0)),
+                max: WorldPos(DVec3::new(high, 3.0, 3.0)),
+            };
+            (InteriorId(id), bounds)
+        };
+        // A flat, a cupboard in it, and two rooms of one size over each other.
+        let rooms = [
+            room(1, 0.0, 10.0),
+            room(5, 2.0, 3.0),
+            room(9, 20.0, 24.0),
+            room(8, 20.0, 24.0),
+        ];
+        let found = |x: f64| room_of(at(x), rooms).map(|id| id.0);
+        assert_eq!(found(5.0), Some(1));
+        assert_eq!(found(2.5), Some(5));
+        assert_eq!(found(22.0), Some(8));
+        // A point in a wall is in the room; one outside is in none.
+        assert_eq!(found(10.0), Some(1));
+        assert_eq!(found(3.0), Some(5));
+        assert_eq!((found(10.01), found(-0.01)), (None, None));
+        assert_eq!(room_of(at(5.0), []), None);
+    }
+
     #[test]
     fn the_bytes_are_the_layouts() {
         let panel = StaticLight {
