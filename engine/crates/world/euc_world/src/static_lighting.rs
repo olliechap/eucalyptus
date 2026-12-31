@@ -465,7 +465,6 @@ mod tests {
         }
     }
 
-    /// The payload's bytes field by field, as the head of this file lays them out.
     #[test]
     fn a_light_is_in_the_smallest_room_round_it() {
         let at = |x: f64| WorldPos(DVec3::new(x, 1.0, 1.0));
@@ -494,6 +493,7 @@ mod tests {
         assert_eq!(room_of(at(5.0), []), None);
     }
 
+    /// The payload's bytes field by field, as the head of this file lays them out.
     #[test]
     fn the_bytes_are_the_layouts() {
         let panel = StaticLight {

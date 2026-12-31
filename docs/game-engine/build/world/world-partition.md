@@ -5542,6 +5542,19 @@ Still open:
 
 **Spec.** [world-partition.md](../../modules/world/world-partition.md) (Performance budgets); WPART-49.
 
+### WPART-51 An object of a world file casts a shadow
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | LGT-72 | todo |
+
+**Scope.** Outline, filed by `reviews/lgt72-review.md`. In a world file an object casts a shadow only with `flags: 1`,
+but the light bake counts every object. A room made without the flag lets a lamp or the sun through its walls while
+the game runs. Decided: `flags` is 1 (`FLAG_CAST_SHADOW`) when it is left out; `flags: 0` turns the shadow off. To do:
+the default in `world_command.rs` and its text; the tests and goldens that cook a world without the field; the guide's
+line on `flags`; and a line in the change notes that says that a world must be cooked again and what it then draws. To
+settle: whether the ground, as a very large caster, costs the shadow maps anything that shows; measure it.
+
 ## Module rules for implementers
 
 1. Nothing blocks the main thread on IO or decode.
