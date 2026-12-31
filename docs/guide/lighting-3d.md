@@ -147,6 +147,8 @@ if let Some(lamp) = lamps.nearest(hit, 0.5) {
 - Your own light numbers leave the top bit clear: the world's lights have it set.
 - `r.shadow.max_local_lights` lamps cast shadows, those that matter most to the view. The others shine through walls
   (until LGT-73).
+- A wall or a table of the world file stops a lamp's light only with `flags: 1` on its object; without it nothing of
+  it casts a shadow while the game runs, though the bake counts it.
 - A lamp's light ends where it gives half a lux: 11 m for 800 lumens, 64 m at most.
 - Save where a lamp hangs and not its `LampId`, which changes when the world is cooked with other lamps.
 

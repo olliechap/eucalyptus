@@ -1716,7 +1716,7 @@ fn paper_rig(name: &str, rooms: u16, lamp: bool, rays: u32, streamed: bool) -> O
             objects.push(format!(
                 "(guid: {}, interior: Some({id}), mesh: \"{paint}.obj\", \
                  materials: [\"{paint}.obj#material/{paint}\"], position: {}, \
-                 scale: ({:?}, {:?}, {:?}))",
+                 scale: ({:?}, {:?}, {:?}), flags: {FLAG_CAST_SHADOW})",
                 objects.len() + 1,
                 corner(mid),
                 hi[0] - lo[0],
@@ -1895,7 +1895,9 @@ fn a_room_is_lit_by_its_listed_lamp() {
     );
     assert!((direct / want - 1.0).abs() < 0.05, "{direct} for {want}");
     assert!(shade.iter().all(|c| *c > 0.0), "{shade:?}");
-    assert!(out > 0.0 && out < 0.5 * lit, "{out} of {lit}");
+    // Out, it takes its own light with it and leaves what the walls send back.
+    let taken = lit - out;
+    assert!(out > 0.0 && (taken / want - 1.0).abs() < 0.05, "{taken}");
 }
 
 /// LGT-72: what a lamp without a shadow map throws through a wall. Two closed rooms side by side, a

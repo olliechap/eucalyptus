@@ -8,9 +8,9 @@ use euc_ecs::{World, WorldDesc};
 use euc_lighting::{LightDesc, LightingFeature, LightingHandle};
 use euc_math::{DAabb, DVec3, Quat, Vec3, WorldPos};
 use euc_world::{
-    CellId, CellState, GridDesc, InteriorId, PartitionRole, PayloadRecord, PlannerConfig,
-    PlannerSource, PortalId, PortalKind, PortalRecord, ScriptedIo, SourcePriority, StaticLight,
-    StaticLightShape, StaticLighting, StreamConfig, WorldManifest, WorldPartition,
+    CellId, CellPayloadKind, CellState, GridDesc, InteriorId, PartitionRole, PayloadRecord,
+    PlannerConfig, PlannerSource, PortalId, PortalKind, PortalRecord, ScriptedIo, SourcePriority,
+    StaticLight, StaticLightShape, StaticLighting, StreamConfig, WorldManifest, WorldPartition,
     STATIC_LIGHTING_KIND,
 };
 use euc_world_cook::{InteriorDesc, ManifestBuilder};
@@ -165,11 +165,14 @@ impl Rig {
         self.partition
             .update_with_sources(self.tick, &source, &mut self.world, &mut self.io);
         self.lamps.sync(&self.partition, &self.lighting);
-        // Whatever the tick brought: no lamp is on without its cell or its room.
-        let active = self.partition.cell_state(leaf(LIT)) == CellState::Active;
+        // Whatever the tick brought: no lamp is on without its cell or its room. A cell that is
+        // on its way out keeps its content till it is told, and its lamps with it.
+        let cell = self.partition.cell_state(leaf(LIT));
         let room = self.partition.interior_state(ROOM) == CellState::Active;
-        assert_eq!(self.on(0), active);
-        assert_eq!(self.on(3), active && room);
+        if cell != CellState::Deactivating {
+            assert_eq!(self.on(0), cell == CellState::Active, "{cell:?}");
+        }
+        assert_eq!(self.on(3), self.on(0) && room);
         assert_eq!(self.set(1), None);
     }
 
@@ -196,13 +199,7 @@ fn lamps_come_and_go_with_their_cell() {
         cell: leaf(FAR),
         index: 0,
     });
-    // Loaded for some ticks before it is active, and `step` looks at each.
-    let mut staged_only = false;
-    for _ in 0..12 {
-        rig.step(OUTSIDE);
-        staged_only |= rig.lamps.counters().known > 0 && rig.lamps.counters().set == 0;
-    }
-    assert!(staged_only);
+    rig.run(OUTSIDE, 12);
     let first = rig.set(0).unwrap();
     assert_eq!(first.position, lit_lights()[0].position);
     assert_eq!(first.color, [1.2, 0.9, 0.6]);
@@ -217,6 +214,32 @@ fn lamps_come_and_go_with_their_cell() {
     rig.run(OUTSIDE, 12);
     assert_eq!(rig.set(0), Some(first));
     assert!(rig.lighting.light(far).is_none());
+}
+
+/// The partition takes a cell from loaded to active in one tick here, so the kind is called by hand.
+#[test]
+fn a_loaded_cells_lamps_wait_until_it_is_active() {
+    let mut rig = Rig::new();
+    let mut kind = rig.lamps.payload_kind();
+    let cell = leaf(LIT);
+    let bytes = StaticLighting::new(lit_lights(), Vec::new())
+        .encode()
+        .unwrap();
+    let counts = |rig: &Rig| {
+        rig.lamps.sync(&rig.partition, &rig.lighting);
+        let counters = rig.lamps.counters();
+        (counters.staged, counters.known, counters.set)
+    };
+    kind.on_loaded(cell, None, &bytes, &mut rig.world).unwrap();
+    assert_eq!(counts(&rig), (1, 3, 0));
+    kind.on_activate(cell, &mut rig.world);
+    assert_eq!(counts(&rig), (1, 3, 2));
+    kind.on_deactivate(cell, &mut rig.world);
+    assert_eq!(counts(&rig), (1, 3, 0));
+    kind.on_unloaded(cell, &mut rig.world);
+    assert_eq!(counts(&rig), (0, 0, 0));
+    let cut = &bytes[..bytes.len() - 1];
+    assert!(kind.on_loaded(cell, None, cut, &mut rig.world).is_err());
 }
 
 #[test]
@@ -275,7 +298,7 @@ fn a_lamp_keeps_its_scale() {
         assert!(!rig.lamps.set_scale(lamp(0), refused));
     }
     assert_eq!(rig.lamps.scale(lamp(0)), 0.5);
-    // Out, away and back: still out. `step` would want it on, so it is done by hand here.
+    // Out, away and back: still out.
     assert!(rig.lamps.set_scale(lamp(2), 0.0));
     rig.run(OUTSIDE, 1);
     assert!(rig.on(0) && !rig.on(2));
