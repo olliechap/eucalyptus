@@ -2503,12 +2503,15 @@ blurs). In the
 
 **Goal.** The Linux screen-reader adapter leaves `zbus` 5, whose helper crates are marked unmaintained (RUSTSEC-2026-0370
 to 0372). The fault it was filed for, RUSTSEC-2026-0724, is fixed in `zbus` 5.19.1; the engine has 5.19.2 since 2026-12-30,
-which also fixes RUSTSEC-2026-0740 and 0741, and 0724 is gone from `engine/deny.toml`.
+which also fixes RUSTSEC-2026-0740 and 0741, and 0724 is gone from `engine/deny.toml`. It has 5.19.3
+since 2027-01-01, which also fixes RUSTSEC-2026-0752, a deadlock that the adapter cannot reach, going by its source.
+`a11y_linux` opens no accessibility connection, so it never reaches the part of `zbus` that serves objects: an ignored
+test with a fake accessibility bus is wanted.
 
 **Scope.** Upgrade AccessKit once a release accepts `zbus` 6.9. That brings `zruntime`, which needs a new answer from Ollie
 first (UI-28). If none has come by 2027-01-27, the question goes back for a ruling.
 
 **Spec.** [ui-runtime.md](../../modules/gameplay/ui-runtime.md) "Accessibility"; reviews/rustsec-2026-0724-ruling.md;
-reviews/ui28-ruling.md.
+reviews/ui28-ruling.md; reviews/rustsec-2026-0752-ruling.md.
 
 **Done when.** RUSTSEC-2026-0370, 0371, 0372 and 0724 are gone from `engine/deny.toml` and `cargo deny` passes.
