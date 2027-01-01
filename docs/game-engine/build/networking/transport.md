@@ -2758,6 +2758,40 @@ limit (`reviews/build51-ruling.md` item 1).
 
 **Spec.** [transport.md](../../modules/networking/transport.md); TRAN-35.
 
+### TRAN-53 Joins from one address are a setting
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | S | TRAN-14 | review |
+
+
+**Goal.** A hundred players behind one address (a venue, a school, a carrier's NAT) join in seconds, and a server for them
+can allow more.
+
+**Found** with the crowd scene (VER-81): the limiter's rate was a constant, 20 a second and 40 at once, and one
+budget paid for connection requests and for the answers to challenges. Everybody who waits asks again every 100 ms, so the
+requests of those still waiting used up what those with a challenge needed to finish.
+
+**Change.** Two settings, and two budgets of that size for each address: one for requests, one for challenge
+answers. A good answer carries a cookie that only this server can have sealed, for that address and port, in the last 10 s;
+a bad one costs one failed open and keeps nothing. An address may have up to twice the handshake datagrams handled that it
+could before, and an answer never costs more than a request.
+
+**API.** `TransportConfig::handshakes_per_s`, `handshake_burst`; `HANDSHAKES_KEY`, `HANDSHAKE_BURST_KEY`.
+
+**Tests.** `endpoint.rs`, `a_hundred_behind_one_address_all_join_at_the_handshake_rate`: a hundred clients of one address are
+all in within about three seconds at the defaults; with one shared budget it takes more than eight. `answers_have_a_budget_of_their_own`: 40
+and then 20 a second for answers too, and using up either leaves the other full.
+
+**Settings.** `net.handshakes_per_s` (20, 1 to 1000), `net.handshake_burst` (40, 1 to 1000), server only, live.
+
+**Done when.** The tests pass and the spec names both budgets.
+
+**Built.** As above. On a slow link a join costs about two of the request budget, as the client asks again before the
+answer is back.
+
+**Review.** A handshake change: `reviews/crowd-ruling.md`.
+
 ## Module rules for implementers
 
 1. The core stays sans-IO with an injected clock; tests are deterministic.

@@ -125,6 +125,8 @@
 
 **Done (a page that times 3D on a phone, VER-75, review).** `xtask web-phone` builds one folder that a phone opens; a tap runs a small 3D town through five quality phases and shows the frames a second for each. `--smoke` plays it in headless Chromium as a phone. No real phone has been measured yet.
 
+**Built (a hundred players in one place, VER-81, review).** `euc_verify_bots::crowd` (`harness:crowd`) walks two sides into each other, each player a real client on its own link, stabbing and throwing. Twelve of them run before every merge and are held to counts: trees of bodies a tick, and swing hits shown that the server gave. A hundred run every night against the three crowd rows under Performance budgets.
+
 ## Purpose and scope
 
 Verification is the quality bar for everything agents produce. "Gates, not trust" (README §4.2)
@@ -668,7 +670,7 @@ pub enum VerifyError {
 
 ## Performance budgets
 
-These are the cost of verification itself. Game and network budgets (README §2.3, §2.4, and each module table) are not copied here; `xtask budgets-sync` turns those rows into `PerfBaseline`s and the perf gate enforces them. A module hard limit that is missing from the baseline file fails `budgets-sync`.
+These are the cost of verification itself. Game and network budgets (README §2.3, §2.4, and each module table) are not copied here; `xtask budgets-sync` turns those rows into `PerfBaseline`s and the perf gate enforces them. The three crowd rows are the exception: they time the whole stack, which no one module owns. A module hard limit that is missing from the baseline file fails `budgets-sync`.
 
 | Metric | Target | Hard limit | How measured |
 |---|---|---|---|
@@ -680,6 +682,9 @@ These are the cost of verification itself. Game and network budgets (README §2.
 | Determinism smoke, 1k ticks, worker counts 1 and N | ≤ 30 s | 60 s | pre-merge scenario |
 | `PlaytestBot::act` for scripted and explorer bots | ≤ 50 µs | 50 µs (equal) | `bench_bot_act`; the API comment is the limit |
 | Finding dedupe against 100k signatures | ≤ 20 ms | 50 ms | `bench_dedupe` |
+| A server's frame with 100 players in one place (`harness:crowd`) | ≤ 12 ms | 16.6 ms, a 60 Hz tick | `bench_crowd_100_server` |
+| A client's frame among 100 players in one place, without drawing | ≤ 3 ms | 5 ms | `bench_crowd_100_client` |
+| Downstream to each of 100 players in one place, over the 3 s measured | ≤ 72 KB/s | 96 KB/s | `bench_crowd_100_down` |
 | Nightly wall time | ≤ 6 h | 8 h | scheduler |
 | Explorer coverage after a nightly sweep | ≥ 95% of navigable cells | a map under 95% gets extra budget the next night, and under 80% opens a finding | coverage report |
 

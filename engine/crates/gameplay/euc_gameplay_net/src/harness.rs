@@ -180,6 +180,9 @@ pub struct Setup {
     pub server_netcode: Option<fn() -> NetcodeConfig>,
     /// Each client's netcode configuration; `None` is the default.
     pub client_netcode: Option<fn() -> NetcodeConfig>,
+    /// How many clients may join at once (`net.handshake_burst`); `None` is the default. A
+    /// scene's clients all share one address, so one with many raises it (TRAN-53).
+    pub joins_at_once: Option<u32>,
     /// Frames each client draws per server tick (a 240 Hz screen on a 60 Hz tick is 4).
     pub frames_per_tick: u32,
     /// Whether a client stamps its fire presses (NETC-18): the fire button's press takes its
@@ -252,6 +255,7 @@ impl Setup {
             aim: None,
             server_netcode: None,
             client_netcode: None,
+            joins_at_once: None,
             frames_per_tick: 1,
             press_views: false,
             press_ignored: false,
@@ -1010,6 +1014,9 @@ impl ServerPart {
             Net::Udp { key, .. } => Key::derive("euc harness udp cookie", &key.0),
         });
         desc.server_info = 60;
+        if let Some(burst) = setup.joins_at_once {
+            desc.config.handshake_burst = burst;
+        }
         if let Some(session) = session {
             desc.apply_session(session)?;
         }

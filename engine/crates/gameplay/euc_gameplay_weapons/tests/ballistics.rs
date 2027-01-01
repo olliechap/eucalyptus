@@ -44,6 +44,7 @@ fn sword(d: &mut WeaponDef) {
         radius_m: 0.3,
         swing_secs: 0.6,
         window_s: (0.2, 0.4),
+        max_targets: 4,
     };
     d.damage.base = 50.0;
     d.damage.falloff.clear();
@@ -444,12 +445,14 @@ fn bad_projectiles_and_swings_are_refused() {
             radius_m: 0.3,
             swing_secs: 0.5,
             window_s: (0.3, 0.2),
+            max_targets: 4,
         },
         Delivery::Melee {
             reach_m: 2.0,
             radius_m: 0.3,
             swing_secs: 0.5,
             window_s: (0.2, 0.8),
+            max_targets: 4,
         },
     ] {
         let mut d = base.clone();

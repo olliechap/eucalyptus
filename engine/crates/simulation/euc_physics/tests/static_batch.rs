@@ -691,3 +691,61 @@ fn mover_and_sweeps_match_loose_colliders() {
     }
     assert!(hits > 20, "{hits} sweep hits");
 }
+
+/// `query_statics` (PHYS-88) answers for loose statics and batches as `query` does with no body
+/// in the way, sees no body that moves, and is kept while only bodies move, with or without
+/// regions. `query` builds one tree of the bodies for each change it is asked after.
+#[test]
+fn the_statics_snapshot_leaves_out_bodies_and_outlives_their_moves() {
+    let data = mixed([10.0, 0.0, -5.0], 300, 30.0, 7);
+    for regions in [None, Some(RegionGrid::new(WorldPos::ORIGIN, 64.0).unwrap())] {
+        let batch = PreparedStaticBatch::prepare(&data, regions.as_ref()).unwrap();
+        let mut w = PhysicsWorld::new(PhysicsWorldDesc {
+            deterministic: true,
+            regions,
+            ..PhysicsWorldDesc::default()
+        })
+        .unwrap();
+        let id = w.insert_static_batch(&batch).unwrap();
+        let wall = w.create_body(&BodyDesc::fixed(wp(0.0, 1.0, 40.0))).unwrap();
+        let shape = ColliderDesc::new(ShapeRef::cuboid(Vec3::new(3.0, 3.0, 0.1)));
+        w.attach_collider(wall, &shape).unwrap();
+        let filter = QueryFilter::default();
+        let rays = rays(3, 500, wp(10.0, 0.0, -5.0), 30.0);
+        let level = |q: &SceneQuery| -> Vec<Option<RayHit>> {
+            rays.iter().map(|r| q.raycast(r, &filter)).collect()
+        };
+        // With no body about, both answer alike.
+        let statics = w.query_statics();
+        let all = level(&w.query());
+        assert!(all.iter().flatten().count() > 20, "the rays meet the level");
+        assert_eq!(level(&statics), all);
+        // A body in front of the wall: `query` meets it, this meets the wall.
+        let body = w
+            .create_body(&BodyDesc::kinematic(wp(0.0, 1.0, 42.0)))
+            .unwrap();
+        let ball = ColliderDesc::new(ShapeRef::sphere(0.5));
+        let ball = w.attach_collider(body, &ball).unwrap();
+        let ray = Ray::new(wp(0.0, 1.0, 45.0), Vec3::new(0.0, 0.0, -1.0), 10.0);
+        let met = |q: &SceneQuery| q.raycast(&ray, &filter).map(|h| h.collider);
+        assert_eq!(met(&w.query()), Some(ball));
+        let kept = w.query_statics();
+        assert!(met(&kept).is_some_and(|c| c != ball));
+        let before = w.body_tree_builds();
+        for i in 0..10 {
+            let to = wp(0.1 * f64::from(i), 1.0, 42.0);
+            w.teleport_body(body, to, Quat::IDENTITY).unwrap();
+            assert_eq!(level(&w.query_statics()), all);
+        }
+        assert_eq!(w.body_tree_builds(), before, "no tree of bodies for these");
+        w.query();
+        w.query();
+        assert_eq!(w.body_tree_builds(), before + 1, "one for the last move");
+        // The level changes: the wall goes, then the batch.
+        w.destroy_body(wall).unwrap();
+        assert_eq!(met(&w.query_statics()), None);
+        assert!(met(&kept).is_some(), "a snapshot keeps what it saw");
+        w.remove_static_batch(id).unwrap();
+        assert!(level(&w.query_statics()).iter().all(Option::is_none));
+    }
+}

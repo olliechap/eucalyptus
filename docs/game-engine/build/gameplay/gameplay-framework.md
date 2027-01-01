@@ -1597,6 +1597,80 @@ that race works on the server, but nothing tells clients to cut when the grid or
 
 **Review.** `reviews/game84-review.md`.
 
+### GAME-85 Weapon lookups that do not grow with the players
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | S | GAME-38 | review |
+
+
+**Goal.** The networked weapon step costs each player the same however many players there are.
+
+**Found** reading the step with a hundred players in mind: whose a weapon is, and which weapon is in a slot, were each
+found by going through every pawn or every weapon, for every weapon on every tick.
+
+**Change.** `Weapon::owner` answers the first when its `NetId` is the one named. The second comes from an index of
+weapons by owner and slot, filled once a tick into lists that are kept, so a steady tick allocates nothing for it.
+
+**Tests.** The weapon suites in `euc_gameplay_net/tests` are unchanged and pass. The crowd bench (VER-81) has the cost.
+
+**Settings.** None.
+
+**Done when.** No loop over all weapons or pawns is left inside the per-weapon step.
+
+**Built.** As above.
+
+**Review.** No behaviour changes.
+
+### GAME-86 A swing hits what the attacker sees
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | GAME-39, NETC-07 | review |
+
+
+**Goal.** With a 100 ms round trip, a stab at somebody running past hits whom it was seen to hit, and is seen and heard at
+once.
+
+**Read first.** Module specs: projectiles and melee (GAME-09), predicted swings (GAME-39); prediction and lag
+compensation, "Lag compensation" and the open question on melee, which names this behaviour as v1's.
+
+**Found.** The server swept a swing in the live world. A runner at 5 m/s is drawn about a metre from where the server has
+them, more than a blade's width, so a clean stab missed and a stab at empty ground hit. The client showed nothing until the
+server had answered. One target was hit a tick, at most four a swing, and no game could change it.
+
+**Change.**
+
+- **The attacker's view.** While a client's swing is open, the server sweeps it each tick in the world rewound to what
+  that client drew on that tick, by the same rule, cap (`netcode.server_rewind_ms`) and history as a hitscan
+  shot. What is not rewound, the level, is met live. A server's own players and bots swing in the live world.
+- **The cover rule** (`netcode.cover_grace_ms`) holds for swings. Somebody long behind a wall is met and not hurt.
+- **Shown at once.** On a tick's first prediction the client sweeps the same blade through the bodies as it draws them and
+  sends a `ShotImpact` with no `target`, as a predicted projectile does: for a sound or an effect. It hurts nobody and is
+  never repeated when the tick is simulated again. `HitConfirmed` is still the server's word.
+- **How many.** `Delivery::Melee { max_targets }`, 1 to 16, 4 when left out. All that the blade meets on one tick are
+  hit on that tick, nearest first. The first thing that takes no damage stops that tick's
+  sweep, not the swing: a later tick of the window sweeps again. It is reported once a swing.
+
+**API.** `Delivery::Melee::max_targets`, `MAX_SWING_TARGETS`, `SwingHits` (`Unswept`, `Damage`, `Cosmetic`),
+`swing_is_open`; `run_swing` takes a `SwingHits` for its flag.
+
+**Tests.** `euc_gameplay_net/tests/melee_view.rs`, over a 100 ms round trip: an attacker and two people running from side to
+side in front of it. Swing for swing the client shows whom the server hits, and earlier; `max_targets: 1` stops in
+the nearer; a wall stops a swing and is struck once. Without the rewind the first two fail. `cover.rs`,
+`a_swing_at_a_target_long_in_cover_does_no_damage`. The crowd test holds a crowd to four in five as shown.
+
+**Settings.** None new.
+
+**Done when.** The tests pass, and the older melee tests pass unchanged.
+
+**Built.** As above. In the crowd scene at 100 players the server gave 498 of 582 hits shown (86%), and 31 that were not. The rest
+is the attacker's own position, not the target's: see NETC-63. This is not the 99% that the README asks of shots, and does
+not show that met. Swings are not counted in the shot statistics anti-cheat reads. A swing still goes along the look
+from the eye, not to what an over-the-shoulder reticle covers.
+
+**Review.** `reviews/crowd-ruling.md`.
+
 ### GAME-76 Blind feel tests: motorbike and mount
 
 | Milestone | Size | Depends on | Status |

@@ -31,6 +31,10 @@ pub const RECV_DATAGRAMS_KEY: &str = "net.recv_datagrams_per_s";
 pub const UNCONFIRMED_IP_RATE_KEY: &str = "net.io_unconfirmed_ip_per_s";
 /// `net.io_unconfirmed_ip_burst` (TRAN-18).
 pub const UNCONFIRMED_IP_BURST_KEY: &str = "net.io_unconfirmed_ip_burst";
+/// `net.handshakes_per_s` (TRAN-53).
+pub const HANDSHAKES_KEY: &str = "net.handshakes_per_s";
+/// `net.handshake_burst` (TRAN-53).
+pub const HANDSHAKE_BURST_KEY: &str = "net.handshake_burst";
 pub const IO_BACKEND_KEY: &str = "net.io_backend";
 pub const IO_THREADS_KEY: &str = "net.io_threads";
 pub const SOCKET_BUFFER_KEY: &str = "net.socket_buffer_kb";
@@ -187,6 +191,11 @@ pub struct TransportConfig {
     /// `net.io_unconfirmed_ip_burst`: that bucket's depth, clamped by the IO thread to a
     /// quarter of its inbox's unconfirmed share.
     pub io_unconfirmed_ip_burst: u32,
+    /// `net.handshakes_per_s`: the joins a second a server takes from one address (IPv6 by /64),
+    /// past [`Self::handshake_burst`] (TRAN-53).
+    pub handshakes_per_s: u32,
+    /// `net.handshake_burst`: the joins it takes from one address at once.
+    pub handshake_burst: u32,
 }
 
 impl Default for TransportConfig {
@@ -215,6 +224,8 @@ impl Default for TransportConfig {
             recv_burst: 500,
             io_unconfirmed_ip_per_s: 1000,
             io_unconfirmed_ip_burst: 60,
+            handshakes_per_s: 20,
+            handshake_burst: 40,
         }
     }
 }
@@ -269,6 +280,12 @@ impl TransportConfig {
         }
         if let Some(v) = int(UNCONFIRMED_IP_BURST_KEY, 40.0, 120.0) {
             c.io_unconfirmed_ip_burst = v as u32;
+        }
+        if let Some(v) = int(HANDSHAKES_KEY, 1.0, 1000.0) {
+            c.handshakes_per_s = v as u32;
+        }
+        if let Some(v) = int(HANDSHAKE_BURST_KEY, 1.0, 1000.0) {
+            c.handshake_burst = v as u32;
         }
         match get(IO_BACKEND_KEY).as_ref().and_then(|v| v.as_str()) {
             Some("auto") => c.io_backend = IoBackend::Auto,

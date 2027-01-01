@@ -1096,7 +1096,7 @@ impl<T: Interpolated + Component> Sampler for TypedSampler<T> {
         let mut refused_now = 0u64;
         let scene = world
             .resource::<euc_physics::PhysicsWorld>()
-            .map(|p| p.query());
+            .map(|p| p.query_statics());
         self.cuts.clear();
         for (e, buffer, wt, drawn, net, handback, collider, teleport) in remote.iter_mut(world) {
             // A teleport since the last frame (NETC-26): the buffer cuts at its tick.

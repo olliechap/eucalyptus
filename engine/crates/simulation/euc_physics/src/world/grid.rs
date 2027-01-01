@@ -589,10 +589,22 @@ impl PhysicsWorld {
         {
             return Arc::clone(q);
         }
+        let q = self.query_of_regions(|w| w.query());
+        published.query = Some(Arc::clone(&q));
+        q
+    }
+
+    /// The grid world's [`PhysicsWorld::query_statics`]: each region's own as a part.
+    pub(super) fn grid_query_statics(&self) -> Arc<SceneQuery> {
+        self.query_of_regions(|w| w.query_statics())
+    }
+
+    fn query_of_regions(&self, of: impl Fn(&PhysicsWorld) -> Arc<SceneQuery>) -> Arc<SceneQuery> {
+        let g = self.g();
         let parts = g
             .regions
             .iter()
-            .map(|(id, w)| RegionPart::new(*id, w.query(), &g.maps.handles))
+            .map(|(id, w)| RegionPart::new(*id, of(w), &g.maps.handles))
             .collect();
         let mut q = SceneQuery::empty(
             self.desc.origin,
@@ -604,9 +616,7 @@ impl PhysicsWorld {
             parts,
             maps: Arc::clone(&g.maps.handles),
         }));
-        let q = Arc::new(q);
-        published.query = Some(Arc::clone(&q));
-        q
+        Arc::new(q)
     }
 
     /// Whether `q` is this world's current query.

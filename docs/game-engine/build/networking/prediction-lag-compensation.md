@@ -4592,10 +4592,11 @@ reconcile that only skips allocates no more than one that compares and corrects 
 run 4's stall (the server silent 13 frames to 16 clients, then catching up 8 ticks a frame, and
 client 0's frames paused 165 ms, then one long frame) in the loopback soak: the row fails with the skip disabled and passes with
 it. With the skip the stall still fails two other rows of that run, neither NETC-45's, and the
-test pins exactly that set: `unfired_shots` (2, down from 10 with the skip disabled), which is
+test pinned exactly that set: `unfired_shots` (2, down from 10 with the skip disabled), which is
 NETC-43's; and `hit_confirms`, one confirm over its hard limit during the unexcused stall, recorded
 in the verification build spec's code-stands notes and not fixed here. The ring now bounds only
-the steady lag (NETC-29), not the stall budget.
+the steady lag (NETC-29), not the stall budget. Since TRAN-53 the test pins `unfired_shots` alone
+(`reviews/crowd-ruling.md`, F).
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-03):
 `reviews/done-sweep/netc45-ruling.md`. The gate host is the cloud-container class Ollie
@@ -4787,6 +4788,60 @@ and the statics-only form exist only under `test-net`, which no session host may
 **For a person.** A prediction change: networking code gets a person's review. The Decision Maker approved the code pins' pending_max raise (195 to 197) in the same ruling. Corrections of 0.25 m or more outside the class rise on seed 1 (1,012 to 2,466); NETC-58 looks into this first.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-19): `reviews/done-sweep/sweep9-ruling.md` row 2: built in #1098. Ships (a) on Ollie's ruling of 2026-12-16; parity 0.5 mm; movement findings unchanged at 0. The two missed bars and the real-socket soak are NETC-58. Base: main `40dede62e`'s full `xtask ci` (`ci-logs/dm/main-40dede62-full-ci.log`: all 71 steps at that commit and tree, resumed after container restarts and once after a full disk, on the 1.3.275 validation layer, 0 SIGSEGV, 0 VUID, Miri and cargo-deny run; one timing flake in `euc_verify` passed on the test step's rerun and is VER-69; `ci ok`, exit 0). Every dependency is `done`.
+
+### NETC-62 Leading a hundred proxies builds no tree of bodies
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | S | NETC-42, PHYS-88 | review |
+
+
+**Goal.** A client's predicted tick costs about the same with a hundred players near it as with ten.
+
+**Found** by the crowd scene (VER-81). `ProxyLead` moves each remote player's proxy and sweeps it against the level.
+`PhysicsWorld::query` was asked after each move, and each time built the tree of every body: 127 trees a tick with 64
+players, and the same again for every tick simulated again.
+
+**Change.** The lead and the draw-time sweep of an extrapolated pawn ask `query_statics` (PHYS-88), once before the
+loop. They only ever wanted the level, so no result changes.
+
+**Tests.** The crowd test (VER-81) holds a client to two trees a simulated tick; the lead's own tests
+(`led_proxies.rs`, `netc42_soaks.rs`) are unchanged. Measured in release on a four-core cloud machine with 64 players
+in one place, 100 ms round trip, 1% loss, over the same ticks:
+
+| A client's frame | Before | After |
+|---|---|---|
+| Median | 3.30 ms | 1.53 ms |
+| p99 | 24.4 ms | 4.7 ms |
+| Longest | 36.5 ms | 6.5 ms |
+| Trees of bodies a tick | 127 | 1.24 |
+
+Ticks predicted and simulated again, bytes, shots and hits were the same to the last one.
+
+**Settings.** None.
+
+**Done when.** The crowd test passes and the two sides' counts are unchanged.
+
+**Built.** As above.
+
+**Review.** `reviews/crowd-ruling.md`.
+
+### NETC-63 A client's own pawn in a crush
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | NETC-42, VER-81 | todo |
+
+**Scope.** Filed with GAME-86. In the crowd scene at 64 players, 100 ms round trip, players who press against each other
+keep being put right: during a swing the attacker's pawn on its own client is 21 cm from the server's at the
+median and 50 cm at the 90th percentile, and a client simulates three to four ticks again for each new one. Swings whose
+shown hits the server did not give all had such an error (median 34 cm); with no error none did. The likely cause is
+that each side moves the others' proxies by what was last heard, while on the server they are pushed in turn.
+
+To find out: what part comes from a led proxy that the server's pawn was pushed off, and whether proxies should give way
+on a client as pawns do on the server (`contact_group`, PHYS-37). Whether a shot or a swing may start from the eye its
+client claims, within a tolerance, is a question of trust for the review. Measure with `crowd_by_hand`; the target is
+nineteen in twenty shown hits given.
 
 ### NETC-61 Prediction at a round trip of 200 ms
 

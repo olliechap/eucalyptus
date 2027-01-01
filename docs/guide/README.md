@@ -30,6 +30,7 @@ write it yourself, and file the gap (see [Engine feedback](engine-feedback.md)).
 | Walk a character, collide, walk to a clicked point | [Movement](movement.md) |
 | Make 3D ground slippery or slow; rivers, wind, bounce pads, knockback; swimming and diving | [Surfaces and pushes](surfaces.md) |
 | Aim a character's arms, spine and head at a target | [Aiming](aiming.md) |
+| Make a knife or a sword, and have it hit what the player sees online | [Stabs and swings](melee.md) |
 | Make many characters walk a navmesh, a horde chase the player, or enemies climb walls | [Crowds and hordes](crowds.md) |
 | Make enemies fly: hover over the player, go round walls, swoop | [Flying enemies](flying.md) |
 | Draw hundreds of 3D characters: a lighter mesh by distance | [Hordes](hordes.md) |

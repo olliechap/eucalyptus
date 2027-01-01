@@ -50,7 +50,16 @@ pub enum Delivery {
         radius_m: f32,
         swing_secs: f32,
         window_s: (f32, f32),
+        /// The most targets one swing hits, 1 to [`MAX_SWING_TARGETS`](crate::MAX_SWING_TARGETS):
+        /// 1 for a stab that stops in whoever it meets first, more for a blade that goes on
+        /// through a crowd. 4 by default.
+        #[serde(default = "four_targets")]
+        max_targets: u8,
     },
+}
+
+fn four_targets() -> u8 {
+    4
 }
 
 fn one() -> f32 {
@@ -286,16 +295,20 @@ impl WeaponDef {
                 radius_m,
                 swing_secs,
                 window_s: (open, close),
+                max_targets,
             } if !(positive(reach_m)
                 && not_negative(radius_m)
                 && positive(swing_secs)
                 && not_negative(open)
                 && open <= close
-                && close <= swing_secs) =>
+                && close <= swing_secs
+                && (1..=crate::MAX_SWING_TARGETS).contains(&max_targets)) =>
             {
-                return bad(
-                    "a swing needs reach and length above 0 and its window inside it".into(),
-                );
+                return bad(format!(
+                    "a swing needs reach and length above 0, its window inside it, and 1 to {} \
+                     targets",
+                    crate::MAX_SWING_TARGETS
+                ));
             }
             _ => {}
         }
