@@ -43,7 +43,9 @@ use euc_world::{
     StaticMeshes, StreamConfig, WorldManifest, WorldPartition, STATIC_MESHES_KIND,
 };
 use euc_world_cook::{InteriorDesc, ManifestBuilder};
-use euc_world_render::{StaticAssets, WorldBakedLighting, WorldStatics};
+use euc_world_render::{
+    world_lamp_key, LampId, StaticAssets, WorldBakedLighting, WorldLamps, WorldStatics,
+};
 
 #[path = "../../euc_lighting_bake/tests/common/slab.rs"]
 mod slab_source;
@@ -365,6 +367,8 @@ struct Rig {
     partition: WorldPartition,
     statics: WorldStatics,
     baked: WorldBakedLighting,
+    /// With none, the lit cell's lamp is light 7, set by the test.
+    lamps: Option<WorldLamps>,
     io: ScriptedIo,
     world: World,
     assets: Assets,
@@ -426,6 +430,7 @@ impl Rig {
             partition,
             statics,
             baked,
+            lamps: None,
             io,
             world: World::new(WorldDesc::default()),
             assets: Assets {
@@ -437,6 +442,14 @@ impl Rig {
             tick: 0,
             cooked,
         })
+    }
+
+    /// The world file's lamps are streamed from now on; before the first tick.
+    fn with_lamps(mut self) -> Rig {
+        let lamps = WorldLamps::new();
+        lamps.register(&mut self.partition).unwrap();
+        self.lamps = Some(lamps);
+        self
     }
 
     /// `ticks` ticks with a source at `x` metres along the row, then a frame each.
@@ -452,14 +465,20 @@ impl Rig {
                 .update_with_sources(self.tick, &source, &mut self.world, &mut self.io);
             self.statics
                 .sync(&self.partition, &mut self.renderer, &mut self.assets);
-            // The lamp's run-time light is light 7; every other light is unknown.
             let lamp_cell = leaf(LIT).to_bits();
+            let streamed = self.lamps.is_some();
+            if let Some(lamps) = &self.lamps {
+                lamps.sync(&self.partition, &self.lighting);
+            }
             self.baked.sync(
                 &self.partition,
                 &mut self.io,
                 &self.lighting,
                 &self.statics,
-                &mut |l| (l.cell == lamp_cell).then_some(LightKey::User(7)),
+                &mut |l| match streamed {
+                    true => Some(WorldLamps::light_key(l)),
+                    false => (l.cell == lamp_cell).then_some(LightKey::User(7)),
+                },
             );
             self.renderer
                 .render(&FrameInput {
@@ -1608,16 +1627,39 @@ fn save(name: &str, texels: &[[f32; 4]], size: [u32; 2], exposure: f32) {
     image.save_png(&dir.join(format!("{name}.png"))).unwrap();
 }
 
-/// LGT-68's picture and figures: a closed white room with one red wall, 4 m by 3 m by 4 m, lit by a
-/// lamp of 800 lm, cooked and baked by the two commands from a world file, with and without the lamp
-/// in it. The game sets the same lamp itself. With `EUC_ROOM_SHOTS=<dir>` it writes the pictures.
-#[test]
-#[ignore = "a measurement"]
-fn measure_a_room_lit_from_a_world_file() {
-    let _alone = euc_verify_harness::bench::exclusive();
-    const RED: [f32; 3] = [0.8, 0.05, 0.05];
-    const WHITE: [f32; 3] = [0.8; 3];
-    let root = euc_verify_harness::scratch_dir("euc-room-from-a-file");
+const RED: [f32; 3] = [0.8, 0.05, 0.05];
+const WHITE: [f32; 3] = [0.8; 3];
+
+/// A room of a world file by its corners, as offsets for [`in_sealed`].
+type RoomBox = ([f32; 3], [f32; 3]);
+
+/// A white room with one red wall and a table in it, 4 m by 3 m by 4 m, from `x` on.
+fn paper_room(x: f32) -> (RoomBox, Vec<(&'static str, RoomBox)>) {
+    let slabs = [
+        ("white", [0.0, 0.0, 0.0], [4.0, 0.2, 4.0]),
+        ("white", [0.0, 2.8, 0.0], [4.0, 3.0, 4.0]),
+        ("red", [0.0, 0.0, 0.0], [0.2, 3.0, 4.0]),
+        ("white", [3.8, 0.0, 0.0], [4.0, 3.0, 4.0]),
+        ("white", [0.0, 0.0, 0.0], [4.0, 3.0, 0.2]),
+        ("white", [0.0, 0.0, 3.8], [4.0, 3.0, 4.0]),
+        ("white", [1.4, 0.2, 1.4], [2.2, 0.9, 2.2]),
+    ];
+    let along = |[a, y, z]: [f32; 3]| [a + x, y, z];
+    let slabs = slabs.map(|(paint, lo, hi)| (paint, (along(lo), along(hi))));
+    let room = (along([0.0; 3]), along([4.0, 3.0, 4.0]));
+    (room, slabs.to_vec())
+}
+
+/// Where the lamp of [`paper_room`] hangs: over the floor, not over the table.
+fn paper_lamp() -> WorldPos {
+    in_sealed(2.6, 2.3, 2.6)
+}
+
+/// A rig at night over closed rooms side by side ([`paper_room`]), cooked and baked by the two
+/// commands from a world file, with an 800 lm lamp in the first one if `lamp`, and no light set.
+/// Streamed in, with the lamps if `streamed`.
+fn paper_rig(name: &str, rooms: u16, lamp: bool, rays: u32, streamed: bool) -> Option<Rig> {
+    let root = euc_verify_harness::scratch_dir(&format!("euc-paper-{name}"));
     let content = root.join("content");
     std::fs::create_dir_all(&content).unwrap();
     std::fs::create_dir_all(root.join("config")).unwrap();
@@ -1641,8 +1683,10 @@ fn measure_a_room_lit_from_a_world_file() {
     }
     write(
         "config/lighting-gi.ron",
-        "{ \"r.gi.bake_rays_per_probe\": 1024, \"r.gi.bake_margin_m\": 4.0, \
-         \"r.gi.bake_probe_min_spacing_m\": 0.5 }",
+        &format!(
+            "{{ \"r.gi.bake_rays_per_probe\": {rays}, \"r.gi.bake_margin_m\": 4.0, \
+             \"r.gi.bake_probe_min_spacing_m\": 0.5 }}"
+        ),
     );
     let night = write(
         "bake.ron",
@@ -1650,132 +1694,304 @@ fn measure_a_room_lit_from_a_world_file() {
          sky_lower: (0.0, 0.0, 0.0))])",
     );
     let at = |p: WorldPos| format!("({:?}, {:?}, {:?})", p.0.x, p.0.y, p.0.z);
-    let slabs = [
-        ("white", [0.0, 0.0, 0.0], [4.0, 0.2, 4.0]),
-        ("white", [0.0, 2.8, 0.0], [4.0, 3.0, 4.0]),
-        ("red", [0.0, 0.0, 0.0], [0.2, 3.0, 4.0]),
-        ("white", [3.8, 0.0, 0.0], [4.0, 3.0, 4.0]),
-        ("white", [0.0, 0.0, 0.0], [4.0, 3.0, 0.2]),
-        ("white", [0.0, 0.0, 3.8], [4.0, 3.0, 4.0]),
-        // Furniture.
-        ("white", [1.4, 0.2, 1.4], [2.2, 0.9, 2.2]),
-    ];
-    let mut objects = Vec::new();
-    for (i, (paint, lo, hi)) in slabs.into_iter().enumerate() {
-        let mid: [f32; 3] = [0, 1, 2].map(|a| 0.5 * (lo[a] + hi[a]));
-        objects.push(format!(
-            "(guid: {}, interior: Some({}), mesh: \"{paint}.obj\", \
-             materials: [\"{paint}.obj#material/{paint}\"], position: {}, \
-             scale: ({:?}, {:?}, {:?}))",
-            i + 1,
-            ROOM.0,
-            at(in_sealed(mid[0], mid[1], mid[2])),
-            hi[0] - lo[0],
-            hi[1] - lo[1],
-            hi[2] - lo[2],
+    let (mut objects, mut interiors, mut portals) = (Vec::new(), Vec::new(), Vec::new());
+    for n in 0..rooms {
+        let x = 4.0 * f32::from(n);
+        let id = ROOM.0 + u32::from(n);
+        let ((low, high), slabs) = paper_room(x);
+        let corner = |[x, y, z]: [f32; 3]| at(in_sealed(x, y, z));
+        interiors.push(format!(
+            "(id: {id}, bounds: ({}, {}))",
+            corner(low),
+            corner(high)
         ));
-    }
-    let lamp_at = in_sealed(2.6, 2.3, 2.6);
-    let world = |lights: &str| {
-        format!(
-            "(world: \"{:x}\", grid: (leaf_size_m: 16.0, levels: 3, size_log2: 5, \
-             slab_height_m: 64.0), interiors: [(id: {room}, bounds: ({}, {}))], \
-             portals: [(id: 1, from: {room}, kind: Door, centre: {}, normal: (0.0, 0.0, -1.0), \
-             half_extents: (0.5, 0.9))], {lights} objects: [{}])",
-            WORLD.0,
-            at(in_sealed(0.0, 0.0, 0.0)),
-            at(in_sealed(4.0, 3.0, 4.0)),
-            at(in_sealed(2.0, 1.1, 0.0)),
-            objects.join(", "),
-            room = ROOM.0,
-        )
-    };
-    let lit = format!(
-        "lights: [(position: {}, kind: Point(lumens: 800.0))],",
-        at(lamp_at)
-    );
-    let size = [640, 480];
-    for (name, lights) in [("before", ""), ("after", lit.as_str())] {
-        let file = write("world.ron", &world(lights));
-        let out = root.join(name);
-        let report = euc_world_cook::cook_world_hlod(
-            &root,
-            &content,
-            &file,
-            Some(&out),
-            &euc_world_cook::HlodSettings::default(),
-        )
-        .unwrap();
-        println!("measure: {name}: {}", report.lines()[1]);
-        let bake = euc_lighting_bake::cook_light_bake(
-            &root,
-            &content,
-            &out,
-            &night,
-            &[],
-            None,
-            euc_lighting_bake::BakePayloads::World,
-        )
-        .unwrap();
-        let (manifest, payloads) = read_folder(&out);
-        // The two materials, as the folder names them.
-        let mut paints = Vec::new();
-        for entry in std::fs::read_dir(&out).unwrap() {
-            let path = entry.unwrap().path();
-            if path.extension().is_some_and(|e| e == "bake_material") {
-                let id = path.file_stem().unwrap().to_str().unwrap();
-                let id = AssetId(u128::from_str_radix(id, 16).unwrap());
-                let red = std::fs::read_to_string(&path).unwrap().contains("0.05");
-                paints.push((id, if red { RED } else { WHITE }));
-            }
+        portals.push(format!(
+            "(id: {}, from: {id}, kind: Door, centre: {}, normal: (0.0, 0.0, -1.0), \
+             half_extents: (0.5, 0.9))",
+            n + 1,
+            at(in_sealed(x + 2.0, 1.1, 0.0))
+        ));
+        for (paint, (lo, hi)) in slabs {
+            let mid: [f32; 3] = [0, 1, 2].map(|a| 0.5 * (lo[a] + hi[a]));
+            objects.push(format!(
+                "(guid: {}, interior: Some({id}), mesh: \"{paint}.obj\", \
+                 materials: [\"{paint}.obj#material/{paint}\"], position: {}, \
+                 scale: ({:?}, {:?}, {:?}), flags: {FLAG_CAST_SHADOW})",
+                objects.len() + 1,
+                corner(mid),
+                hi[0] - lo[0],
+                hi[1] - lo[1],
+                hi[2] - lo[2],
+            ));
         }
-        assert_eq!(paints.len(), 2);
-        let cooked = Cooked {
-            manifest,
-            payloads,
-            bakes: bake.cells,
-            added: Vec::new(),
-            rooms: bake.interiors,
-            room_added: Vec::new(),
-            slab: SLAB,
-        };
-        let Some(mut rig) = Rig::over(1, || cooked) else {
+    }
+    let lights = match lamp {
+        true => format!(
+            "lights: [(position: {}, kind: Point(lumens: 800.0))],",
+            at(paper_lamp())
+        ),
+        false => String::new(),
+    };
+    let world = format!(
+        "(world: \"{:x}\", grid: (leaf_size_m: 16.0, levels: 3, size_log2: 5, \
+         slab_height_m: 64.0), interiors: [{}], portals: [{}], {lights} objects: [{}])",
+        WORLD.0,
+        interiors.join(", "),
+        portals.join(", "),
+        objects.join(", "),
+    );
+    let file = write("world.ron", &world);
+    let out = root.join("out");
+    let report = euc_world_cook::cook_world_hlod(
+        &root,
+        &content,
+        &file,
+        Some(&out),
+        &euc_world_cook::HlodSettings::default(),
+    )
+    .unwrap();
+    println!("measure: {name}: {}", report.lines()[1]);
+    let bake = euc_lighting_bake::cook_light_bake(
+        &root,
+        &content,
+        &out,
+        &night,
+        &[],
+        None,
+        euc_lighting_bake::BakePayloads::World,
+    )
+    .unwrap();
+    let (manifest, payloads) = read_folder(&out);
+    // The two materials, as the folder names them.
+    let mut paints = Vec::new();
+    for entry in std::fs::read_dir(&out).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|e| e == "bake_material") {
+            let id = path.file_stem().unwrap().to_str().unwrap();
+            let id = AssetId(u128::from_str_radix(id, 16).unwrap());
+            let red = std::fs::read_to_string(&path).unwrap().contains("0.05");
+            paints.push((id, if red { RED } else { WHITE }));
+        }
+    }
+    assert_eq!(paints.len(), 2);
+    let cooked = Cooked {
+        manifest,
+        payloads,
+        bakes: bake.cells,
+        added: Vec::new(),
+        rooms: bake.interiors,
+        room_added: Vec::new(),
+        slab: SLAB,
+    };
+    let mut rig = Rig::over(1, || cooked)?;
+    if streamed {
+        rig = rig.with_lamps();
+    }
+    for (id, [r, g, b]) in paints {
+        let material = rig.renderer.scene_mut().add_material(MaterialParams {
+            base_color: [r, g, b, 1.0],
+            ..MaterialParams::default()
+        });
+        rig.assets.materials.insert(id, material);
+    }
+    rig.lighting.remove_light(1);
+    rig.lighting.set_sky(SkyLight {
+        intensity_scale: 1.0,
+        upper_hemisphere_color: [0.0; 3],
+        lower_hemisphere_color: [0.0; 3],
+    });
+    rig.lighting.set_settings(LightingSettings {
+        gi_method: GiMethod::Baked,
+        shadow_method: ShadowMethod::Baked,
+        ..LightingSettings::for_tier(QualityTier::High)
+    });
+    rig.lighting.set_key_sun(Some(Vec3::new(0.0, -1.0, 0.0)));
+    rig.run(AT_ROOM, 20);
+    assert_eq!(rig.lighting.probe_page_stats().rooms, u32::from(rooms));
+    Some(rig)
+}
+
+impl Rig {
+    /// The mean colour of a small view from `eye` to `to`, both as [`in_sealed`] takes them.
+    fn mean(&mut self, eye: [f32; 3], to: [f32; 3], fov: f32) -> [f32; 3] {
+        let at = |[x, y, z]: [f32; 3]| in_sealed(x, y, z);
+        let texels = self.look(at(eye), at(to), fov);
+        [0, 1, 2].map(|i| {
+            let sum: f64 = texels.iter().map(|t| f64::from(t[i])).sum();
+            (sum / texels.len() as f64) as f32
+        })
+    }
+
+    /// The table's low z side, which the lamp does not reach.
+    fn table_shade(&mut self) -> [f32; 3] {
+        self.mean([1.8, 0.6, 0.5], [1.8, 0.5, 1.4], 0.3)
+    }
+
+    /// The floor right under the lamp, seen from the side.
+    fn under_the_lamp(&mut self) -> f32 {
+        self.mean([2.6, 1.2, 3.6], [2.6, 0.2, 2.6], 0.03)[0]
+    }
+}
+
+/// LGT-68's picture and figures: the closed white room with one red wall, with and without the lamp
+/// in the world file; the test sets the same lamp itself. With `EUC_ROOM_SHOTS=<dir>` it writes the
+/// pictures.
+#[test]
+#[ignore = "a measurement"]
+fn measure_a_room_lit_from_a_world_file() {
+    let _alone = euc_verify_harness::bench::exclusive();
+    let size = [640, 480];
+    for (name, listed) in [("before", false), ("after", true)] {
+        let Some(mut rig) = paper_rig(name, 1, listed, 1024, false) else {
             return;
         };
-        for (id, [r, g, b]) in paints {
-            let material = rig.renderer.scene_mut().add_material(MaterialParams {
-                base_color: [r, g, b, 1.0],
-                ..MaterialParams::default()
-            });
-            rig.assets.materials.insert(id, material);
-        }
-        rig.lighting.remove_light(1);
-        let lamp = LightDesc::point(lamp_at, 800.0, 12.0).with_shadows(true);
+        let lamp = LightDesc::point(paper_lamp(), 800.0, 12.0).with_shadows(true);
         rig.lighting.set_light(7, lamp);
-        rig.lighting.set_sky(SkyLight {
-            intensity_scale: 1.0,
-            upper_hemisphere_color: [0.0; 3],
-            lower_hemisphere_color: [0.0; 3],
-        });
+        rig.run(AT_ROOM, 1);
+        let (eye, to) = (in_sealed(3.6, 1.9, 3.6), in_sealed(0.9, 0.8, 0.9));
+        let texels = rig.look_at_size(size, eye, to, 1.3);
+        save(&format!("file-lamp-{name}"), &texels, size, 0.04);
+        let shade = rig.table_shade();
+        println!("measure: {name}: in the table's shade {shade:.4?} nits");
+    }
+}
+
+/// LGT-72, the gate: the room is lit by the lamp of its world file, and the test sets no light. On
+/// the floor under the lamp is the light that the lamp's lumens give, and with the lamp out what the
+/// bake holds of it stays.
+#[test]
+fn a_room_is_lit_by_its_listed_lamp() {
+    let Some(mut rig) = paper_rig("gate", 1, true, 64, true) else {
+        return;
+    };
+    let lamps = rig.lamps.clone().unwrap();
+    let id = lamps.nearest(paper_lamp(), 0.1).expect("the lamp");
+    assert_eq!(lamps.lamps()[0].room, Some(ROOM));
+    let size = [640, 480];
+    let (eye, to) = (in_sealed(3.6, 1.9, 3.6), in_sealed(0.9, 0.8, 0.9));
+    let texels = rig.look_at_size(size, eye, to, 1.3);
+    save("world-lamp-on", &texels, size, 0.04);
+    let (lit, shade) = (rig.under_the_lamp(), rig.table_shade());
+    assert!(lamps.set_scale(id, 0.0));
+    rig.run(AT_ROOM, 1);
+    let texels = rig.look_at_size(size, eye, to, 1.3);
+    save("world-lamp-out", &texels, size, 0.04);
+    let out = rig.under_the_lamp();
+    assert!(lamps.set_scale(id, 1.0));
+    rig.run(AT_ROOM, 1);
+    // Without the bake: the lamp alone.
+    rig.lighting.remove_probe_room(ROOM.0.into());
+    for cell in rig.active() {
+        rig.lighting.remove_probe_cell(cell.to_bits());
+    }
+    let direct = rig.under_the_lamp();
+    let candela = 800.0 / (4.0 * std::f32::consts::PI);
+    let (away, end) = (2.1f32, (candela / 0.5).sqrt());
+    let window = (1.0 - (away / end).powi(4)).powi(2);
+    let want = candela / (away * away) * window * WHITE[0] / std::f32::consts::PI;
+    println!(
+        "measure: under the lamp {direct:.4} nits without the bake, {want:.4} by its lumens; with \
+         the bake {lit:.4}, the lamp out {out:.4}; in the table's shade {shade:.4?}"
+    );
+    assert!((direct / want - 1.0).abs() < 0.05, "{direct} for {want}");
+    assert!(shade.iter().all(|c| *c > 0.0), "{shade:?}");
+    // Out, it takes its own light with it and leaves what the walls send back.
+    let taken = lit - out;
+    assert!(out > 0.0 && (taken / want - 1.0).abs() < 0.05, "{taken}");
+}
+
+/// LGT-72: what a lamp without a shadow map throws through a wall. Two closed rooms side by side, a
+/// lamp in one of them; the far wall of the dark one, with and without shadow maps.
+#[test]
+#[ignore = "a measurement"]
+fn measure_lamps_through_a_wall() {
+    let _alone = euc_verify_harness::bench::exclusive();
+    let Some(mut rig) = paper_rig("wall", 2, true, 256, true) else {
+        return;
+    };
+    for method in [ShadowMethod::Baked, ShadowMethod::Cascaded] {
+        for maps in [0, 4] {
+            let mut settings = rig.lighting.settings();
+            settings.shadow_method = method;
+            settings.max_local_lights = maps;
+            rig.lighting.set_settings(settings);
+            let dark = rig.mean([4.6, 1.5, 2.0], [7.8, 1.5, 2.0], 0.6);
+            let lit = rig.mean([0.6, 1.5, 2.0], [3.8, 1.5, 2.0], 0.6);
+            let texels = rig.look_at_size(
+                [640, 480],
+                in_sealed(4.5, 1.9, 0.6),
+                in_sealed(7.2, 0.8, 3.0),
+                1.3,
+            );
+            save(
+                &format!("wall-{method:?}-{maps}"),
+                &texels,
+                [640, 480],
+                0.04,
+            );
+            println!(
+                "measure: {method:?}, {maps} shadow maps: the dark room's far wall {dark:.4?} nits, \
+                 the lit room's {lit:.4?}"
+            );
+        }
+    }
+}
+
+/// LGT-72: a lamp that the world streams draws what the same light set by hand draws, to the bit,
+/// with the shadow of its baked channel, whether it is there before its cell's bake or after it.
+#[test]
+fn a_world_lamp_draws_what_a_hand_set_one_draws() {
+    let run = |streamed: bool, late: bool| {
+        let mut rig = room_rig(1)?;
+        rig.lighting.remove_light(1);
         rig.lighting.set_settings(LightingSettings {
             gi_method: GiMethod::Baked,
             shadow_method: ShadowMethod::Baked,
             ..LightingSettings::for_tier(QualityTier::High)
         });
-        rig.lighting.set_key_sun(Some(Vec3::new(0.0, -1.0, 0.0)));
+        rig.lighting.set_key_sun(Some(key_suns()[1]));
+        let id = LampId {
+            cell: leaf(LIT),
+            index: 0,
+        };
+        let lamp = point_light(
+            corner(leaf(LIT)).offset(Vec3::new(8.0, 2.0, 8.0)),
+            &LightCommon::default(),
+            &PointLight::default(),
+        );
+        let end = (euc_lighting::units::point_intensity_cd(lamp.intensity) / 0.5).sqrt();
+        let mut desc = LightDesc::point(lamp.position, lamp.intensity, end.clamp(1.0, 64.0));
+        desc.color = lamp.color;
+        desc.casts_shadows = true;
+        if streamed {
+            rig = rig.with_lamps();
+            if late {
+                assert!(rig.lamps.as_ref().unwrap().set_scale(id, 0.0));
+            }
+        } else if !late {
+            rig.lighting.set_light(7, desc);
+        }
         rig.run(AT_ROOM, 20);
-        assert_eq!(rig.lighting.probe_page_stats().rooms, 1);
-        let (eye, to) = (in_sealed(3.6, 1.9, 3.6), in_sealed(0.9, 0.8, 0.9));
-        let texels = rig.look_at_size(size, eye, to, 1.3);
-        save(&format!("file-lamp-{name}"), &texels, size, 0.04);
-        // The table's low z side, which the lamp does not reach.
-        let (eye, to) = (in_sealed(1.8, 0.6, 0.5), in_sealed(1.8, 0.5, 1.4));
-        let shade = rig.look(eye, to, 0.3);
-        let mean = [0, 1, 2].map(|i| {
-            let sum: f64 = shade.iter().map(|t| f64::from(t[i])).sum();
-            sum / shade.len() as f64
-        });
-        println!("measure: {name}: in the table's shade {mean:.4?} nits");
+        assert_eq!(rig.room(), CellState::Active);
+        if late {
+            match &rig.lamps {
+                Some(lamps) => assert!(lamps.set_scale(id, 1.0)),
+                None => rig.lighting.set_light(7, desc),
+            }
+        }
+        rig.run(AT_ROOM, 2);
+        if streamed {
+            assert_eq!(rig.lighting.light(world_lamp_key(id)), Some(desc));
+        }
+        Some(rig.hdr())
+    };
+    let Some(by_hand) = run(false, false) else {
+        return;
+    };
+    assert!(by_hand.iter().any(|b| *b != 0));
+    for (streamed, late) in [(false, true), (true, false), (true, true)] {
+        let drawn = run(streamed, late).unwrap();
+        assert!(drawn == by_hand, "streamed {streamed}, late {late}");
     }
 }
 

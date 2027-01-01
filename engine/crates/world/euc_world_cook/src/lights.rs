@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use euc_asset_db::AssetId;
 use euc_math::WorldPos;
 use euc_world::{
-    CellId, GridDesc, PayloadRecord, StaticCapture, StaticLight, StaticLighting,
+    room_of, CellId, GridDesc, PayloadRecord, StaticCapture, StaticLight, StaticLighting,
     STATIC_LIGHTING_KIND, STATIC_LIGHTING_NAME,
 };
 
@@ -94,24 +94,19 @@ pub fn build_static_lighting(
     Ok(StaticLightingBuild { payloads })
 }
 
-/// The cell whose payload holds a light at `position`: the host of the smallest interior round it,
-/// the one with the lower id among equals, else the leaf cell under it.
+/// The cell whose payload holds a light at `position`: the host of the room it is in
+/// ([`room_of`]), else the leaf cell under it.
 fn light_cell(grid: &GridDesc, interiors: &[InteriorDesc], position: WorldPos) -> CellId {
-    let volume = |room: &InteriorDesc| {
-        let size = room.bounds.size();
-        size.x * size.y * size.z
-    };
+    let room = room_of(
+        position,
+        interiors.iter().map(|room| (room.id, room.bounds)),
+    );
     interiors
         .iter()
-        .filter(|room| room.bounds.contains_point(position))
-        .min_by(|a, b| {
-            volume(a)
-                .total_cmp(&volume(b))
-                .then_with(|| a.id.cmp(&b.id))
-        })
+        .find(|desc| Some(desc.id) == room)
         .map_or_else(
             || CellId::from_world(position, 0, grid),
-            |room| grid.assign(room.bounds).cell,
+            |desc| grid.assign(desc.bounds).cell,
         )
 }
 

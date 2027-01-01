@@ -63,8 +63,8 @@
 //!
 //! Static lamps and reflection captures (LGT-68) are two more optional lists, for the light bake
 //! alone: they light nothing and reflect nothing while the game runs but through what it bakes.
-//! That is a point light's bounced light only, so the game sets the light itself too; a rectangle
-//! or a disc is baked whole, its direct light with it, so the game does not.
+//! That is a point light's bounced light only, and `euc_world_render`'s `WorldLamps` sets the rest
+//! at run time; a rectangle or a disc is baked whole, its direct light with it.
 //!
 //! ```ron
 //! lights: [

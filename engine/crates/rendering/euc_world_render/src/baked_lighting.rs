@@ -268,7 +268,9 @@ struct State {
 /// let baked = WorldBakedLighting::new();
 /// baked.register(&mut partition)?;
 /// // Each tick, after the partition's update and the statics' sync:
-/// baked.sync(&partition, &mut io, &lighting, &statics, &mut |light| keys.get(light));
+/// baked.sync(&partition, &mut io, &lighting, &statics, &mut |light| {
+///     Some(WorldLamps::light_key(light))
+/// });
 /// ```
 #[derive(Clone, Default)]
 pub struct WorldBakedLighting {
@@ -315,9 +317,10 @@ pub fn interior_receiver_key(interior: InteriorId, instance: u32) -> u64 {
     mixed(u64::from(interior.0), instance) | INTERIOR_KEY
 }
 
-const INTERIOR_KEY: u64 = 1 << 62;
+pub(crate) const INTERIOR_KEY: u64 = 1 << 62;
 
-fn mixed(of: u64, instance: u32) -> u64 {
+/// A key of the streamed world's: the top bit set, then a mix of what it is `of` and the number.
+pub(crate) fn mixed(of: u64, instance: u32) -> u64 {
     let mut z = of ^ (u64::from(instance).wrapping_mul(0x9e37_79b9_7f4a_7c15));
     z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);

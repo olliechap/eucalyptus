@@ -28,6 +28,10 @@
 //! writes) into lighting as the cell activates, reading only the time keys the sun wants, and
 //! places the cell's lightmapped static instances as receivers.
 //!
+//! Lamps (LGT-72): [`WorldLamps`] sets the light that falls straight from the static point lamps
+//! of the world file (the `static_lighting` payload) while their cell or room is active; what they
+//! send on from the walls is in the baked lighting.
+//!
 //! Reflection captures (LGT-27): [`WorldCaptures`] keeps the active cells' baked reflection
 //! captures nearest the view placed in lighting (the `reflection_captures` index and deferred
 //! `reflection_capture` parts), at most `r.gi.capture_slots`, with only the sun terms of the
@@ -56,7 +60,13 @@
 //! // Baked lighting: register once, sync once a tick after the statics.
 //! let baked = WorldBakedLighting::new();
 //! baked.register(&mut partition)?;
-//! baked.sync(&partition, &mut io, &lighting_handle, &statics, &mut |light| keys.get(light));
+//! baked.sync(&partition, &mut io, &lighting_handle, &statics, &mut |light| {
+//!     Some(WorldLamps::light_key(light))
+//! });
+//! // The world file's lamps (LGT-72): register once, sync once a tick.
+//! let lamps = WorldLamps::new();
+//! lamps.register(&mut partition)?;
+//! lamps.sync(&partition, &lighting_handle);
 //! // Reflection captures (LGT-27): register once, sync once a tick with the camera.
 //! let captures = WorldCaptures::new();
 //! captures.register(&mut partition)?;
@@ -67,6 +77,7 @@
 
 mod baked_lighting;
 mod feature;
+mod lamps;
 mod proxies;
 mod statics;
 mod streamed_captures;
@@ -76,6 +87,7 @@ pub use baked_lighting::{
     WorldBakedLighting,
 };
 pub use feature::{HlodFeature, HlodFeatureCounters, HLOD_DRAW, HLOD_PASS, HLOD_SHADOWS};
+pub use lamps::{world_lamp_key, LampId, WorldLamp, WorldLampCounters, WorldLamps, WorldLampsKind};
 pub use proxies::{
     drawn_opacity, interpolate_opacity, HlodAssets, HlodDrawCounters, HlodProxies, NoHlodAssets,
     ProxyMesh, ProxySubmesh, HLOD_ATLAS_LEVELS,

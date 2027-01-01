@@ -141,7 +141,7 @@ pub use spatial::{
     SpatialIndexStats, SpatialQuery, WorldFrustum, WorldPlane,
 };
 pub use static_lighting::{
-    StaticCapture, StaticLight, StaticLightShape, StaticLighting, MAX_STATIC_LIGHTS,
+    room_of, StaticCapture, StaticLight, StaticLightShape, StaticLighting, MAX_STATIC_LIGHTS,
     STATIC_LIGHTING_KIND, STATIC_LIGHTING_MAGIC, STATIC_LIGHTING_NAME, STATIC_LIGHTING_VERSION,
 };
 pub use static_mesh::{

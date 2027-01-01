@@ -117,14 +117,40 @@ Then cook the world and bake it: `eucalyptus-cook world hlod --out DIR`, `eucaly
 --list`. The bake takes each object's colour from its own first material; `materials` in the bake file is only for a
 colour you want to set by hand. For a room at night give a key without a sun and with a dark sky.
 
-- A `Point` lamp is baked without the light that falls straight from it. Set the same lamp in the game with
-  `set_light` too, at the same place and as bright (until LGT-72).
 - A `Rect` or `Disc` lamp is baked whole. Do not set it with `set_light`, or its light counts twice. It makes no
   highlight on shiny things, and moving things cast no sharp shadow in its light.
-- `WorldBakedLighting::sync` asks which of your lights a baked lamp is, by its `position`, so its baked shadows fall
-  only on its own light. Answer `Some(LightKey::User(n))`, with the number you gave `set_light`.
 - A lamp the player can switch off does not belong in the list: its bounced light would stay. Nor does a street
   lamp that goes on at dusk: a listed lamp shines in every time key, noon too.
+
+The bake holds what a `Point` lamp sends on from the walls. `WorldLamps` gives the light that falls straight from it,
+while its cell or its room is there, so do not set a listed lamp with `set_light`:
+
+```rust
+let lamps = WorldLamps::new();
+lamps.register(&mut partition)?;                   // once, before the partition's first update
+// Each tick, after the partition's update:
+lamps.sync(&partition, &world.lighting);
+baked.sync(&partition, &mut io, &world.lighting, &statics, &mut |light| {
+    Some(WorldLamps::light_key(light))             // so a lamp's baked shadows fall on its own light
+});
+```
+
+A lamp can flicker, or be shot out:
+
+```rust
+if let Some(lamp) = lamps.nearest(hit, 0.5) {
+    lamps.set_scale(lamp, 0.0);                    // 1 is as listed; kept while the lamp is out of reach
+}
+```
+
+- Its bounced light is baked and stays when the lamp is out, so the room does not go black.
+- Your own light numbers leave the top bit clear: the world's lights have it set.
+- `r.shadow.max_local_lights` lamps cast shadows, those that matter most to the view. The others shine through walls
+  (until LGT-73).
+- A wall or a table of the world file stops a lamp's light only with `flags: 1` on its object; without it nothing of
+  it casts a shadow while the game runs, though the bake counts it.
+- A lamp's light ends where it gives half a lux: 11 m for 800 lumens, 64 m at most.
+- Save where a lamp hangs and not its `LampId`, which changes when the world is cooked with other lamps.
 
 ## Light in rooms
 
