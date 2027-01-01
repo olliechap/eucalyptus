@@ -37,9 +37,12 @@
   `SprintStamina`; the soak must `put` both before any soak pawn sprints with stamina.
 - Note (no WP; `reviews/netc45-pr921-review.md` C3): `euc_verify_bots`' host-stall fixture
   (`a_whole_host_stall_skips_the_old_states_and_the_prediction_row_passes`, run 4's 216 ms
-  whole-host stall, unexcused) fails `hit_confirms` with one confirm over its hard limit, and
-  `unfired_shots` (NETC-43). Reported, not fixed: whether a confirm's latency limit should excuse
-  a whole-host stall is open. The test pins exactly those two failing rows.
+  whole-host stall, unexcused) fails `unfired_shots`: 14 shots with no verdict, 4 with no late
+  input beside them. Reported, not fixed; NETC-43 is done and no open WP owns it. The test pins
+  exactly that row and holds both counts as ceilings. Until TRAN-53 it also failed `hit_confirms`,
+  with one confirm over its hard limit (32 ticks). Clients now join sooner, so the losses fall on
+  other packets and this roll does not show it. That is not a fix: whether a confirm's latency
+  limit should excuse a whole-host stall is still open.
 - VER-35 (done): `euc_verify_harness::scratch_dir`, a folder per test, and `xtask check-deps`'
   scratch path check against tests that share one.
 - VER-07 (done): `euc_verify_harness::fuzz`, a deterministic stable fuzzer; 116 targets in 36

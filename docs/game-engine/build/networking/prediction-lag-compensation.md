@@ -4592,10 +4592,11 @@ reconcile that only skips allocates no more than one that compares and corrects 
 run 4's stall (the server silent 13 frames to 16 clients, then catching up 8 ticks a frame, and
 client 0's frames paused 165 ms, then one long frame) in the loopback soak: the row fails with the skip disabled and passes with
 it. With the skip the stall still fails two other rows of that run, neither NETC-45's, and the
-test pins exactly that set: `unfired_shots` (2, down from 10 with the skip disabled), which is
+test pinned exactly that set: `unfired_shots` (2, down from 10 with the skip disabled), which is
 NETC-43's; and `hit_confirms`, one confirm over its hard limit during the unexcused stall, recorded
 in the verification build spec's code-stands notes and not fixed here. The ring now bounds only
-the steady lag (NETC-29), not the stall budget.
+the steady lag (NETC-29), not the stall budget. Since TRAN-53 the test pins `unfired_shots` alone
+(`reviews/crowd-ruling.md`, F).
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-03):
 `reviews/done-sweep/netc45-ruling.md`. The gate host is the cloud-container class Ollie

@@ -106,6 +106,69 @@ shows how near the bar it was. If it ever fails only beside other tests, `review
 
 No fault was found that gives a wrong hit, a wrong refusal or an unsafe handshake.
 
+## F. The host-stall soak test: a changed roll
+
+Decision Maker (delegated; not the owner's own ruling), 2027-01-01, on `bf2f60952`, base `a37d7d4d5`. Diff, code, docs, logs and earlier rulings read; nothing built or run by the ruling.
+
+### F1. A changed roll, not a regression from TRAN-53
+
+Verified:
+- `response_limiter` is used in one place outside tests, on `ChallengeResponse` packets, so TRAN-53 acts only while clients join.
+- The measured window opens once all 16 clients are synced and own their pawns, plus 180 frames. Each link's random stream has a fixed seed and runs on through the join, so a different join length puts different losses on the stall and the scripted shots.
+- States compared since connecting: 33,790 at the head, 34,104 with the old shared budget put back. With only that put back the test passes as on main.
+- Shots with no verdict went from 13 of 654 to 14 of 655. The rise from 2 to 4 is in the "unexplained" share only. Fired late is 4 in both.
+- The old roll had one confirm at 32 ticks; the new roll's longest is 13.
+- The prediction row is clean in both. With no stall, 16 clients pass everything at the head.
+
+Inferred: the old budget of 40 was passed in the join (16 clients resending every 100 ms), some answers were refused and those clients joined later. The rest of the PR changes nothing in this scene.
+
+Required before the merge: this test alone at `a37d7d4d5`, same figures as the old-budget run but for wall times. The merge thread records its result on the PR.
+
+### F2. What the test asserts
+
+Making `hit_confirms` optional is refused (any number of late confirms would pass). Another seed is refused (it picks a roll to suit the test). Pin exactly `["unfired_shots"]` and add a ceiling on its counts.
+
+In `engine/crates/ai-tooling/euc_verify_bots/tests/net_soak.rs`, replace the comment and the `assert_eq!` on `failed`:
+
+```rust
+    // The prediction row passes. The stall still fails one other row, not NETC-45's and
+    // reported, not fixed, here: unfired shots (verification's open items). The loopback soak
+    // is deterministic, so any other row failing is a new regression. Until TRAN-53 one hit
+    // confirm was over its hard limit too. Clients now join sooner, so the losses fall on other
+    // packets (reviews/crowd-ruling.md, F).
+    let mut failed = criteria(&report);
+    failed.sort_unstable();
+    failed.dedup();
+    assert_eq!(
+        failed,
+        ["unfired_shots"],
+        "{:?}\n{summary}",
+        report.failures
+    );
+    // The known fault may not grow: 14 shots with no verdict, 4 of them with no late input
+    // beside them. Never raise these without a ruling.
+    let u = &report.unfired_shots;
+    assert!(u.unfired <= 14 && u.unexplained <= 4, "{u:?}\n{summary}");
+```
+
+The prediction, skip-window and `skipped` checks below stay.
+
+`docs/game-engine/build/ai-tooling/verification.md`, the C3 note (lines 38 to 42): keep its opening as far as "unexcused)", then:
+
+> fails `unfired_shots`: 14 shots with no verdict, 4 with no late input beside them. Reported, not fixed; NETC-43 is done and no open WP owns it. The test pins exactly that row and holds both counts as ceilings. Until TRAN-53 it also failed `hit_confirms`, with one confirm over its hard limit (32 ticks). Clients now join sooner, so the losses fall on other packets and this roll does not show it. That is not a fix: whether a confirm's latency limit should excuse a whole-host stall is still open.
+
+`docs/game-engine/build/networking/prediction-lag-compensation.md`, NETC-45 (lines 4593 to 4597): change "the test pins exactly that set" to "the test pinned exactly that set", and add at the end of the paragraph:
+
+> Since TRAN-53 the test pins `unfired_shots` alone (`reviews/crowd-ruling.md`, F).
+
+### F3. What runs again (this merge only)
+
+`euc_script`'s fingerprint does not read `tests/`, and no crate depends on `euc_verify_bots`. Parts 3, 5 and 7 stand from `bf2f60952`, and 2, 4 and 6 if they pass there.
+
+On the final commit: part 1 whole; the tests of every crate `xtask affected --base bf2f60952` lists that is not in part 1; all 21 quick checks.
+
+Conditions: `git diff --name-only bf2f60952` shows only `tests/net_soak.rs`, the two build specs above and files in `reviews/`. Clean tree, nothing skipped, no overlap with another part. `origin/main` still `a37d7d4d5` at the merge. Any new failure goes back to the Decision Maker. The PR records both commits, each part's last line, the `main` comparison and this exception. The daily full check is a backstop, not a replacement.
+
 ## Before the merge
 
 Every change marked required, the new limit in C2 and row name in C3, E3, and the wording in A4, B3, B4, B7, B8, C1, D and E4. Then `xtask ci --affected --test-jobs 4`
