@@ -9056,15 +9056,156 @@ the folder's colour first.
 |---|---|---|---|
 | P5 | M | LGT-68 | todo |
 
-**Scope.** Outline, filed by `reviews/lgt68-ruling.md`; expand before starting. Only a mesh with a second UV set in
-its source gets a lightmap from the cook commands. Decided: the mesh's cook lays the UVs out when its source asks for
-it with an importer setting, `lightmap_uvs`, off when left out. The cooked mesh then has them under the same asset id,
-so `static_meshes`, the drawn mesh and the bake's are one file, and no command puts one mesh in place of another. A
-second UV set in the source wins. To settle when expanding: whether the asset pipeline may use `euc_geometry_build`'s
-charts (a crate edge that is not there; a mesh processor of `euc_lighting_bake` can only add files beside the mesh
-today); how the bake learns the size the charts were laid out for, which a cooked mesh does not say (`uv_resolution`
-is 0, so a small rect may let two charts run into each other); the density, `r.gi.lightmap_texels_per_m` or the
-source's own; and what more vertices cost.
+**Goal.** A static mesh whose source asks for it has lightmap UVs after its own cook, under its own asset id. The two
+commands `world hlod` and `light bake --list` then give it a lightmap, and the running world draws it, with no other
+step. Ruling: `reviews/lgt71-ruling.md`.
+
+**Read first.** The ruling. LGT-20, LGT-21, LGT-22 and LGT-23 in this file. `layout_charts` in
+`euc_geometry_build/src/charts.rs`; `mesh.rs`, `mesh_lod.rs`, `cook_scene`'s mesh loop in `cook.rs` and
+`load_scene_as` in `content.rs`, all in `euc_asset_pipeline`; `mesh.rs` and `Loader` in `cell.rs` of
+`euc_lighting_bake`; `paper_rig` in `euc_world_render/tests/baked_lighting.rs`.
+
+**Change.**
+
+| File | What |
+|---|---|
+| `euc_asset_pipeline/src/lightmap_uvs.rs`, new | The setting, the layout and the split of the vertex streams |
+| `euc_asset_pipeline/src/ir.rs` | `MeshIr::lightmap_resolution` |
+| `euc_asset_pipeline/src/mesh.rs` | `MSH2` version 4; the field through `optimize_mesh` and `simplify_mesh` |
+| `euc_asset_pipeline/src/mesh_lod.rs` | No sloppy pass for such a mesh |
+| `euc_asset_pipeline/src/cook.rs`, `content.rs` | Both call the one function |
+| `euc_lighting_bake/src/mesh.rs`, `cell.rs` | The split is the pipeline's; the bake reads the size |
+| `euc_lighting_bake/src/command.rs` | The report's line |
+
+**API.**
+
+    // euc_asset_pipeline, with the feature `mesh`
+    /// Part of a scene's cache key where its source asks for lightmap UVs.
+    pub const LIGHTMAP_UVS_VERSION: u32 = 1;
+    /// A source's importer setting `lightmap_uvs`.
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub struct LightmapUvSettings {
+        /// Texels a metre the layout is made for, in the mesh's own metres; `None` lays out none.
+        pub texels_per_m: Option<f32>,
+    }
+    impl LightmapUvSettings {
+        pub fn from_importer(importer: Option<&ImporterMeta>) -> Result<Self, AssetError>;
+    }
+    /// `mesh` with lightmap UVs in its second UV set, its vertices split where two charts meet. As it
+    /// is when none are asked for, when it has a second set already, and when it has joints or morphs.
+    pub fn with_lightmap_uvs<'a>(mesh: &'a MeshIr, settings: &LightmapUvSettings)
+        -> Result<Cow<'a, MeshIr>, AssetError>;
+    impl MeshIr {
+        /// Each vertex copied from `remap`'s, with these triangles and this second UV set.
+        pub fn split_for_uv1(&self, remap: &[u32], indices: &[u32], uv1: &[[f32; 2]], resolution: u32)
+            -> Result<MeshIr, AssetError>;
+    }
+    // MeshIr gains:
+    /// The side in texels that `uv1` was laid out for as lightmap UVs; 0 for a source's own.
+    pub lightmap_resolution: u32,
+
+**Steps.**
+
+1. **The split.** Move the body and the checks of `LightmapUvs::apply_to_mesh` to `MeshIr::split_for_uv1`, and let
+   `apply_to_mesh` call it. Its tests stay where they are and stay as they are.
+2. **The setting.** `from_importer` reads `false`, `true` (4 texels a metre) or a number from 0.25 to 64. Anything
+   else is an error that names the key, as `lods` does. Padding is 2 texels and the largest layout 1024, as
+   `LightmapSettings::uv_settings` has them.
+3. **The cook.** In the mesh loop, `with_lightmap_uvs` runs on the imported mesh and `optimize_mesh` on what it gives.
+   `cook_collider` still gets the imported mesh. The mesh processors get the imported mesh and the cooked bytes, as
+   today. The scene's key gains the input `lightmap-uvs` with `LIGHTMAP_UVS_VERSION`, only where the setting is on, so
+   no other key moves.
+4. **The loose folder.** `load_scene_as` reads the source's `.meta`, as `load_folder_texture` does, and runs the same
+   function on each mesh after the import. `SourceLoader::load_mesh` in `lib.rs` imports sources too, but reads no
+   `.meta` and gives a source's first mesh alone: it stays as it is, and its comment says that it lays out no lightmap
+   UVs. Look for any other place that draws an imported source (hot reload, previews, `euc_client`), and say in the
+   Built text what each does.
+5. **The format.** `encode_mesh` writes version 4 when `lightmap_resolution` is not 0, with that number as a `u32`
+   after the morph targets; else version 3, byte for byte as now. The reader takes both. It refuses a size over 8192,
+   a size of 0 in version 4, and a version 4 without a second UV set. `optimize_mesh` and `simplify_mesh` carry the
+   field. `SceneIr`'s wire form does not hold it, since UVs are laid out after it; say so there.
+6. **LODs.** `cook_mesh_lods` passes `force_count: false` for a mesh with a `lightmap_resolution`. The rule that stops
+   at a level no smaller than the last one stays.
+7. **The bake.** `LightmapMesh::from_mesh` loses its second argument and takes the size from the mesh. A rect is then
+   never under half the layout's side, which keeps a texel between charts. A source's own UVs give 0, as now, so bakes
+   of worlds that have them keep their keys.
+8. **The report.** For each cell and room the command says how many objects have a lightmap, how many texels they take
+   and the atlas side. If nothing in the world has lightmap UVs, one line names the setting.
+
+**Tests.**
+
+| Test | Shows | By hand, must fail |
+|---|---|---|
+| `lightmap_uvs.rs`: each kind of value, and the bad ones | Step 2 | |
+| A box, a mesh of two materials, one with its own second UV set, a skinned one, one with morphs | Steps 1, 2; D3, D4. Every triangle has the same corners, material and streams | The source's set written over |
+| No two triangles of the cooked mesh overlap in UV, read back from its bytes, for a box, a tube and the L-shaped wall of a door | The layout outlives weld and sort | The field or `uv1` not carried |
+| `a_mesh_without_the_setting_cooks_as_before`: the scene's key and its bytes against pins taken before the change; the collider's bytes with and without the setting | D5, D6 | Version 4 for every mesh; the collider from the split mesh |
+| Version 4 there and back; a damaged one of each kind; the fuzz target's corpus gains one | Step 5 | |
+| `a_loose_scene_has_the_uvs_of_its_cook`: the same source read from a folder and from a package: each triangle, found by its corners, has the same `uv1` | Step 4 | The loose folder left out |
+| LODs of a bumpy mesh with the setting: each triangle of each LOD lies within one chart | Step 6 | `force_count: true` |
+| `light_command.rs`: an OBJ with the setting, through both commands: a receiver for each object, the size in the bake's input, the second run all from the cache | Steps 3, 7 | The size left at 0 |
+| `a_listed_room_has_a_lightmap`, the gate | See below | The setting off |
+
+**The gate.** `paper_rig` with two closed rooms and one 800 lm lamp, its two sources with `lightmap_uvs: true`. Draw
+each mesh from the world folder's own `.mesh` files and not from the test's cube: that is what the package is about.
+Under `r.gi.method` `baked` and `r.shadow.method` `cascaded`:
+- Each object of both rooms has a rect, and a view of the floor and one of the far wall read a lightmap in every pixel
+  but for 1 % at edges.
+- The dark room's far wall stays at 0.01 nits or less. So the walls' lightmaps let no light through.
+- With the lamp out (`set_scale` 0), so that only bounced light is left, the mean over the lit room's far wall, floor
+  and ceiling is within 10 % of what the probes give.
+- The bake does not warn of buried texels.
+- With the lamp on, the floor under it is within 5 % of LGT-72's figure: nothing is counted twice.
+
+Then once with `r.shadow.method` `baked`: the dark room again at 0.01 nits or less, and the floor in the table's
+shadow darker than the open floor.
+
+These limits are estimates. If one is not reached, send the figures and the picture and do not move it yourself.
+
+**Measure, and send the figures.**
+- Pictures of LGT-73's lit room and doorway, 1024 rays: probes, then lightmaps at 4 and at 8 texels a metre, under
+  `cascaded`; and one at 4 under `baked`.
+- How even the light is. With the lamp out, take 64 patches of the far wall, and a bake of the same room at 16 texels
+  a metre with 1024 samples as the truth. Give the mean and the largest difference from it for probes, 4 and 8. I
+  expect lightmaps to have at most half the probes' mean difference; if not, tell me before you go on.
+- The cost: vertices, cooked bytes and cook time with and without the setting, for the paper cube, a mesh of some
+  5,000 triangles and one of some 100,000; the room's bake time and payload bytes with and without.
+- `lighting.resolve` and the lightmap pass for the lit room, on lavapipe, with probes alone and with lightmaps.
+- `xtask web-3d` if a path of it changes: it settles.
+
+**Settings, goldens, formats.** No project setting. One importer setting, in the asset pipeline spec beside `lods` and
+in the guide. `MSH2` version 4, only for meshes with the setting. No golden should move; one that does is sent for a
+look and not recorded. `layers.ron` and the supply chain do not change. The package's build id does not name the mesh
+format, so it does not change.
+
+**The rest.** The asset pipeline spec: the setting, the format, and **Done** lines as for `lods`. The lighting spec:
+**Built**, and the limit "Only meshes with a second UV set in their source get lightmaps" becomes the ones below. The
+guide, `lighting-3d.md`: when to ask for a lightmap (walls, floors, ceilings, large still things), how, in which order
+to cook and bake, and that small, thin or many-leaved things are better left to the probes. `progress.md`.
+
+**Limits to write down.**
+- A mesh that the world scales unevenly has uneven texels: a wall made of a stretched cube is coarser on its large
+  side than the density says. Model walls in their own size where it shows.
+- The bake makes no rect smaller than half its layout. A dense layout in a coarse bake wastes room.
+- Under `r.shadow.method` `baked` a lamp that the lightmap's mask holds throws static shadows as coarse as its texels.
+  `cascaded` keeps the shadow map.
+- A mesh with lightmap UVs may get fewer LODs than it asks for.
+- A curved or many-sided mesh is cut into many charts, and each has more vertices at its edge.
+- A cell whose lightmaps do not fit `r.gi.lightmap_max_size` fails its bake, as before.
+- After the setting is changed the world is cooked and baked again, in that order.
+
+**Not in it.** UVs by default or by a rule. A switch for one object of the world file. Terrain. Lightmaps on HLOD
+proxies. Several atlases for one cell. Smoothing across chart seams.
+
+**If it grows past an M:** do not split off step 4; without it a game that draws from loose files has wrong light. The
+report (step 8) may follow under the same number.
+
+**Done when.** The tests and the gate pass, with each control tried by hand; the tests of `euc_asset_pipeline`,
+`euc_lighting_bake` (with `tools`), `euc_world_cook`, `euc_world_render` and `euc_client`; a cluster mesh with the
+setting drawn once, to see that it has its lightmap or is told as a limit; `doc_freshness`; the `xtask` checks; and
+the merge check.
+
+**Review.** The figures, the pictures, and what step 4's look at other importers found.
 
 ### LGT-72 A world's lamps light it at run time
 
