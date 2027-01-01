@@ -594,6 +594,8 @@ pub struct ReplicationServer {
     retired_now: Vec<NetEntity>,
     clients: BTreeMap<ConnectionId, ClientState>,
     last_sent: Option<u64>,
+    /// See [`Self::budget_deferred_total`].
+    deferred_total: u64,
     /// The send tick of the last `raise_older` sweep over the views' ticks (REPL-21).
     swept: u64,
     dropped_messages: u64,
@@ -794,6 +796,7 @@ impl ReplicationServer {
             retired_now: Vec::new(),
             clients: BTreeMap::new(),
             last_sent: None,
+            deferred_total: 0,
             swept: 0,
             dropped_messages: 0,
             logged: BTreeSet::new(),
@@ -1189,6 +1192,12 @@ impl ReplicationServer {
     /// The tick of the last send, `None` before the first.
     pub fn last_send_tick(&self) -> Option<u64> {
         self.last_sent
+    }
+
+    /// The updates the clients' byte budgets have put off, over every send: each
+    /// [`SendReport::budget_deferred`] added up.
+    pub fn budget_deferred_total(&self) -> u64 {
+        self.deferred_total
     }
 
     /// The registry this server replicates.
@@ -1815,6 +1824,7 @@ impl ReplicationServer {
             report.reliable_stalls += 1;
         }
         self.free_retired();
+        self.deferred_total += u64::from(report.budget_deferred);
         Ok(report)
     }
 

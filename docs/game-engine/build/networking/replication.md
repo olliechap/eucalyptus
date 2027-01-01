@@ -3375,6 +3375,17 @@ figure in the Built note; `cargo run -p xtask -- ci`.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m2-ruling.md` row REPL-39; record `reviews/done-sweep/REPL-39.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
+### REPL-48 How stale near pawns get in a crowd
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | S | VER-81 | todo |
+
+**Scope.** Filed by `reviews/crowd-ruling.md`. With 100 players in one place a client's send budget is full
+(`repl.budget_kbps_avg`), so updates are put off, and nobody has measured for how long. Measure the age of the newest state
+each client has of every pawn within 100 m in `harness:crowd`, against the module spec's budget of two send intervals, and
+say what it would take to meet it: the budget, the priority of near pawns, or fewer bytes for each.
+
 ## Module rules for implementers
 
 1. The server is authoritative; clients never decide replicated state.

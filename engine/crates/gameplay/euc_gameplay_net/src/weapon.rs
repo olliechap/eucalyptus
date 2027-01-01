@@ -14,8 +14,9 @@
 //!   [`WeaponFired`] events, records them under the shot's [`PredictionKey`] in
 //!   [`PredictedEffects`], and queues a [`HitClaim`] for a hitscan shot; a resimulation never
 //!   plays them again. A projectile weapon's projectiles are predicted spawns (GAME-39,
-//!   `projectile.rs`); a melee swing's start and length are predicted, and its hits are the
-//!   server's.
+//!   `projectile.rs`); a melee swing's start and length are predicted, and its client
+//!   shows what it meets where it draws it (GAME-86): a cosmetic `ShotImpact` on the tick's first
+//!   prediction. The hits that count are the server's, swept in the world the attacker saw.
 //! - A key is confirmed when a server state at or after its tick arrives with no misprediction,
 //!   or a resimulation fires it again; it is rejected when a resimulation covering its tick does
 //!   not, or the server's state at its tick says the weapon did not fire then. A rejected key's
@@ -27,9 +28,9 @@ use euc_ecs::{Component, Entity, Event, Resource, With, World};
 use euc_gameplay::{PawnActions, PawnInput};
 use euc_gameplay_weapons::{
     apply_weapon_step_with, hold_fire, look_from_eye, pellet_line_in, reserve_for, run_swing,
-    step_weapon, trace_hitscan_drawn_in, ActiveWeapon, Delivery, DrawnBodies, HitscanTrace,
-    HitscanTraces, HitscanView, Launch, RecoilState, Swing, Weapon, WeaponEvent, WeaponFired,
-    WeaponId, WeaponLibrary, WeaponState, WeaponStep,
+    step_weapon, swing_is_open, trace_hitscan_drawn_in, ActiveWeapon, Delivery, DrawnBodies,
+    HitscanTrace, HitscanTraces, HitscanView, Launch, RecoilState, Swing, SwingHits, Weapon,
+    WeaponEvent, WeaponFired, WeaponId, WeaponLibrary, WeaponState, WeaponStep,
 };
 use euc_math::{Vec3, WorldPos};
 use euc_netcode::{
@@ -134,7 +135,7 @@ pub struct NetWeapon {
     /// ([`FIRED_HISTORY_TICKS`]). A melee swing's start counts as firing.
     pub fired: i64,
     /// A melee swing in progress: its shot sequence number and the ticks it has run (GAME-39).
-    /// Its hit window and the targets it hit are the server's alone.
+    /// Its hit window and the targets it hit are not carried: each side keeps its own.
     pub swinging: bool,
     pub swing_seq: u32,
     pub swing_ticks: u32,
@@ -219,6 +220,7 @@ fn keep_swing(mut w: Weapon, cached: Option<&Weapon>) -> Weapon {
     {
         sw.open = old.open;
         sw.hit = old.hit;
+        sw.struck = old.struck;
     }
     w
 }
@@ -672,25 +674,69 @@ fn pawn_of(world: &mut World, net: NetEntity) -> Option<Entity> {
         .map(|(e, _)| e)
 }
 
-/// The weapon entity bound to `slot` of `pawn`, on the server (from [`NetWeaponOf`]) or a client
-/// (from [`NetWeaponBinding`]).
-fn weapon_in_slot(world: &mut World, pawn: Entity, slot: u8) -> Option<Entity> {
-    let mut found: Option<Entity> = world
-        .query::<(Entity, &NetWeaponOf)>()
-        .iter(world)
-        .filter(|(_, of)| of.pawn == pawn && of.slot == slot)
-        .map(|(e, _)| e)
-        .min_by_key(|e| e.to_bits());
-    if found.is_none() {
-        let net = world.get::<NetId>(pawn).map(|id| id.0)?;
-        found = world
-            .query::<(Entity, &NetWeaponBinding)>()
-            .iter(world)
-            .filter(|(_, b)| b.pawn == net && b.slot == slot)
-            .map(|(e, _)| e)
-            .min_by_key(|e| e.to_bits());
+/// The pawn `weapon` belongs to on a client: its `Weapon`'s owner while that is still the pawn
+/// `net` names, else the entity found by its id.
+fn pawn_of_weapon(world: &mut World, weapon: Entity, net: NetEntity) -> Option<Entity> {
+    let owner = world.get::<Weapon>(weapon).map(|w| w.owner);
+    owner
+        .filter(|&o| world.get::<NetId>(o).is_some_and(|id| id.0 == net))
+        .or_else(|| pawn_of(world, net))
+}
+
+/// Every weapon by its pawn and slot, read once for a tick's look-ups (GAME-85): a look-up of its
+/// own for each pawn grows with the square of the players.
+#[derive(Default)]
+struct WeaponSlots {
+    /// On the server, from [`NetWeaponOf`]: (pawn, slot, weapon).
+    owned: Vec<(u64, u8, Entity)>,
+    /// From [`NetWeaponBinding`].
+    bound: Vec<(NetEntity, u8, Entity)>,
+}
+
+/// Only its room is kept between ticks: [`WeaponSlots::of`] fills it afresh.
+impl Resource for WeaponSlots {}
+
+impl WeaponSlots {
+    /// Out of the world, filled from it. Put back with `insert_resource`, for its lists' room.
+    fn of(world: &mut World) -> Self {
+        let Self {
+            mut owned,
+            mut bound,
+        } = world.remove_resource::<Self>().unwrap_or_default();
+        owned.clear();
+        owned.extend(
+            world
+                .query::<(Entity, &NetWeaponOf)>()
+                .iter(world)
+                .map(|(e, of)| (of.pawn.to_bits(), of.slot, e)),
+        );
+        owned.sort_unstable_by_key(|(pawn, slot, e)| (*pawn, *slot, e.to_bits()));
+        bound.clear();
+        bound.extend(
+            world
+                .query::<(Entity, &NetWeaponBinding)>()
+                .iter(world)
+                .map(|(e, b)| (b.pawn, b.slot, e)),
+        );
+        bound.sort_unstable_by_key(|(pawn, slot, e)| (*pawn, *slot, e.to_bits()));
+        Self { owned, bound }
     }
-    found
+
+    /// The weapon entity bound to `slot` of `pawn`, on the server or a client; the first by its
+    /// bits when there are several.
+    fn get(&self, world: &World, pawn: Entity, slot: u8) -> Option<Entity> {
+        let key = (pawn.to_bits(), slot);
+        let i = self.owned.partition_point(|(p, s, _)| (*p, *s) < key);
+        if let Some((p, s, e)) = self.owned.get(i)
+            && (*p, *s) == key
+        {
+            return Some(*e);
+        }
+        let key = (world.get::<NetId>(pawn)?.0, slot);
+        let i = self.bound.partition_point(|(p, s, _)| (*p, *s) < key);
+        let (p, s, e) = self.bound.get(i)?;
+        ((*p, *s) == key).then_some(*e)
+    }
 }
 
 /// `gameplay_net.weapons`: each predicted pawn's slot from its owner's held slot buttons, then
@@ -741,6 +787,7 @@ fn step_weapons_with(
         .iter(world)
         .collect();
     pawns.sort_unstable_by_key(|e| e.to_bits());
+    let slots = WeaponSlots::of(world);
     for &pawn in &pawns {
         let Some(mut loadout) = world.get::<NetLoadout>(pawn).copied() else {
             continue;
@@ -755,12 +802,13 @@ fn step_weapons_with(
         if world.get::<NetLoadout>(pawn) != Some(&loadout) {
             let _ = world.insert(pawn, loadout);
         }
-        if let Some(weapon) = weapon_in_slot(world, pawn, loadout.active)
+        if let Some(weapon) = slots.get(world, pawn, loadout.active)
             && world.get::<ActiveWeapon>(pawn) != Some(&ActiveWeapon(weapon))
         {
             let _ = world.insert(pawn, ActiveWeapon(weapon));
         }
     }
+    world.insert_resource(slots);
     let mut weapons: Vec<Entity> = world
         .query_filtered::<Entity, (With<Predicted>, With<NetWeapon>)>()
         .iter(world)
@@ -786,7 +834,7 @@ fn step_weapons_with(
         };
         let pawn = match world.get::<NetWeaponOf>(e) {
             Some(of) => Some(of.pawn),
-            None => pawn_of(world, binding.pawn),
+            None => pawn_of_weapon(world, e, binding.pawn),
         };
         let Some(pawn) = pawn else {
             continue;
@@ -829,9 +877,19 @@ fn step_weapons_with(
                 Launch::Spawn
             };
             let hitscan = matches!(def.delivery, Delivery::Hitscan { .. });
-            // Projectiles aim in the shooter's view too (NETC-07).
-            let (view, shot) = if (hitscan || projectiles) && !step.shots.is_empty() {
-                server_hitscan_view(world, pawn, cx, hitscan)
+            // Projectiles aim in the shooter's view too (NETC-07), and a swing is swept in it
+            // while its window is open (GAME-86).
+            let swings = w
+                .swing
+                .is_some_and(|sw| swing_is_open(world, &def.delivery, pawn, &sw));
+            let (view, shot) = if swings {
+                server_hitscan_view(world, pawn, cx, Rewinds::Swing)
+            } else if step.shots.is_empty() {
+                (None, None)
+            } else if hitscan {
+                server_hitscan_view(world, pawn, cx, Rewinds::Hitscan)
+            } else if projectiles {
+                server_hitscan_view(world, pawn, cx, Rewinds::Projectile)
             } else {
                 (None, None)
             };
@@ -900,9 +958,16 @@ fn step_weapons_with(
             }
         } else {
             predict_fire(world, e, &w, def, &step, binding.slot, cx);
-            // The swing runs on without its sweep: its hits are the server's.
+            // What the swing meets is shown at once, where it is drawn; whom it hurts is the
+            // server's to say (GAME-86).
             if let Some(swing) = w.swing {
-                w.swing = run_swing(world, library, (id, e, pawn), swing, false);
+                let shown =
+                    cx.first_time_predicted && swing_is_open(world, &def.delivery, pawn, &swing);
+                let drawn = shown.then(|| DrawnBodies::of(world, pawn));
+                let hits = drawn
+                    .as_ref()
+                    .map_or(SwingHits::Unswept, SwingHits::Cosmetic);
+                w.swing = run_swing(world, library, (id, e, pawn), swing, hits);
             }
         }
         if projectiles && !step.shots.is_empty() {
@@ -1103,6 +1168,15 @@ fn count_unmatched(
     world.insert_resource(lag);
 }
 
+/// What a server rewinds the world for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Rewinds {
+    Hitscan,
+    Projectile,
+    /// One tick of an open swing. The swing's start, not each of these ticks, is its shot.
+    Swing,
+}
+
 /// The server's view for a client's hitscan shots on `tick` (NETC-06): the world rewound to the
 /// view time its input carried, as the lag compensator checked it (clamped, estimated, or held
 /// at the window's oldest tick), with that check. `None` (the live world) for a pawn no client
@@ -1113,7 +1187,7 @@ fn server_hitscan_view(
     world: &mut World,
     pawn: Entity,
     cx: &PredictionContext<'_>,
-    hitscan: bool,
+    rewinds: Rewinds,
 ) -> (Option<HitscanView>, Option<ShotView>) {
     let Some(conn) = client_owner(world, pawn) else {
         return (None, None);
@@ -1122,7 +1196,9 @@ fn server_hitscan_view(
         return (None, None);
     };
     let shot = cx.shot_view(world, pawn);
-    if let Some(shot) = &shot {
+    if let Some(shot) = &shot
+        && rewinds != Rewinds::Swing
+    {
         lag.note_shot(conn, shot);
     }
     // NETC-19: a scenario run times the rewound view; wall time that only its report reads.
@@ -1154,7 +1230,7 @@ fn server_hitscan_view(
         query: Some(SceneQuery::clone(&v)),
         cover: None,
     });
-    if view.is_none() {
+    if view.is_none() && rewinds != Rewinds::Swing {
         lag.note_live_fallback();
     }
     #[cfg(feature = "tools")]
@@ -1165,11 +1241,11 @@ fn server_hitscan_view(
         #[allow(clippy::disallowed_methods)]
         timings.push(started.elapsed().as_nanos() as u64);
     }
-    // The cover rule, for a shot rewound further than the grace (NETC-07).
+    // The cover rule, for a shot or a swing rewound further than the grace (NETC-07).
     let back = shot
         .filter(ShotView::rewinds)
         .map(|s| cx.tick as f64 - 1.0 - s.view.as_ticks_f64());
-    let covers = hitscan && back.is_some_and(|b| lag.cover_applies(b));
+    let covers = rewinds != Rewinds::Projectile && back.is_some_and(|b| lag.cover_applies(b));
     world.insert_resource(lag);
     let view = view.map(|mut v| {
         if covers {
@@ -1722,16 +1798,18 @@ fn follow_weapons_with(world: &mut World, library: &WeaponLibrary) {
         .filter(|e| world.get::<Predicted>(*e).is_none())
         .collect();
     pawns.sort_unstable_by_key(|e| e.to_bits());
+    let slots = WeaponSlots::of(world);
     for pawn in pawns {
         let Some(active) = world.get::<NetLoadout>(pawn).map(|l| l.active) else {
             continue;
         };
-        if let Some(weapon) = weapon_in_slot(world, pawn, active)
+        if let Some(weapon) = slots.get(world, pawn, active)
             && world.get::<ActiveWeapon>(pawn) != Some(&ActiveWeapon(weapon))
         {
             let _ = world.insert(pawn, ActiveWeapon(weapon));
         }
     }
+    world.insert_resource(slots);
 }
 
 #[cfg(test)]

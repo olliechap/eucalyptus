@@ -264,6 +264,7 @@ fn scene(client: fn(&mut World)) -> Scene {
             frame_presentation: false,
             camera: None,
             channels: None,
+            joins_at_once: None,
             server_plugins: None,
             client_plugins: None,
             anim: false,

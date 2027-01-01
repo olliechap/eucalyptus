@@ -242,7 +242,8 @@ constants"). Not every number in the code is a setting:
   deployment (capacity, timeouts, the proxy in front, a beacon's global rate). It goes in
   `<module>.settings.ron`, and is live only when the code reads it by key.
 - **A named constant** is a value that is part of a protocol, an SDK contract or a safety rule
-  a review set: wire sizes, the handshake limiter, a bucket that must sit above the SDK's own
+  a review set: wire sizes, how the handshake limiter keys a source and its bucket count (its rate
+  and burst became settings by `reviews/crowd-ruling.md`), a bucket that must sit above the SDK's own
   poll cadence, the invite anti-harassment bucket. Changing it is an engine change that needs
   review, not a deployment choice. Its doc says why it is not a setting, and a test ties it to
   what it protects.

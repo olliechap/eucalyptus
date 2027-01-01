@@ -236,8 +236,6 @@ const COOKIE_BYTES: usize = 24 + COOKIE_PLAIN + TAG_BYTES;
 const COOKIE_LIFETIME_S: u64 = 10;
 const CONNECTED_BODY: usize = 4 + 8 + 2 + 8 + 2;
 const LIMITER_BUCKETS: usize = 256;
-const LIMITER_RATE: f64 = 20.0;
-const LIMITER_BURST: f64 = 40.0;
 const MAX_DATAGRAMS_PER_POLL: usize = 8192;
 /// Outgoing datagram buffers per endpoint: one connection's flush, at most
 /// [`MAX_PACKETS_PER_FLUSH`] packets and a probe, or three disconnect copies.
@@ -293,8 +291,11 @@ pub struct Endpoint {
     active: usize,
     client: Option<ClientHandshake>,
     used_tokens: UsedTokens,
-    /// The handshake limiter, keyed by `limiter_key`.
+    /// The handshake limiter of connection requests, keyed by `limiter_key`.
     limiter: SourceLimiter,
+    /// The handshake limiter of challenge responses, at the same rate (TRAN-53). Apart from the
+    /// requests', so the clients still asking cannot keep out one that has its challenge.
+    response_limiter: SourceLimiter,
     bans: Vec<(IpAddr, NetInstant)>,
     handshake_seq: u64,
     counters: EndpointCounters,
@@ -357,6 +358,9 @@ impl Endpoint {
             None => random()?,
         };
         let limiter_key = random()?;
+        let (rate, burst) = (desc.config.handshakes_per_s, desc.config.handshake_burst);
+        let limiter =
+            |key| SourceLimiter::new(key, LIMITER_BUCKETS, f64::from(rate), f64::from(burst));
         let mut cookie_prefix = [0u8; 16];
         cookie_prefix.copy_from_slice(&random()?.0[..16]);
         let trusted_gateways = if desc.role == EndpointRole::Server {
@@ -397,7 +401,8 @@ impl Endpoint {
             active: 0,
             client: None,
             used_tokens: UsedTokens::new(),
-            limiter: SourceLimiter::new(limiter_key, LIMITER_BUCKETS, LIMITER_RATE, LIMITER_BURST),
+            limiter: limiter(limiter_key),
+            response_limiter: limiter(limiter_key),
             bans: Vec::new(),
             handshake_seq: 0,
             counters: EndpointCounters::default(),
@@ -882,7 +887,7 @@ impl Endpoint {
                 self.on_request(now, from, relay, data)
             }
             (EndpointRole::Server, PacketType::ChallengeResponse) => {
-                if !self.rate_ok(peer.ip(), now) {
+                if !self.response_limiter.allow(peer.ip(), now) {
                     self.counters.rate_limited_drops += 1;
                     return;
                 }
@@ -1928,6 +1933,72 @@ mod tests {
         (server, NetInstant::from_secs(1_000))
     }
 
+    /// Steps a server and `n` clients behind one address until all have joined, and gives the
+    /// simulated ms it took.
+    fn join_wave(n: usize, config: TransportConfig) -> u64 {
+        let net = LoopbackNet::new();
+        let key = Key::derive("tran-53", b"server");
+        let at = SocketAddr::from(([127, 0, 0, 1], 40_000));
+        let mut desc = EndpointDesc::server(PROTOCOL, layout(), key);
+        desc.config = config;
+        let mut server = Endpoint::loopback(desc, &net, at).unwrap();
+        let start = NetInstant::from_secs(1_000);
+        let mut clients: Vec<Endpoint> = (0..n)
+            .map(|i| {
+                let from = SocketAddr::from(([127, 0, 0, 1], 41_000 + i as u16));
+                let desc = EndpointDesc::client(PROTOCOL, layout());
+                let mut c = Endpoint::loopback(desc, &net, from).unwrap();
+                let mut nonce = [0; 24];
+                nonce[..8].copy_from_slice(&(i as u64 + 1).to_le_bytes());
+                let token = TokenMinter::new(PROTOCOL, key)
+                    .mint(TokenParams {
+                        client_id: ClientId(i as u64 + 1),
+                        server_addrs: vec![at],
+                        created: start.as_secs(),
+                        expires: start.as_secs() + 30,
+                        timeout_s: 0,
+                        user_data: [0; USER_DATA_BYTES],
+                        client_to_server_key: Key::derive("c2s", &nonce),
+                        server_to_client_key: Key::derive("s2c", &nonce),
+                        nonce,
+                    })
+                    .unwrap();
+                c.connect(start, token).unwrap();
+                c
+            })
+            .collect();
+        let mut events = TransportEvents::default();
+        for ms in (0..20_000).step_by(16) {
+            let now = start.add_millis(ms);
+            for c in &mut clients {
+                c.poll(now, &mut events).unwrap();
+                c.flush(now).unwrap();
+            }
+            server.poll(now, &mut events).unwrap();
+            server.flush(now).unwrap();
+            if server.connections().filter(|c| c.is_connected()).count() == n {
+                return ms;
+            }
+        }
+        panic!(
+            "{} of {n} joined in 20 s",
+            server.connections().filter(|c| c.is_connected()).count()
+        );
+    }
+
+    /// TRAN-53: everybody waiting resends, and that must not keep out those who have their
+    /// challenge. Forty join at once, and the rest at twenty a second.
+    #[test]
+    fn a_hundred_behind_one_address_all_join_at_the_handshake_rate() {
+        let took = join_wave(100, TransportConfig::default());
+        assert!((2_900..3_500).contains(&took), "joined after {took} ms");
+        let fast = TransportConfig {
+            handshake_burst: 200,
+            ..TransportConfig::default()
+        };
+        assert!(join_wave(100, fast) < 200);
+    }
+
     /// How many handshakes from `ips`, taken in turn at one instant, the limiter lets through.
     fn admitted(server: &mut Endpoint, now: NetInstant, ips: &[IpAddr], tries: usize) -> usize {
         (0..tries)
@@ -1953,6 +2024,23 @@ mod tests {
         assert_eq!(server.limiter.iter().count(), 256);
     }
 
+    /// TRAN-53: answers have a budget of the same size, and neither takes from the other.
+    #[test]
+    fn answers_have_a_budget_of_their_own() {
+        let (mut server, now) = limiter_server();
+        let ip = IpAddr::from([198, 51, 100, 9]);
+        let answers = |s: &mut Endpoint, now| {
+            (0..1_000)
+                .filter(|_| s.response_limiter.allow(ip, now))
+                .count()
+        };
+        assert_eq!(answers(&mut server, now), 40);
+        assert_eq!(admitted(&mut server, now, &[ip], 1_000), 40);
+        let later = NetInstant::from_secs(1_001);
+        assert_eq!(admitted(&mut server, later, &[ip], 1_000), 20);
+        assert_eq!(answers(&mut server, later), 20);
+    }
+
     #[test]
     fn ipv6_sources_in_one_64_share_a_bucket() {
         let (mut server, now) = limiter_server();
@@ -1960,10 +2048,7 @@ mod tests {
         let ips: Vec<IpAddr> = (0..200u16)
             .map(|i| v6(&format!("2001:db8:1:2:{i:x}:{i:x}:{i:x}:1")))
             .collect();
-        assert_eq!(
-            admitted(&mut server, now, &ips, 400),
-            LIMITER_BURST as usize
-        );
+        assert_eq!(admitted(&mut server, now, &ips, 400), 40);
     }
 
     #[test]
@@ -1979,14 +2064,8 @@ mod tests {
             .map(|n| v6(&format!("2001:db8:1:{n:x}::1")))
             .find(|ip| bucket(&server, *ip) != bucket(&server, a))
             .unwrap();
-        assert_eq!(
-            admitted(&mut server, now, &[a], 100),
-            LIMITER_BURST as usize
-        );
-        assert_eq!(
-            admitted(&mut server, now, &[b], 100),
-            LIMITER_BURST as usize
-        );
+        assert_eq!(admitted(&mut server, now, &[a], 100), 40);
+        assert_eq!(admitted(&mut server, now, &[b], 100), 40);
     }
 
     #[test]
@@ -2019,15 +2098,9 @@ mod tests {
         // One IPv4 address keeps its own burst and refill.
         let (mut server, now) = limiter_server();
         let ip = IpAddr::from([198, 51, 100, 7]);
-        assert_eq!(
-            admitted(&mut server, now, &[ip], 100),
-            LIMITER_BURST as usize
-        );
+        assert_eq!(admitted(&mut server, now, &[ip], 100), 40);
         let later = now.add_millis(1000);
-        assert_eq!(
-            admitted(&mut server, later, &[ip], 100),
-            LIMITER_RATE as usize
-        );
+        assert_eq!(admitted(&mut server, later, &[ip], 100), 20);
     }
     use crate::channel::{Channel, ChannelId};
     use crate::connection::{HandshakeRtt, CONNECTED_SENDS};
@@ -3339,7 +3412,10 @@ mod tests {
             "refused as expired on the poll's now"
         );
         assert_eq!(server.counters().connections_opened, 0);
-        assert!(server.limiter.iter().any(|(_, last)| *last == poll_now));
+        assert!(server
+            .response_limiter
+            .iter()
+            .any(|(_, last)| *last == poll_now));
     }
 
     #[test]
@@ -3440,7 +3516,10 @@ mod tests {
             "refused as expired on the poll's now"
         );
         assert_eq!(server.counters().connections_opened, 0);
-        assert!(server.limiter.iter().any(|(_, last)| *last == poll_now));
+        assert!(server
+            .response_limiter
+            .iter()
+            .any(|(_, last)| *last == poll_now));
         assert!(server.limiter.iter().all(|(_, last)| *last != stamp));
     }
 

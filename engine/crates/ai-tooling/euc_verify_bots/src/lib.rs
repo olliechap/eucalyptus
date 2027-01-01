@@ -26,6 +26,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod crowd;
 mod detect;
 mod explorer;
 pub mod fixture;

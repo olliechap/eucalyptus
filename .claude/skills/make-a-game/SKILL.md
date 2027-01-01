@@ -23,7 +23,8 @@ For a 3D game, start with `start-3d.md` and copy from its example,
 `engine/crates/core/euc_client/examples/third_person.rs`; `camera-3d.md` (photo mode too), `characters-3d.md`,
 `lighting-3d.md` and `navigation-3d.md` go further, `ground-3d.md` is for large streamed worlds (solid ground, trees
 and rocks), `driving.md` puts the player in a vehicle, `traffic.md`
-fills the streets, `races.md` runs a race, `replays.md` plays one back. `camera.md` and `movement.md` are for 2D and
+fills the streets, `races.md` runs a race, `replays.md` plays one back, `melee.md` is for
+knives and swords. `camera.md` and `movement.md` are for 2D and
 isometric games only.
 
 ## 2. Check before you write

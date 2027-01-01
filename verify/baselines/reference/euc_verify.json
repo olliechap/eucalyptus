@@ -53,6 +53,45 @@
       "tolerance_pct": 5.0,
       "source_doc": "docs/game-engine/modules/ai-tooling/verification.md#performance-budgets",
       "updated_from": ""
+    },
+    {
+      "bench": "euc_verify::bench_crowd_100_server",
+      "metric": "A server's frame with 100 players in one place (`harness:crowd`)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.012,
+      "hard_limit": 0.0166,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/ai-tooling/verification.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_verify::bench_crowd_100_client",
+      "metric": "A client's frame among 100 players in one place, without drawing",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.003,
+      "hard_limit": 0.005,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/ai-tooling/verification.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_verify::bench_crowd_100_down",
+      "metric": "Downstream to each of 100 players in one place, over the 3 s measured",
+      "unit": "B/s",
+      "dimension": "rate",
+      "target": 72000.0,
+      "hard_limit": 96000.0,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/ai-tooling/verification.md#performance-budgets",
+      "updated_from": ""
     }
   ]
 }

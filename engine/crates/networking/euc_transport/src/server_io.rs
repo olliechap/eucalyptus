@@ -1721,7 +1721,8 @@ mod tests {
 
     /// TRAN-18 with TRAN-14: 64 players behind one carrier-grade NAT address joining together
     /// are held by TRAN-14's handshake limiter (a burst of 40, then 20 a second per address);
-    /// at the defaults the IO layer never sheds what TRAN-14 would admit.
+    /// the IO layer sheds none of their requests first. With their answers, or past about a
+    /// hundred players, it may (TRAN-53), and what it sheds is sent again.
     #[test]
     fn handshakes_behind_one_address_are_never_shed_before_tran14() {
         let config = TransportConfig::default();

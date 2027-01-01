@@ -4077,6 +4077,44 @@ pre-merge.
 
 **Spec.** [web-play.md](../../web-play.md) ("Checking it"); VER-32.
 
+### VER-81 A hundred players in one place
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | VER-05 | review |
+
+
+**Goal.** A change that makes a crowd of players slow, heavy or unfair fails a check.
+
+**Read first.** VER-05 (the net soak) and its scene, `harness:soak`, whose yard this uses.
+
+**Change.** `euc_verify_bots::crowd`, scene `harness:crowd`: two sides walk into each other and stay there, each player a
+real client on its own link (50 ms each way, 1% lost), turning to the nearest enemy it draws, stabbing and throwing. The
+report has the server's and the clients' frame times, bytes each way, ticks predicted and simulated again, trees of bodies
+built a tick, and how many of the hits that swings showed the server gave too.
+
+**Tests.** `tests/crowd.rs`.
+
+- Before a merge, 12 players: everybody connected, at most two trees of bodies a simulated tick (NETC-62), at
+  least four in five shown swing hits given, at most one in ten given unseen (GAME-86, NETC-63). Only counts, so a slow machine can't fail it.
+- Every night, `bench_crowd_100`: the same counts with a hundred, and three budget rows in the spec.
+- By hand, any size: `EUC_CROWD=64 cargo test --release -p euc_verify_bots --test crowd crowd_by_hand -- --ignored --nocapture`.
+
+**Settings.** None.
+
+**Done when.** Both run in their gates.
+
+**Built.** As above. At 100 players on a four-core cloud machine, in release: a server's frame 10.1 ms at the median and
+11.2 at p99, none over a tick; a client's 1.7 and 6.0; 68 KB/s to each player and 4.4 from it; 1.27 trees of bodies a tick;
+302 swings, 150 throws. The nightly bench takes about two minutes.
+The 12 players before a merge: 41 hits shown, 40 of them given, none given unseen, 1.44 trees a tick, and no update put off; at 100,
+2,162,547 were, about 120 for each player on each tick. The server's row does not show README §2.4's P6 budget met: that is for 150 players. 68 KB/s is about what
+`repl.budget_kbps_avg` and the headers allow, not what the crowd asks for, so the row passes however much is put off; the report
+gives how many updates were (`budget_deferred`), and REPL-48 is to measure what that costs. The older code, with one tree of bodies for each
+remote player, fails the small test's tree count.
+
+**Review.** Budgets and baselines: `reviews/crowd-ruling.md`.
+
 ## Module rules for implementers
 
 1. Gate files, goldens, baselines and thresholds are protected; changes to them are separate,
