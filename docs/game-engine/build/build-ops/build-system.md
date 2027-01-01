@@ -2653,6 +2653,24 @@ build still do.
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md) (CI graph).
 
+### BUILD-55 `affected` counts only the crates that build a changed package
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | - | todo |
+
+**Goal.** A change to one third-party package in `Cargo.lock` tests every member whose locked packages include it, even
+where the feature that brings it in is off. For `zbus` that is 108 crates, and by `cargo tree` only seven build it, and
+`euc_platform` with its `accessibility` feature. Filed by `reviews/rustsec-2026-0752-ruling.md`.
+
+**Scope.** For a lock change, `xtask affected` reads the features as the steps of the check resolve them, and adds the
+crates whose tests read the lock. When in doubt a crate counts as affected.
+
+**Tests.** A package behind a feature that no step turns on for a member leaves that member out; one that a step turns
+on keeps it in; the crates that read the lock are always in.
+
+**Spec.** [build-system.md](../../modules/build-ops/build-system.md) (CI graph).
+
 ## Module rules for implementers
 
 1. Shipping profiles never enable `editor` or `tools`, and `server-ship` never links a `client` crate.
