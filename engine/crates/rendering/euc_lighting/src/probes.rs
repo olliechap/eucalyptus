@@ -4,6 +4,7 @@
 use std::f32::consts::PI;
 
 use euc_math::{Quat, Vec3, WorldPos};
+use euc_renderer::forward_light::PROBE_REACH;
 use euc_renderer::math::look_rotation;
 use euc_renderer::{FrameInput, Renderer, View, ViewId, ViewKind};
 use euc_rhi::{f16_to_f32, f32_to_f16};
@@ -323,7 +324,8 @@ impl ProbeVolume {
         let local = p.relative_to(self.origin) * (1.0 / self.spacing_m.max(1e-6));
         let max = |d: u32| d.saturating_sub(1) as f32;
         let outside = [local.x, local.y, local.z];
-        if (0..3).any(|i| outside[i] < -0.5 || outside[i] > max(self.dims[i]) + 0.5) {
+        if (0..3).any(|i| outside[i] < -PROBE_REACH || outside[i] > max(self.dims[i]) + PROBE_REACH)
+        {
             return None;
         }
         let g = [0, 1, 2].map(|i| outside[i].clamp(0.0, max(self.dims[i])));
@@ -802,6 +804,7 @@ mod tests {
         assert_eq!(volume.sample_shadow(at(0.25)).unwrap()[0], 1.0);
         // Half a spacing past the grid takes the nearest probes; farther out, none.
         assert_eq!(volume.sample_shadow(at(1.4)).unwrap()[0], 1.0);
+        assert!(volume.sample_shadow(at(1.53)).is_some());
         assert!(volume.sample_shadow(at(-0.6)).is_none());
         assert!(volume.sample_shadow(at(1.6)).is_none());
     }
