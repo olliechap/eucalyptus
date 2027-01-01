@@ -184,11 +184,12 @@
             spec: "Public API sketch",
         ),
         (
-            // TRAN-18 (reviews/tran18-plan-review.md): 50 times TRAN-14's handshake rate per /64,
-            // so the IO threads never shed an honest host before the endpoint's limiter would.
+            // TRAN-18 (reviews/tran18-plan-review.md): 50 times the handshake rate per /64,
+            // so one honest host is never shed here. A wave of more than about 100 waiting players behind
+            // one address is, as each asks ten times a second (reviews/crowd-ruling.md).
             key: "net.io_unconfirmed_ip_per_s",
             name: "Unconfirmed datagrams per IP per second",
-            help: "The most datagrams a second a server's network thread queues from one IP address (IPv6 by /64) for sources with no connected client, such as handshakes; the rest are dropped before decryption and counted. Connected clients never count against it, so players behind one shared address keep playing during a flood from it, though new joins from that address can stall. Keep it above the handshake rate limit (20 a second per address). The server reads it when it starts.",
+            help: "The most datagrams a second a server's network thread queues from one IP address (IPv6 by /64) for sources with no connected client, such as handshakes; the rest are dropped before decryption and counted. Connected clients never count against it, so players behind one shared address keep playing during a flood from it, though new joins from that address can stall. Raise it for a wave of more than 100 players joining from one address, as each who waits asks ten times a second. The server reads it when it starts.",
             section: "Sockets and threads",
             kind: Int(min: 100, max: 100000),
             default: 1000,
@@ -200,8 +201,8 @@
             spec: "Public API sketch",
         ),
         (
-            // TRAN-18: the floor of 40 is TRAN-14's handshake burst, so this bucket never binds
-            // first; the code clamps it to a quarter of the inbox's unconfirmed share (60).
+            // TRAN-18: the floor of 40 is the default handshake burst. Requests and answers have one each
+            // (TRAN-53), so a wave can pass 60 here and be asked again; the code clamps it to a quarter of the inbox's unconfirmed share (60).
             key: "net.io_unconfirmed_ip_burst",
             name: "Unconfirmed burst per IP",
             help: "How many datagrams one IP address (IPv6 by /64) with no connected client may send at once before its rate applies. A network thread clamps it to a quarter of the quarter of its inbox that unconnected sources may fill each tick, 60 at the defaults, so one address cannot shut out others' joins. The server reads it when it starts.",
@@ -212,6 +213,34 @@
             scope: Game,
             restart: true,
             phase: 3,
+            live: true,
+            spec: "Public API sketch",
+        ),
+        (
+            key: "net.handshakes_per_s",
+            name: "Joins per second from one address",
+            help: "How many players a second may join from one IP address (IPv6 by /64) once the burst below is used up. On a slow link a join counts about twice, because a player who waits for the answer asks again. Raise it for an event or a load test where many players share an address. The server reads it when it starts.",
+            section: "Connection",
+            kind: Int(min: 1, max: 1000),
+            default: 20,
+            unit: "joins/s",
+            scope: Game,
+            restart: true,
+            phase: 6,
+            live: true,
+            spec: "Public API sketch",
+        ),
+        (
+            key: "net.handshake_burst",
+            name: "Joins at once from one address",
+            help: "How many players may join from one IP address (IPv6 by /64) at once before the rate above applies. With network IO threads about 60 datagrams from one address get in at once whatever this says, and after that the unconfirmed datagrams per IP per second. The server reads it when it starts.",
+            section: "Connection",
+            kind: Int(min: 1, max: 1000),
+            default: 40,
+            unit: "joins",
+            scope: Game,
+            restart: true,
+            phase: 6,
             live: true,
             spec: "Public API sketch",
         ),

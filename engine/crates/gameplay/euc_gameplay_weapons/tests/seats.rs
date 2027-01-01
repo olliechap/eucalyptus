@@ -85,6 +85,7 @@ fn blade(def: &mut WeaponDef) {
         radius_m: 0.2,
         swing_secs: 0.2,
         window_s: (0.0, 0.2),
+        max_targets: 4,
     };
 }
 

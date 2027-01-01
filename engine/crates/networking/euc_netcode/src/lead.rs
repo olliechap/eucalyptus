@@ -26,8 +26,8 @@ use std::collections::BTreeMap;
 use euc_ecs::{Entity, QueryState, With, World};
 use euc_math::{DVec3, Quat, WorldPos};
 use euc_physics::{
-    BodyHandle, BodyKind, CharacterContact, Collider, PhysicsWorld, ShapeRef, SweepShape,
-    WorldTransform,
+    BodyHandle, BodyKind, CharacterContact, Collider, PhysicsWorld, SceneQuery, ShapeRef,
+    SweepShape, WorldTransform,
 };
 
 use crate::interp::{delta, sweep_bound, sweep_pose, LedPose, Sampler};
@@ -169,6 +169,9 @@ impl ProxyLead {
                 }
             }
         }
+        // The sweeps look at static geometry only, which posing the bodies does not change, so one
+        // snapshot serves every proxy (NETC-62).
+        let statics = physics.query_statics();
         for &LedPose {
             entity: e,
             pose: to,
@@ -201,7 +204,7 @@ impl ProxyLead {
                     let Some(collider) = world.get::<Collider>(e) else {
                         continue;
                     };
-                    self.swept(&physics, e, collider, (target, to), settled)
+                    self.swept(&statics, e, collider, (target, to), settled)
                 }
             };
             let moves = stepped && self.own.iter().any(|(own, ..)| settled(*own));
@@ -234,7 +237,7 @@ impl ProxyLead {
     /// meeting.
     fn swept(
         &mut self,
-        physics: &PhysicsWorld,
+        statics: &SceneQuery,
         e: Entity,
         collider: &Collider,
         (from, to): (Pose, Pose),
@@ -247,8 +250,7 @@ impl ProxyLead {
             return to;
         };
         self.stats.ran_on += u64::from(to != from);
-        let scene = physics.query();
-        let (pose, blocked) = sweep_pose(&scene, shape, collider, from, to);
+        let (pose, blocked) = sweep_pose(statics, shape, collider, from, to);
         self.stats.blocked += u64::from(blocked);
         // It stops where it meets one of the client's own bodies, as the server's pawns stop
         // at each other: run on into the predicted pawn, it would push it back by the run-on.

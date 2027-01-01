@@ -175,6 +175,7 @@ macro_rules! scene_for {
                 script_for: Some(script_for),
                 aim: Some(|w, i| aim_at(w, i, $miss)),
                 server_netcode: None,
+                joins_at_once: None,
                 client_netcode: Some(late_drawing),
                 frames_per_tick: 1,
                 press_views: false,

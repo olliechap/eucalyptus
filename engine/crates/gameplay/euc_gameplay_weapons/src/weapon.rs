@@ -11,7 +11,7 @@ use euc_physics::{
     SceneQuery, VisualOffset, WorldTransform,
 };
 
-use crate::ballistics::{run_projectiles, run_swing, spawn_projectile, ShotRef, Swing};
+use crate::ballistics::{run_projectiles, run_swing, spawn_projectile, ShotRef, Swing, SwingHits};
 use crate::{shot_direction, Delivery, FireMode, RecoilState, WeaponId, WeaponLibrary};
 
 /// Where a weapon is in its cycle.
@@ -156,7 +156,8 @@ pub fn aim_of(world: &World, owner: Entity) -> Option<(WorldPos, Vec3)> {
 /// Where one shooter's hitscan shots are traced instead of the live world: a networked server
 /// sets it around that shooter's weapon step to a view rewound to what the shooter saw
 /// (NETC-06's lag compensation), and takes it out after. With `query` `None` the shooter's shots
-/// are rejected and hit nothing. Other shooters trace the live world.
+/// are rejected and hit nothing. Other shooters trace the live world. A melee swing of that owner
+/// is swept in it too (GAME-86).
 #[derive(Clone)]
 pub struct HitscanView {
     pub owner: Entity,
@@ -624,7 +625,13 @@ pub fn apply_weapon_step_with(
     }
     if let Delivery::Melee { .. } = def.delivery {
         if let Some(swing) = w.swing {
-            w.swing = run_swing(world, library, (w.def, entity, w.owner), swing, true);
+            w.swing = run_swing(
+                world,
+                library,
+                (w.def, entity, w.owner),
+                swing,
+                SwingHits::Damage,
+            );
         }
         return;
     }

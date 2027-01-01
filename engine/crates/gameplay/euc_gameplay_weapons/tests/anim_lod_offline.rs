@@ -82,6 +82,7 @@ fn sword(d: &mut WeaponDef) {
         radius_m: 0.3,
         swing_secs: 0.6,
         window_s: (0.2, 0.4),
+        max_targets: 4,
     };
     d.damage.base = 50.0;
     d.damage.falloff.clear();

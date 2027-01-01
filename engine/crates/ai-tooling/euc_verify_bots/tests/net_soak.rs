@@ -468,19 +468,24 @@ fn a_whole_host_stall_skips_the_old_states_and_the_prediction_row_passes() {
     config.stall = Some(stall);
     let report = run(&config, &budgets());
     let summary = report.summary();
-    // The prediction row passes. The stall still fails two other rows, neither NETC-45's and
-    // both reported, not fixed, here: one hit confirm over its limit during the unexcused stall
-    // (verification's open items) and unfired shots (NETC-43). The loopback soak is
-    // deterministic, so any other row failing is a new regression.
+    // The prediction row passes. The stall still fails one other row, not NETC-45's and
+    // reported, not fixed, here: unfired shots (verification's open items). The loopback soak
+    // is deterministic, so any other row failing is a new regression. Until TRAN-53 one hit
+    // confirm was over its hard limit too. Clients now join sooner, so the losses fall on other
+    // packets (reviews/crowd-ruling.md, F).
     let mut failed = criteria(&report);
     failed.sort_unstable();
     failed.dedup();
     assert_eq!(
         failed,
-        ["hit_confirms", "unfired_shots"],
+        ["unfired_shots"],
         "{:?}\n{summary}",
         report.failures
     );
+    // The known fault may not grow: 14 shots with no verdict, 4 of them with no late input
+    // beside them. Never raise these without a ruling.
+    let u = &report.unfired_shots;
+    assert!(u.unfired <= 14 && u.unexplained <= 4, "{u:?}\n{summary}");
     let mut skipped = 0;
     for c in &report.clients {
         let p = &c.prediction;

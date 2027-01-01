@@ -20,6 +20,7 @@ pub(crate) use step::turns_out;
 pub use bulk::BodyParts;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use euc_diagnostics::DebugDraw;
@@ -789,6 +790,9 @@ impl State {
 #[derive(Default)]
 struct Published {
     query: Option<Arc<SceneQuery>>,
+    /// [`PhysicsWorld::query_statics`]'s snapshot, kept while the loose statics' tree and the
+    /// batch epoch it was made from are the current ones.
+    statics_query: Option<(Arc<QueryTree>, u64, Arc<SceneQuery>)>,
     /// The loose statics' tree: every static collider not in a batch.
     statics: Option<Arc<QueryTree>>,
     /// The static batches' layer, kept across queries and changed one leaf per insert or
@@ -808,6 +812,8 @@ pub struct PhysicsWorld {
     /// This step's `impact_pairs` as they are gathered.
     impacts_now: Vec<(ColliderHandle, ColliderHandle)>,
     published: Mutex<Published>,
+    /// See [`PhysicsWorld::body_tree_builds`].
+    body_tree_builds: AtomicU64,
     events: Vec<CollisionEvent>,
     geometry_changes: Vec<GeometryChanged>,
     /// One backend shape per cooked content hash, alive while a collider (or a snapshot) holds it.
@@ -1482,6 +1488,7 @@ impl PhysicsWorld {
             desc,
             pipeline: rp::PhysicsPipeline::new(),
             published: Mutex::new(Published::default()),
+            body_tree_builds: AtomicU64::new(0),
             events: Vec::new(),
             geometry_changes: Vec::new(),
             cooked_shapes: BTreeMap::new(),
@@ -3643,15 +3650,8 @@ impl PhysicsWorld {
         if let Some(q) = &published.query {
             return Arc::clone(q);
         }
-        let statics = match &published.statics {
-            Some(s) => Arc::clone(s),
-            None => {
-                let s = Arc::new(QueryTree::new(self.query_entries(true)));
-                published.statics = Some(Arc::clone(&s));
-                s
-            }
-        };
-        let statics = self.with_batches(&mut published, statics);
+        let loose = self.loose_statics(&mut published);
+        let statics = self.with_batches(&mut published, loose);
         let dynamics = Arc::new(QueryTree::new(self.query_entries(false)));
         let q = Arc::new(SceneQuery {
             origin: self.desc.origin,
@@ -3663,7 +3663,55 @@ impl PhysicsWorld {
             regions: None,
         });
         published.query = Some(Arc::clone(&q));
+        self.body_tree_builds.fetch_add(1, Ordering::Relaxed);
         q
+    }
+
+    /// The query snapshot of the static geometry alone: no dynamic or kinematic body is in it.
+    /// A moved body does not rebuild it, as it rebuilds [`Self::query`], so code that moves
+    /// bodies and asks only about the level between the moves uses this one. Its tick is that of
+    /// the call that built it. With regions each region's part is kept and the outer snapshot is
+    /// made on each call, so ask once for a loop.
+    pub fn query_statics(&self) -> Arc<SceneQuery> {
+        if self.grid.is_some() {
+            return self.grid_query_statics();
+        }
+        let mut published = lock(&self.published);
+        let loose = self.loose_statics(&mut published);
+        let epoch = self.state.batch_epoch;
+        if let Some((l, e, q)) = &published.statics_query
+            && Arc::ptr_eq(l, &loose)
+            && *e == epoch
+        {
+            return Arc::clone(q);
+        }
+        let mut q = SceneQuery::empty(
+            self.desc.origin,
+            self.state.tick,
+            self.desc.batch_ray_bucket as usize,
+        );
+        q.statics = self.with_batches(&mut published, Arc::clone(&loose));
+        let q = Arc::new(q);
+        published.statics_query = Some((loose, epoch, Arc::clone(&q)));
+        q
+    }
+
+    /// The tree of the statics in no batch, built when they have changed.
+    fn loose_statics(&self, published: &mut Published) -> Arc<QueryTree> {
+        Arc::clone(
+            published
+                .statics
+                .get_or_insert_with(|| Arc::new(QueryTree::new(self.query_entries(true)))),
+        )
+    }
+
+    /// How many times [`Self::query`] has built the tree of the bodies that move, over all
+    /// regions: a cost that grows with the bodies, paid again after each change. A test holds a
+    /// loop to one build with it.
+    pub fn body_tree_builds(&self) -> u64 {
+        let own = self.body_tree_builds.load(Ordering::Relaxed);
+        let regions = self.grid.iter().flat_map(|g| g.regions.values());
+        own + regions.map(|w| w.body_tree_builds()).sum::<u64>()
     }
 
     fn query_entries(&self, statics: bool) -> Vec<QueryEntry> {

@@ -230,6 +230,8 @@
 
 **Built (debris at scale, PHYS-13b, done).** While anything moves, a step on the in-house solver (not with `physics.backend: rapier`) passes over what lies between frozen bodies. `DebrisLod` turns how long a client's steps take into a count for `freeze_to_count`, for cosmetic debris only. A storm of 20,000 moving pieces misses its budget by far (`bench_debris_20k`), which PHYS-14 and VER-20 carry.
 
+**Built (a query of the level alone, PHYS-88, review).** `PhysicsWorld::query_statics` is a snapshot of loose statics and static batches with no body that moves in it. It is kept while only bodies move, where `query` builds the tree of all bodies again after each move. `body_tree_builds` counts those builds for tests.
+
 **Still to do.** The rollback budget on the reference machine; the full snapshot clones the whole backend state. Island and BVH debug draw, and wiring debug lines into a viewport. Allocation-free queries and Morton ordering of batch rays. The settings for later phases. Soft bodies and vehicles. The rest of the agent surface: batch rays, overlaps, sweeps, rewound rays, impulses, body edits, debug draw toggling, step capture, the determinism check, materials, the collision matrix and invariants.
 
 ## Purpose and scope

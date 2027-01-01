@@ -20,8 +20,9 @@ mod weapon;
 
 pub use ballistics::{
     fly_projectiles, fly_projectiles_seen, projectile_impact, projectile_life, projectile_shot,
-    run_projectiles, run_swing, step_ballistic, ImpactAuthority, ProjectileExpired, ProjectileFate,
-    ProjectileShot, ProjectileSight, ShotImpact, Swing, MELEE_CLOSE, MELEE_OPEN,
+    run_projectiles, run_swing, step_ballistic, swing_is_open, ImpactAuthority, ProjectileExpired,
+    ProjectileFate, ProjectileShot, ProjectileSight, ShotImpact, Swing, SwingHits,
+    MAX_SWING_TARGETS, MELEE_CLOSE, MELEE_OPEN,
 };
 pub use def::{
     DamageProfile, Delivery, FireMode, ShotNoise, WeaponDef, WeaponId, WeaponLibrary,

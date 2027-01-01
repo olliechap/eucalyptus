@@ -12,7 +12,9 @@ use euc_physics::{
     BodyHandle, PhysicsWorld, Projectile, QueryFilter, SceneQuery, SimJobs, SweepHit,
 };
 
-use crate::{look_from_eye, Delivery, DrawnBodies, ShotHit, WeaponId, WeaponLibrary};
+use crate::{
+    hit_owner, look_from_eye, Delivery, DrawnBodies, HitscanView, ShotHit, WeaponId, WeaponLibrary,
+};
 
 /// A projectile in flight.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -75,8 +77,26 @@ pub struct Swing {
     pub shot_seq: u32,
     pub ticks: u32,
     pub open: bool,
-    /// Damage targets this swing has hit; each is hit once.
-    pub hit: [Option<Entity>; 4],
+    /// Damage targets this swing has hit, each once; at most the weapon's `max_targets`.
+    pub hit: [Option<Entity>; MAX_SWING_TARGETS as usize],
+    /// It has met something that takes no damage, a wall say. That is reported once.
+    pub struck: bool,
+}
+
+/// The most targets that one swing can hit: the limit of a melee weapon's `max_targets`.
+pub const MAX_SWING_TARGETS: u8 = 16;
+
+/// What a tick of a swing does with what its blade meets ([`run_swing`]).
+#[derive(Clone, Copy)]
+pub enum SwingHits<'a> {
+    /// It is not swept: a client runs a tick again that it has shown already.
+    Unswept,
+    /// The authority: damage, swept in the owner's [`HitscanView`] when there
+    /// is one (a networked server rewinds to what the attacker saw), else in the live world.
+    Damage,
+    /// A client's first prediction of its own swing: what it meets where the bodies are drawn is
+    /// reported and nothing is damaged.
+    Cosmetic(&'a DrawnBodies),
 }
 
 /// Which shot of which weapon.
@@ -201,12 +221,13 @@ pub enum ProjectileSight<'a> {
     Drawn(&'a DrawnBodies),
 }
 
-/// The first hit of `p` that is not one of `passes`, as `sight` sees the world.
+/// The first hit of `p` that is not one of `passes` nor of `also`, as `sight` sees the world.
 fn sweep_seen(
     world: &World,
     passes: ShotPasses,
     p: &Projectile,
     sight: ProjectileSight<'_>,
+    also: &[Option<Entity>],
 ) -> Option<SweepHit> {
     let physics = world.resource::<PhysicsWorld>()?;
     let nearer = |a: Option<SweepHit>, b: Option<SweepHit>| match (a, b) {
@@ -214,20 +235,25 @@ fn sweep_seen(
         (a, b) => a.or(b),
     };
     match sight {
-        ProjectileSight::Live => {
-            passes.sweep(world, &physics.query(), QueryFilter::default(), p, &[], &[])
-        }
+        ProjectileSight::Live => passes.sweep(
+            world,
+            &physics.query(),
+            QueryFilter::default(),
+            p,
+            &[],
+            also,
+        ),
         ProjectileSight::Rewound(view) => {
             let solid = QueryFilter::default().skip_rewound();
-            let live = passes.sweep(world, &physics.query(), solid, p, &[], &[]);
-            let past = passes.sweep(world, view, QueryFilter::default(), p, &[], &[]);
+            let live = passes.sweep(world, &physics.query(), solid, p, &[], also);
+            let past = passes.sweep(world, view, QueryFilter::default(), p, &[], also);
             nearer(live, past)
         }
         ProjectileSight::Drawn(drawn) => {
             let moved = &drawn.moved;
             let query = physics.query();
             let bodies: Vec<BodyHandle> = moved.iter().map(|(body, _, _)| *body).collect();
-            let mut best = passes.sweep(world, &query, QueryFilter::default(), p, &bodies, &[]);
+            let mut best = passes.sweep(world, &query, QueryFilter::default(), p, &bodies, also);
             for (body, sim, at) in moved {
                 // The sweep in the body's simulated frame, as `trace_in` moves a ray.
                 let back = |v: Vec3| sim.rotation.rotate(at.rotation.inverse().rotate(v));
@@ -239,6 +265,9 @@ fn sweep_seen(
                 let filter = QueryFilter::default().only_body(*body);
                 if let Some(h) = query.sweep_projectile(&alone, &filter)
                     && !passes.passes(world, h.entity)
+                    && !h
+                        .entity
+                        .is_some_and(|e| also.contains(&Some(hit_owner(world, e))))
                     && best.as_ref().is_none_or(|b| h.distance < b.distance)
                 {
                     let ahead = |v: Vec3| at.rotation.rotate(sim.rotation.inverse().rotate(v));
@@ -404,10 +433,10 @@ pub fn fly_projectiles_seen(
         // again by itself.
         let hit = match (sights.get(i).copied(), hits[i]) {
             (Some(sight @ (ProjectileSight::Rewound(_) | ProjectileSight::Drawn(_))), _) => {
-                sweep_seen(world, s.passes, &batch[i], sight)
+                sweep_seen(world, s.passes, &batch[i], sight, &[])
             }
             (_, Some(h)) if s.passes.passes(world, h.entity) => {
-                sweep_seen(world, s.passes, &batch[i], ProjectileSight::Live)
+                sweep_seen(world, s.passes, &batch[i], ProjectileSight::Live, &[])
             }
             (_, h) => h,
         };
@@ -502,83 +531,147 @@ pub fn run_projectiles(world: &mut World, library: &WeaponLibrary) {
     }
 }
 
-/// One tick of a swing: updates its window and, while open and with `sweep`, sweeps from the eye
-/// with authority. Returns `None` when the swing is over. A client predicting a networked swing
-/// runs it without `sweep`: its hits come from the server (GAME-39).
+/// Whether `swing` of a weapon that delivers `delivery`, in `owner`'s hands, has its hit window
+/// open this tick: by the owner's animation notifies when it has them, else by the weapon's
+/// times. Always false for a weapon that does not swing.
+pub fn swing_is_open(world: &World, delivery: &Delivery, owner: Entity, swing: &Swing) -> bool {
+    let Delivery::Melee {
+        window_s: (open_s, close_s),
+        ..
+    } = *delivery
+    else {
+        return false;
+    };
+    let Some(notifies) = world.get::<AnimNotifies>(owner) else {
+        let elapsed = swing.ticks as f32 * tick_dt(world) + 1e-4;
+        return elapsed >= open_s && elapsed < close_s;
+    };
+    let (open, close) = (
+        AnimNotify::cue_id(MELEE_OPEN),
+        AnimNotify::cue_id(MELEE_CLOSE),
+    );
+    notifies.0.iter().fold(swing.open, |is, n| match *n {
+        AnimNotify::Generic { id } if id == open => true,
+        AnimNotify::Generic { id } if id == close => false,
+        _ => is,
+    })
+}
+
+fn tick_dt(world: &World) -> f32 {
+    world
+        .resource::<GameplayClock>()
+        .copied()
+        .unwrap_or_default()
+        .tick_dt
+}
+
+/// One tick of a swing: updates its window and, while it is open, sweeps from the eye as `hits`
+/// says. Everybody the blade meets is hit, each once in a swing and at most the weapon's
+/// `max_targets`, up to the first thing that takes no damage. Returns `None` when the swing is
+/// over.
 pub fn run_swing(
     world: &mut World,
     library: &WeaponLibrary,
     (def, weapon, owner): (WeaponId, Entity, Entity),
     mut swing: Swing,
-    sweep: bool,
+    hits: SwingHits<'_>,
 ) -> Option<Swing> {
-    let Some(Delivery::Melee {
+    let delivery = library.get(def).map(|d| d.delivery)?;
+    let Delivery::Melee {
         reach_m,
         radius_m,
         swing_secs,
-        window_s: (open_s, close_s),
-    }) = library.get(def).map(|d| d.delivery)
+        max_targets,
+        ..
+    } = delivery
     else {
         return None;
     };
-    let dt = world
-        .resource::<GameplayClock>()
-        .copied()
-        .unwrap_or_default()
-        .tick_dt;
-    let elapsed = swing.ticks as f32 * dt;
-    match world.get::<AnimNotifies>(owner) {
-        Some(notifies) => {
-            let (open, close) = (
-                AnimNotify::cue_id(MELEE_OPEN),
-                AnimNotify::cue_id(MELEE_CLOSE),
-            );
-            for n in &notifies.0 {
-                match *n {
-                    AnimNotify::Generic { id } if id == open => swing.open = true,
-                    AnimNotify::Generic { id } if id == close => swing.open = false,
-                    _ => {}
-                }
-            }
-        }
-        None => swing.open = elapsed + 1e-4 >= open_s && elapsed + 1e-4 < close_s,
-    }
-    if sweep
-        && swing.open
-        && swing.hit.iter().any(Option::is_none)
+    swing.open = swing_is_open(world, &delivery, owner, &swing);
+    if swing.open
+        && !matches!(hits, SwingHits::Unswept)
         && let Some((eye, dir)) = look_from_eye(world, owner)
     {
-        let p = Projectile {
+        let blade = Projectile {
             from: eye,
             velocity: dir * reach_m,
             radius: radius_m,
             dt: 1.0,
         };
-        let hit = world.resource::<PhysicsWorld>().and_then(|physics| {
-            let passes = ShotPasses::of(world, owner);
-            let filter = QueryFilter::default();
-            passes.sweep(world, &physics.query(), filter, &p, &[], &swing.hit)
-        });
-        if let Some(hit) = hit {
-            let shot = ShotRef {
-                weapon,
-                owner,
-                def,
-                shot_seq: swing.shot_seq,
-            };
-            let target = impact(
-                world,
-                library,
-                shot,
-                &hit,
-                (dir, hit.distance),
-                ImpactAuthority::Damage,
-            );
-            if let (Some(t), Some(slot)) = (target, swing.hit.iter_mut().find(|s| s.is_none())) {
-                *slot = Some(t);
-            }
-        }
+        let shot = ShotRef {
+            weapon,
+            owner,
+            def,
+            shot_seq: swing.shot_seq,
+        };
+        sweep_swing(world, library, shot, &blade, &mut swing, max_targets, hits);
     }
     swing.ticks += 1;
-    (swing.ticks as f32 * dt + 1e-4 < swing_secs).then_some(swing)
+    (swing.ticks as f32 * tick_dt(world) + 1e-4 < swing_secs).then_some(swing)
+}
+
+/// Hits everybody `blade` meets that `swing` has not hit, nearest first.
+fn sweep_swing(
+    world: &mut World,
+    library: &WeaponLibrary,
+    shot: ShotRef,
+    blade: &Projectile,
+    swing: &mut Swing,
+    max_targets: u8,
+    hits: SwingHits<'_>,
+) {
+    let view = world
+        .resource::<HitscanView>()
+        .filter(|v| v.owner == shot.owner)
+        .cloned();
+    let sight = match (hits, &view) {
+        (SwingHits::Unswept, _) => return,
+        (SwingHits::Cosmetic(drawn), _) => ProjectileSight::Drawn(drawn),
+        (SwingHits::Damage, None) => ProjectileSight::Live,
+        (SwingHits::Damage, Some(v)) => match &v.query {
+            Some(query) => ProjectileSight::Rewound(query),
+            None => return,
+        },
+    };
+    let passes = ShotPasses::of(world, shot.owner);
+    for slot in 0..usize::from(max_targets.min(MAX_SWING_TARGETS)) {
+        if swing.hit[slot].is_some() {
+            continue;
+        }
+        let Some(hit) = sweep_seen(world, passes, blade, sight, &swing.hit) else {
+            return;
+        };
+        // Who takes damage is the server's to know. To a client, whoever can be shot does.
+        let target = match hits {
+            SwingHits::Cosmetic(_) => world
+                .resource::<PhysicsWorld>()
+                .filter(|physics| physics.is_hit_relevant(hit.collider))
+                .and(hit.entity)
+                .map(|e| hit_owner(world, e)),
+            _ => hit
+                .entity
+                .and_then(|e| resolve_hit(world, e))
+                .map(|(target, _)| target),
+        };
+        if target.is_none() && std::mem::replace(&mut swing.struck, true) {
+            return;
+        }
+        let covered = || {
+            let cover = view.as_ref().and_then(|v| v.cover.as_ref());
+            cover
+                .zip(target)
+                .is_some_and(|(cover, target)| cover(world, target, blade.from, shot.shot_seq))
+        };
+        let authority = match hits {
+            SwingHits::Cosmetic(_) => ImpactAuthority::Cosmetic,
+            _ if covered() => ImpactAuthority::Refused,
+            _ => ImpactAuthority::Damage,
+        };
+        let dir = blade.velocity.normalize_or_zero();
+        impact(world, library, shot, &hit, (dir, hit.distance), authority);
+        let Some(target) = target else {
+            return;
+        };
+        swing.hit[slot] = Some(target);
+    }
 }

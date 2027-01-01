@@ -50,6 +50,17 @@ const ROCKET: &str = r#"(
     recoil: (kicks: [(0.0, 0.0)], noise_deg: 0.0, recovery_deg_per_s: 10.0),
 )"#;
 
+/// A stab every half second whose window is ticks 3 and 4 of its swing.
+const BLADE: &str = r#"(
+    name: "cover_blade",
+    fire_mode: Auto,
+    rpm: 120.0,
+    delivery: Melee(reach_m: 2.0, radius_m: 0.1, swing_secs: 0.3, window_s: (0.05, 0.08)),
+    damage: (base: 1.0, damage_type: "Damage.Bullet", falloff: [], impulse: 0.0),
+    mag_size: 1,
+    reload_secs: 0.0,
+)"#;
+
 /// The shooter's x, and how far east the target is moved.
 const LANE_X: f64 = -18.0;
 const MOVE_EAST: f32 = 4.0;
@@ -67,9 +78,32 @@ fn place(i: usize) -> (WorldPos, f32) {
     }
 }
 
+/// A swordfighter 1.3 m from its target, beside the same wall.
+fn place_close(i: usize) -> (WorldPos, f32) {
+    if i == 0 {
+        (euc_gameplay::harness::wp(LANE_X, 0.0, 7.7), place(0).1)
+    } else {
+        place(i)
+    }
+}
+
+/// A swing goes along the look from the eye, whatever shoulder the camera is over.
+fn aim_close(_: &mut World, i: usize) -> Option<(f32, f32)> {
+    Some((place(i).1, if i == 0 { -0.3 } else { 0.0 }))
+}
+
 /// The shooter holds the trigger; the target stands still.
 fn script_for(i: usize, t: u64) -> &'static [&'static str] {
     if i == 0 && t >= 20 {
+        &["fire"]
+    } else {
+        &[]
+    }
+}
+
+/// A press starts one swing.
+fn stabs(i: usize, t: u64) -> &'static [&'static str] {
+    if i == 0 && t >= 20 && t % 30 < 2 {
         &["fire"]
     } else {
         &[]
@@ -187,6 +221,7 @@ fn scene(rockets: bool, cover: bool) -> Scene {
             aim: Some(aim),
             server_netcode: cover.then_some(grace_100 as fn() -> NetcodeConfig),
             client_netcode: Some(late_drawing),
+            joins_at_once: None,
             frames_per_tick: 1,
             press_views: false,
             press_ignored: false,
@@ -270,6 +305,14 @@ fn launched(world: &mut World) -> bool {
         .query::<&ProjectileShot>()
         .iter(world)
         .any(|s| s.position.0.z < 2.0)
+}
+
+/// A swing started this tick.
+fn swung(world: &mut World) -> bool {
+    world
+        .query::<&Weapon>()
+        .iter(world)
+        .any(|w| w.swing.is_some_and(|s| s.ticks == 1))
 }
 
 fn in_cover(r: &HitResolved) -> bool {
@@ -361,6 +404,37 @@ fn a_rocket_at_a_target_long_in_cover_does_no_damage() {
     assert!(v_off.projectile_hits >= 1, "{v_off:?}");
     assert_eq!(hit.damaged.len(), 1, "with the rule off the rocket damages");
     assert!(hit.impacts.iter().any(|i| i.target.is_some()));
+}
+
+/// The target is moved 8 ticks before a swing's window opens: past the grace, inside the rewind.
+/// The swing meets the target where the attacker saw it, and does no damage.
+#[test]
+fn a_swing_at_a_target_long_in_cover_does_no_damage() {
+    let blades = |cover: bool| {
+        Scene::with(
+            2,
+            LINK,
+            false,
+            Setup {
+                script: |_| &[],
+                server: |w, r, p| arm_with(w, r, p, BLADE),
+                client: |w| arsenal_with(w, BLADE),
+                place: Some(place_close),
+                script_for: Some(stabs),
+                aim: Some(aim_close),
+                server_netcode: cover.then_some(grace_100 as fn() -> NetcodeConfig),
+                client_netcode: Some(late_drawing),
+                ..Setup::pawn()
+            },
+        )
+    };
+    let out = run(&mut blades(true), swung, (30, 5));
+    assert!(out.damaged.is_empty(), "through cover: {:?}", out.damaged);
+    assert_eq!(out.impacts.len(), 1, "{:?}", out.impacts);
+    assert_eq!(out.impacts[0].target, None);
+    assert!(out.impacts[0].hit.entity.is_some());
+    let off = run(&mut blades(false), swung, (30, 5));
+    assert_eq!(off.damaged.len(), 1, "with the rule off it damages");
 }
 
 fn scene_off(rockets: bool) -> Scene {

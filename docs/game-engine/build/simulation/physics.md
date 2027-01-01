@@ -5297,6 +5297,40 @@ row at 20,000 bodies, and `bench_region_queries` must not get slower.
 
 **Spec.** [physics.md](../../modules/simulation/physics.md) (world, regions and coordinates); PHYS-06e.
 
+### PHYS-88 A query of the level alone
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | S | PHYS-06b | review |
+
+
+**Goal.** Code that moves bodies one after another and asks about the level between the moves does not pay for a new
+tree of every body after each move.
+
+**Read first.** Module spec: Queries. NETC-62, whose proxy lead is the first caller.
+
+**Change.** `PhysicsWorld::query` is one snapshot of everything, built again after any change. Moving a body makes it
+build the tree of all bodies that move. `query_statics` gives the static geometry alone: loose statics and batches, with or
+without regions. It is kept until one of those changes, whatever the bodies do.
+
+**API.** `PhysicsWorld::query_statics() -> Arc<SceneQuery>`. `PhysicsWorld::body_tree_builds() -> u64`, how many times
+`query` has built the bodies' tree, so that a test can hold a loop to one build without timing it.
+
+**Steps.** 1. The loose statics' tree, already kept apart, gets its own accessor. 2. The snapshot is kept beside it, by that
+tree and the batch epoch. 3. On a grid, each region's own snapshot is a part, as in `grid_query`.
+
+**Tests.** `static_batch.rs`, `the_statics_snapshot_leaves_out_bodies_and_outlives_their_moves`: loose statics and a batch,
+without a grid and on one; the same hits as `query` with no body about; a body in front of a wall is not met; ten moves build
+no tree; a removed wall and batch are gone from the next snapshot and stay in the one already held.
+
+**Settings.** None.
+
+**Done when.** The test passes and NETC-62 uses it.
+
+**Built.** As above.
+
+**Review.** Nothing in the step changes, and no result of `query` does.
+
 ## Module rules for implementers
 
 1. Deterministic mode stays bit-identical across worker counts; every WP keeps the determinism tests.

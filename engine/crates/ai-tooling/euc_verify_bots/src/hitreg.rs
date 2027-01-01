@@ -155,6 +155,7 @@ fn weapon_def(case: &HitCase) -> WeaponDef {
             radius_m,
             swing_secs: window_s.1 + 0.1,
             window_s,
+            max_targets: 4,
         },
     };
     WeaponDef {
