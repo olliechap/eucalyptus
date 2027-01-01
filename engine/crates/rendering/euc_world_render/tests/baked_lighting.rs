@@ -1753,7 +1753,7 @@ fn paper_rig(name: &str, rooms: u16, lumens: &[f32], rays: u32, how: Paper) -> O
             objects.push(format!(
                 "(guid: {}, interior: Some({id}), mesh: \"{paint}.obj\", \
                  materials: [\"{paint}.obj#material/{paint}\"], position: {}, \
-                 scale: ({:?}, {:?}, {:?}), flags: {FLAG_CAST_SHADOW})",
+                 scale: ({:?}, {:?}, {:?}))",
                 objects.len() + 1,
                 corner(mid),
                 hi[0] - lo[0],

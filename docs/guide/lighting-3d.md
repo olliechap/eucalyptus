@@ -153,8 +153,9 @@ if let Some(lamp) = lamps.nearest(hit, 0.5) {
   the bake gave it one of that room's few places for shadows.
 - A lamp that you set yourself shines through walls too when it has no shadow map. To stop it, say where it hangs:
   `.with_place(LightPlace::Room(room.0.into()))`, or `LightPlace::Outside`.
-- A wall or a table of the world file stops a lamp's light only with `flags: 1` on its object; without it nothing of
-  it casts a shadow while the game runs, though the bake counts it.
+- Every object of the world file casts a shadow. `flags: 0` on one turns that off while the game runs, and lamps and the
+  sun then shine through it, though the bake still counts it. A world cooked before this was the default has to be
+  cooked again.
 - A lamp's light ends where it gives half a lux: 11 m for 800 lumens, 64 m at most.
 - Save where a lamp hangs and not its `LampId`, which changes when the world is cooked with other lamps.
 

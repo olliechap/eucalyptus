@@ -576,7 +576,7 @@ Late proxies and abandoned wants (WPART-49, review): HLOD proxies are read ahead
 
 **To do**
 - **P4 (v1):** cell deltas in save files (GAME-45), the index's ECS feed; review of the HLOD proxy render feature (WPART-27).
-- **P5 (v2):** interiors from the world file and drawn (WPART-41, review), in-house incremental index, scene-aware HLOD with night emissive masks.
+- **P5 (v2):** interiors from the world file and drawn (WPART-41, review), objects of a world file that cast shadows unless told not to (WPART-51, review), in-house incremental index, scene-aware HLOD with night emissive masks.
 - **P6:** batched server cell-membership query for 150 clients.
 - **P7 (v3):** vertical slabs, manifest paging, per-shard cell sets.
 
