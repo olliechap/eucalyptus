@@ -233,7 +233,8 @@ pub struct SendReport {
     pub deltas: u32,
     /// Snapshot entries sent as full state.
     pub full_states: u32,
-    /// Entity bodies reused from another client's encode this tick.
+    /// Entity bodies reused from another client's encode this tick. Clients sent to by different
+    /// jobs do not share encodes, so this falls as [`ReplicationServer::set_jobs`]' pool grows.
     pub cache_hits: u32,
     /// Sends that rescanned the world (the first, and after a lost change record).
     pub resyncs: u32,
@@ -318,6 +319,111 @@ pub struct SendReport {
     pub mass_enter_held: u32,
     /// Entities whose `Spawn` fits no message, over every client: waiting for a change.
     pub parked: u32,
+}
+
+impl SendReport {
+    /// Adds another part of the same send: counts add up, and the oldest age wins.
+    pub(crate) fn add(&mut self, part: &SendReport) {
+        // Every field by name, so that a new one has to be given its rule.
+        let SendReport {
+            clients,
+            entities,
+            bytes,
+            messages,
+            blocked,
+            too_big,
+            encode_errors,
+            waiting,
+            encoded,
+            candidates,
+            deltas,
+            full_states,
+            cache_hits,
+            resyncs,
+            nacks,
+            nacks_dropped,
+            history_refused,
+            ownership,
+            owned_resends_deferred,
+            unsettled_candidates,
+            unsettled_records,
+            reliable_stalls,
+            spawns_delivered,
+            reliable_visits,
+            reliable_skipped,
+            rpcs,
+            rpcs_dropped,
+            relevancy_enters,
+            relevancy_leaves,
+            relevant,
+            relevancy_visits,
+            relevancy_dropped,
+            no_view,
+            withheld_unplaced,
+            dormant,
+            budget_deferred,
+            deadline_misses,
+            max_age_ticks,
+            owned_in_debt,
+            budget_bytes,
+            join_batches,
+            join_entries,
+            join_bytes,
+            join_overdrafts,
+            join_timeouts,
+            mass_enter_paced,
+            mass_enter_held,
+            parked,
+        } = *part;
+        self.clients += clients;
+        self.entities += entities;
+        self.bytes += bytes;
+        self.messages += messages;
+        self.blocked += blocked;
+        self.too_big += too_big;
+        self.encode_errors += encode_errors;
+        self.waiting += waiting;
+        self.encoded += encoded;
+        self.candidates += candidates;
+        self.deltas += deltas;
+        self.full_states += full_states;
+        self.cache_hits += cache_hits;
+        self.resyncs += resyncs;
+        self.nacks += nacks;
+        self.nacks_dropped += nacks_dropped;
+        self.history_refused += history_refused;
+        self.ownership += ownership;
+        self.owned_resends_deferred += owned_resends_deferred;
+        self.unsettled_candidates += unsettled_candidates;
+        self.unsettled_records += unsettled_records;
+        self.reliable_stalls += reliable_stalls;
+        self.spawns_delivered += spawns_delivered;
+        self.reliable_visits += reliable_visits;
+        self.reliable_skipped += reliable_skipped;
+        self.rpcs += rpcs;
+        self.rpcs_dropped += rpcs_dropped;
+        self.relevancy_enters += relevancy_enters;
+        self.relevancy_leaves += relevancy_leaves;
+        self.relevant += relevant;
+        self.relevancy_visits += relevancy_visits;
+        self.relevancy_dropped += relevancy_dropped;
+        self.no_view += no_view;
+        self.withheld_unplaced += withheld_unplaced;
+        self.dormant += dormant;
+        self.budget_deferred += budget_deferred;
+        self.deadline_misses += deadline_misses;
+        self.max_age_ticks = self.max_age_ticks.max(max_age_ticks);
+        self.owned_in_debt += owned_in_debt;
+        self.budget_bytes += budget_bytes;
+        self.join_batches += join_batches;
+        self.join_entries += join_entries;
+        self.join_bytes += join_bytes;
+        self.join_overdrafts += join_overdrafts;
+        self.join_timeouts += join_timeouts;
+        self.mass_enter_paced += mass_enter_paced;
+        self.mass_enter_held += mass_enter_held;
+        self.parked += parked;
+    }
 }
 
 /// A client's join in progress, or how it went ([`crate::ReplicationServer::join_status`]).

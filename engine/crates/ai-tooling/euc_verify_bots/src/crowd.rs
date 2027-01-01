@@ -155,6 +155,8 @@ pub struct CrowdConfig {
     /// Ticks walked before anything is measured, and measured.
     pub warm: u64,
     pub ticks: u64,
+    /// The server's worker threads (REPL-12). The clients have none.
+    pub server_workers: usize,
 }
 
 impl CrowdConfig {
@@ -165,6 +167,16 @@ impl CrowdConfig {
             loss: 0.01,
             warm: 120,
             ticks: 180,
+            server_workers: 0,
+        }
+    }
+
+    /// With the workers a dedicated server starts on this machine (`kernel.workers` at 0).
+    pub fn with_server_workers(self) -> Self {
+        let threads = std::thread::available_parallelism().map_or(1, usize::from);
+        Self {
+            server_workers: threads.saturating_sub(2),
+            ..self
         }
     }
 }
@@ -339,6 +351,7 @@ pub fn run(config: &CrowdConfig) -> Result<CrowdReport, String> {
         aim: Some(aim),
         // They all come from one address, and would wait for each other.
         joins_at_once: Some(1000),
+        server_workers: Some(config.server_workers),
         ..Setup::pawn()
     };
     debug_assert!(intent().slots.len() >= 2);

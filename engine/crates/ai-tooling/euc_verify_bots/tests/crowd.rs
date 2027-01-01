@@ -37,7 +37,7 @@ fn a_crowd_costs_each_client_one_body_tree_a_tick_and_hits_what_it_shows() {
 #[ignore = "a benchmark: a hundred clients"]
 fn bench_crowd_100() {
     let _alone = bench::exclusive();
-    let report = run(&CrowdConfig::of(100)).expect("the crowd runs");
+    let report = run(&CrowdConfig::of(100).with_server_workers()).expect("the crowd runs");
     println!("{report:?}");
     holds(&report);
     bench::record(
@@ -58,7 +58,8 @@ fn bench_crowd_100() {
 }
 
 /// The crowd at any size and on any link, to look at: `EUC_CROWD=64 EUC_CROWD_MS=80
-/// EUC_CROWD_LOSS=0`.
+/// EUC_CROWD_LOSS=0
+/// EUC_CROWD_WORKERS=2`.
 #[test]
 #[ignore = "by hand"]
 fn crowd_by_hand() {
@@ -70,6 +71,7 @@ fn crowd_by_hand() {
     let report = run(&CrowdConfig {
         latency_ms: var("EUC_CROWD_MS", of.latency_ms),
         loss: var("EUC_CROWD_LOSS", of.loss),
+        server_workers: var("EUC_CROWD_WORKERS", of.server_workers),
         ..of
     });
     println!("{:?}", report.expect("the crowd runs"));

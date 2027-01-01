@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use common::*;
 use euc_ecs::{Entity, World, WorldDesc};
+use euc_kernel::{JobSystem, Reservation};
 use euc_memory::CountingAllocator;
 use euc_replication::{
     ComponentNetId, RegisteredComponent, ReplicationSink, SinkRemoval, SinkValue,
@@ -69,6 +70,8 @@ fn main() {
     println!("a_spatial_send_with_moving_views_allocates_nothing ... ok");
     a_saturated_budgeted_send_with_moving_views_allocates_nothing();
     println!("a_saturated_budgeted_send_with_moving_views_allocates_nothing ... ok");
+    a_saturated_send_over_a_job_pool_allocates_nothing();
+    println!("a_saturated_send_over_a_job_pool_allocates_nothing ... ok");
     damaged_replay_files_allocate_no_more_than_a_block_and_a_message();
     println!("damaged_replay_files_allocate_no_more_than_a_block_and_a_message ... ok");
     damaged_batches_allocate_within_the_row();
@@ -275,17 +278,27 @@ fn damaged_replay_files_allocate_no_more_than_a_block_and_a_message() {
 /// REPL-07 review, R6: the same with state changing and a byte budget that holds most of it
 /// back, so selection, the backlog and the budget run every send.
 fn a_saturated_budgeted_send_with_moving_views_allocates_nothing() {
-    spatial_sends(true);
+    spatial_sends(true, None);
 }
 
 /// REPL-06: the relevancy pass allocates nothing once warm. Views and entities move every tick,
 /// which runs the grid, the candidate checks, the grace list and a policy; membership churn
 /// (spawns and despawns, which encode messages) is counted and reported, not gated.
 fn a_spatial_send_with_moving_views_allocates_nothing() {
-    spatial_sends(false);
+    spatial_sends(false, None);
 }
 
-fn spatial_sends(saturate: bool) {
+/// REPL-12: nor do a pass and a send split over a job pool: 16 clients in two bands.
+fn a_saturated_send_over_a_job_pool_allocates_nothing() {
+    let jobs = JobSystem::new(1);
+    jobs.reserve(Reservation {
+        queue_depth: 64,
+        scope_states: 4,
+    });
+    spatial_sends(true, Some(Arc::new(jobs)));
+}
+
+fn spatial_sends(saturate: bool, jobs: Option<Arc<JobSystem>>) {
     use euc_math::{DVec3, Vec3, WorldPos};
     use euc_replication::{
         ClientView, NetOrigin, RelevancyCandidate, RelevancyMode, RelevancyPolicy,
@@ -310,14 +323,19 @@ fn spatial_sends(saturate: bool) {
         }
     }
 
-    let mut s = Session::new(4);
+    let clients = if jobs.is_some() { 16 } else { 4 };
+    let mut s = Session::new(clients);
     s.server.core.set_relevancy_mode(RelevancyMode::Spatial);
-    s.server.core.add_policy(KeepAll);
+    if jobs.is_none() {
+        // A policy keeps the pass on one thread.
+        s.server.core.add_policy(KeepAll);
+    }
+    s.server.core.set_jobs(jobs);
     if saturate {
         s.server.core.set_budget_kbps(8, 16);
     }
     s.connect_all();
-    let conns: Vec<_> = (0..4).map(|i| s.server_conn(i).unwrap()).collect();
+    let conns: Vec<_> = (0..clients).map(|i| s.server_conn(i).unwrap()).collect();
     // 200 pawns (150 m) on a 1 km line, in four clusters the views stay inside.
     let entities: Vec<_> = (0..200)
         .map(|k| {
@@ -350,7 +368,11 @@ fn spatial_sends(saturate: bool) {
             s.server.core.set_view(
                 *c,
                 Some(ViewPoint {
-                    position: WorldPos(DVec3::new(i as f64 * 250.0 + 25.0 + wobble, 0.0, 0.0)),
+                    position: WorldPos(DVec3::new(
+                        (i % 4) as f64 * 250.0 + 25.0 + wobble,
+                        0.0,
+                        0.0,
+                    )),
                     direction: Vec3::new(1.0, 0.0, 0.0),
                 }),
             );

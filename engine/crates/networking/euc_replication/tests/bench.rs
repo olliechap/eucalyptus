@@ -218,6 +218,104 @@ fn run_16x60(name: &str, budget: Option<(u32, u32)>) {
     s.check_complete().unwrap();
 }
 
+/// The module spec's P6 row (REPL-12): 150 clients among 60,000 entities, 3,000 of them
+/// changing a tick, at 60 Hz. The time is the send phase's own, over the pool a dedicated server
+/// starts on this machine; the same on one thread is printed beside it.
+#[test]
+#[ignore = "a benchmark"]
+fn bench_repl_150x60() {
+    let _alone = euc_verify_harness::bench::exclusive();
+    run_spread("bench_repl_150x60", 150, 60_000, 3000, 60);
+}
+
+/// The P6 row for a smaller session at 128 Hz: 48 clients among 20,000 entities, 1,000 of them
+/// changing a tick.
+#[test]
+#[ignore = "a benchmark"]
+fn bench_repl_48x128() {
+    let _alone = euc_verify_harness::bench::exclusive();
+    run_spread("bench_repl_48x128", 48, 20_000, 1000, 128);
+}
+
+/// Clients spread over a square world, walking, each with about 160 entities relevant to it; the
+/// entities that change are anywhere in it.
+fn run_spread(name: &str, clients: usize, entities: usize, changes: usize, hz: u16) {
+    use euc_kernel::JobSystem;
+    use euc_math::{DVec3, Vec3, WorldPos};
+    use euc_replication::{NetOrigin, RelevancyMode, ViewPoint};
+
+    println!("{name}: {}", euc_verify_harness::bench::host_header());
+    // They all come from one address at once.
+    let many = |desc: &mut euc_transport::EndpointDesc| {
+        desc.config.max_connections = clients as u32;
+        desc.config.handshake_burst = 1000;
+    };
+    let mut s = Session::with(clients, |_| None, many);
+    s.server.core.set_relevancy_mode(RelevancyMode::Spatial);
+    s.server.core.set_tick_rate(hz);
+    s.connect_all();
+    let conns: Vec<_> = (0..clients).map(|i| s.server_conn(i).unwrap()).collect();
+    let mut rng = Rng(17);
+    let side = (entities as f64 * 117.8).sqrt();
+    let mut anywhere = |_: usize| {
+        let (x, z) = (f64::from(rng.unit()) * side, f64::from(rng.unit()) * side);
+        DVec3::new(x, 0.0, z)
+    };
+    let starts: Vec<DVec3> = (0..clients).map(&mut anywhere).collect();
+    let list: Vec<Entity> = (0..entities)
+        .map(|k| {
+            let at = WorldPos(anywhere(k));
+            let e = s.spawn();
+            let world = &mut s.server.world;
+            world.insert(e, NetOrigin(at)).unwrap();
+            world.insert(e, Position { x: 0.0, y: 0.0 }).unwrap();
+            world.insert(e, Pose { lean: 0.0 }).unwrap();
+            e
+        })
+        .collect();
+    let mut rng = Rng(11);
+    let mut tick = |s: &mut Session| {
+        churn(s, &list, &mut rng, changes);
+        let walked = s.tick as f64 * 5.0 / f64::from(hz);
+        for (conn, at) in conns.iter().zip(&starts) {
+            let position = WorldPos(DVec3::new(at.x + walked, 0.0, at.z));
+            let direction = Vec3::new(1.0, 0.0, 0.0);
+            let view = ViewPoint {
+                position,
+                direction,
+            };
+            s.server.core.set_view(*conn, Some(view));
+        }
+        timed_step(s).0
+    };
+    for _ in 0..240 {
+        tick(&mut s);
+    }
+    let workers = std::thread::available_parallelism().map_or(1, usize::from);
+    let pool = std::sync::Arc::new(JobSystem::new(workers.saturating_sub(2)));
+    for jobs in [None, Some(pool)] {
+        let threads = jobs.as_ref().map_or(1, |j| j.worker_count() + 1);
+        let pooled = jobs.is_some();
+        s.server.core.set_jobs(jobs);
+        let samples: Vec<f64> = (0..euc_verify_harness::bench::sample_count())
+            .map(|_| (0..20).map(|_| tick(&mut s)).sum::<f64>() / 20.0)
+            .collect();
+        let mean = samples.iter().sum::<f64>() * 1e3 / samples.len().max(1) as f64;
+        println!(
+            "{name}: {threads} threads, server mean {mean:.3} ms; {} relevant, {} candidates, {} \
+             held back in the last tick",
+            s.last_send.relevant, s.last_send.candidates, s.last_send.budget_deferred
+        );
+        if pooled {
+            euc_verify_harness::bench::record(
+                &format!("{}::{name}", env!("CARGO_PKG_NAME")),
+                "s",
+                &samples,
+            );
+        }
+    }
+}
+
 /// REPL-10's CPU report, not gated (the P3 CPU gate is carried to REPL-12): the gate's
 /// fixture with 15 settled clients, then a 16th joining. Prints the server's mean and worst
 /// tick during the join against the same number of ticks before it, and the tick of the

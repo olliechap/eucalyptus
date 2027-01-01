@@ -40,7 +40,7 @@
 //! candidate's exact 3D distance, squared, with `≤` at both boundaries. Candidates are visited in
 //! NetEntity order, so the pass is deterministic.
 
-use euc_kernel::code_pin::Pinned;
+use euc_kernel::{code_pin::Pinned, JobSystem};
 use std::any::Any;
 use std::collections::BTreeMap;
 
@@ -50,6 +50,7 @@ use euc_reflect::Reflect;
 use euc_transport::ConnectionId;
 
 use crate::priority;
+use crate::server::{bands, recycle};
 use crate::{NetClass, NetClassDesc, NetEntity, ReplicationRegistry};
 
 /// The grid's column size, in metres: world-partition's cell size.
@@ -765,6 +766,25 @@ pub(crate) struct PassReport {
     pub dropped: u32,
 }
 
+impl PassReport {
+    fn add(&mut self, part: &PassReport) {
+        let PassReport {
+            enters,
+            leaves,
+            relevant,
+            visits,
+            no_view,
+            dropped,
+        } = *part;
+        self.enters += enters;
+        self.leaves += leaves;
+        self.relevant += relevant;
+        self.visits += visits;
+        self.no_view += no_view;
+        self.dropped += dropped;
+    }
+}
+
 /// The server's relevancy state.
 pub(crate) struct Relevancy {
     pub mode: RelevancyMode,
@@ -794,16 +814,45 @@ pub(crate) struct Relevancy {
     policies: Vec<PolicyEntry>,
     // Scratch.
     queries: Vec<CellQuery>,
-    query_of: Vec<Option<u32>>,
     membership: CellMembership,
+}
+
+/// A pass's working lists, kept for their room. Beside [`Relevancy`] and not in it, so that the
+/// pass's jobs can share that.
+#[derive(Default)]
+pub(crate) struct PassScratch {
+    /// A pass uses [`bands`] of them (REPL-12).
+    bands: Vec<PassBand>,
+    /// Empty between passes.
+    clients: Vec<PassClient<'static>>,
+    work: Vec<PassWork<'static, 'static>>,
+}
+
+/// What one job of a pass keeps to itself.
+#[derive(Default)]
+struct PassBand {
     cands: Vec<Cand>,
     always: Vec<NetEntity>,
     policy_in: Vec<RelevancyCandidate>,
     policy_idx: Vec<u32>,
     verdicts: RelevancyVerdicts,
-    /// Scratch: this client's verdicts in this pass, for tools (REPL-37).
+    /// This client's verdicts in this pass, for tools (REPL-37).
     #[cfg(feature = "tools")]
     judged: Vec<(NetEntity, LastVerdict)>,
+    report: PassReport,
+}
+
+/// A client of a pass, and its query in `membership`.
+struct PassClient<'a> {
+    conn: ConnectionId,
+    st: &'a mut ClientRelevancy,
+    query: Option<u32>,
+}
+
+/// A band and the clients it computes.
+struct PassWork<'a, 'b> {
+    band: &'a mut PassBand,
+    clients: &'a mut [PassClient<'b>],
 }
 
 impl std::fmt::Debug for Relevancy {
@@ -982,15 +1031,7 @@ impl Relevancy {
             placed: 0,
             policies: Vec::new(),
             queries: Vec::new(),
-            query_of: Vec::new(),
             membership: CellMembership::default(),
-            cands: Vec::new(),
-            always: Vec::new(),
-            policy_in: Vec::new(),
-            policy_idx: Vec::new(),
-            verdicts: RelevancyVerdicts::default(),
-            #[cfg(feature = "tools")]
-            judged: Vec::new(),
         }
     }
 
@@ -1234,6 +1275,8 @@ impl Relevancy {
         &mut self,
         tick: u64,
         world: &World,
+        jobs: Option<&JobSystem>,
+        scratch: &mut PassScratch,
         clients: &mut std::collections::BTreeMap<ConnectionId, S>,
         rel: impl Fn(&mut S) -> &mut ClientRelevancy,
     ) -> PassReport {
@@ -1273,66 +1316,111 @@ impl Relevancy {
             .map(|c| c.stay2.sqrt())
             .fold(0.0, f64::max);
         self.queries.clear();
-        self.query_of.clear();
-        for st in clients.values_mut() {
-            match rel(st).view {
+        let mut list: Vec<PassClient<'_>> = recycle(std::mem::take(&mut scratch.clients));
+        for (&conn, st) in clients.iter_mut() {
+            let st = rel(st);
+            let query = match st.view {
                 Some(v) if self.placed > 0 => {
-                    self.query_of.push(Some(self.queries.len() as u32));
                     self.queries.push(CellQuery {
                         origin: v.position.0,
                         radius: max_stay,
                     });
+                    Some(self.queries.len() as u32 - 1)
                 }
-                _ => self.query_of.push(None),
-            }
+                _ => None,
+            };
+            list.push(PassClient { conn, st, query });
         }
         self.grid
             .cell_membership(&self.queries, &mut self.membership);
-        for (k, (conn, st)) in clients.iter_mut().enumerate() {
-            let q = self.query_of[k];
-            self.pass_client(tick, world, *conn, rel(st), q, &mut report);
+        // Each client's set depends on the entities and its own state alone, so the clients are
+        // computed in bands, one job each (REPL-12). A policy reads the world, which one thread
+        // at a time may do, so with policies this thread computes them all (REPL-49).
+        let jobs = jobs.filter(|_| self.policies.is_empty());
+        let count = bands(jobs, list.len());
+        let pool = &mut scratch.bands;
+        if pool.len() < count {
+            pool.resize_with(count, PassBand::default);
+        }
+        let mut work: Vec<PassWork<'_, '_>> = recycle(std::mem::take(&mut scratch.work));
+        let this = &*self;
+        let run = |world: Option<&World>, band: &mut PassBand, clients: &mut [PassClient<'_>]| {
+            band.report = PassReport::default();
+            for c in clients {
+                this.pass_client(tick, world, c.conn, c.st, c.query, band);
+            }
+        };
+        match jobs {
+            Some(jobs) if count > 1 => {
+                let each = list.len().div_ceil(count);
+                work.extend(
+                    (pool.iter_mut().zip(list.chunks_mut(each)))
+                        .map(|(band, clients)| PassWork { band, clients }),
+                );
+                jobs.parallel_chunks_mut(&mut work, 1, |_, work| {
+                    for w in work {
+                        run(None, w.band, w.clients);
+                    }
+                });
+            }
+            _ => run(Some(world), &mut pool[0], &mut list),
+        }
+        scratch.work = recycle(work);
+        scratch.clients = recycle(list);
+        for band in &pool[..count] {
+            report.add(&band.report);
         }
         report
     }
 
     fn pass_client(
-        &mut self,
+        &self,
         tick: u64,
-        world: &World,
+        world: Option<&World>,
         conn: ConnectionId,
         st: &mut ClientRelevancy,
         query: Option<u32>,
-        report: &mut PassReport,
+        band: &mut PassBand,
     ) {
+        let PassBand {
+            cands,
+            always,
+            policy_in,
+            policy_idx,
+            verdicts,
+            #[cfg(feature = "tools")]
+            judged,
+            report,
+        } = band;
         // Global, owned and forced entities.
-        self.always.clear();
+        always.clear();
         for &net in &self.globals {
             if self.place(net).is_none_or(|p| p.link.is_none()) {
-                self.always.push(net);
+                always.push(net);
             }
         }
         let from = self.owned.partition_point(|(o, _)| *o < conn);
-        self.always.extend(
+        always.extend(
             self.owned[from..]
                 .iter()
                 .take_while(|(o, _)| *o == conn)
                 .map(|(_, n)| *n),
         );
         let from = self.forced.partition_point(|(c, _, _)| *c < conn);
-        self.always.extend(
+        always.extend(
             self.forced[from..]
                 .iter()
                 .take_while(|(c, _, _)| *c == conn)
                 .filter(|(_, _, until)| *until >= tick)
                 .map(|(_, n, _)| *n),
         );
-        self.always.sort_unstable();
-        self.always.dedup();
+        always.sort_unstable();
+        always.dedup();
 
         // Spatial candidates: within `r`, or within `h × r` and relevant last tick. With no
         // policy, every scale is 1.
         let no_policies = self.policies.is_empty();
-        self.cands.clear();
+        cands.clear();
         match (st.view, query) {
             (Some(view), Some(q)) => {
                 let at = view.position.0;
@@ -1351,7 +1439,7 @@ impl Relevancy {
                     let d2 = dist2(origin, at);
                     let was = st.relevant.binary_search(&net).is_ok();
                     if d2 <= c.r2 || (was && d2 <= c.stay2) {
-                        self.cands.push(Cand {
+                        cands.push(Cand {
                             net,
                             source: p.entity,
                             origin,
@@ -1389,15 +1477,15 @@ impl Relevancy {
         if st.view.is_some() {
             st.no_view_ticks = 0;
         }
-        self.cands.sort_unstable_by_key(|c| c.net);
-        self.cands.dedup_by_key(|c| c.net);
+        cands.sort_unstable_by_key(|c| c.net);
+        cands.dedup_by_key(|c| c.net);
 
         // Grace: relevant last tick, placed, now beyond `h × r`, with a view.
-        let spatial = self.cands.len();
+        let spatial = cands.len();
         if let Some(view) = st.view {
             for &net in &st.relevant {
-                if self.always.binary_search(&net).is_ok()
-                    || self.cands[..spatial]
+                if always.binary_search(&net).is_ok()
+                    || cands[..spatial]
                         .binary_search_by_key(&net, |c| c.net)
                         .is_ok()
                 {
@@ -1419,7 +1507,7 @@ impl Relevancy {
                 if tick >= leaves {
                     continue;
                 }
-                self.cands.push(Cand {
+                cands.push(Cand {
                     net,
                     source: p.entity,
                     origin,
@@ -1439,10 +1527,10 @@ impl Relevancy {
                 });
             }
         }
-        self.cands.sort_unstable_by_key(|c| c.net);
+        cands.sort_unstable_by_key(|c| c.net);
 
         // Policies: new candidates every tick, the rest on the policy's cadence.
-        if !self.policies.is_empty() && !self.cands.is_empty() {
+        if let Some(world) = world.filter(|_| !self.policies.is_empty() && !cands.is_empty()) {
             if st.policy_states.len() < self.policies.len() {
                 st.policy_states.resize_with(self.policies.len(), || None);
             }
@@ -1457,14 +1545,14 @@ impl Relevancy {
                 let cadence = u64::from(policy.cadence_ticks().max(1));
                 let due = (tick + u64::from(conn.0)).is_multiple_of(cadence)
                     || entry.first_send == Some(tick);
-                self.policy_in.clear();
-                self.policy_idx.clear();
-                for (i, c) in self.cands.iter().enumerate() {
-                    if c.dropped || self.always.binary_search(&c.net).is_ok() {
+                policy_in.clear();
+                policy_idx.clear();
+                for (i, c) in cands.iter().enumerate() {
+                    if c.dropped || always.binary_search(&c.net).is_ok() {
                         continue;
                     }
                     if c.new || due {
-                        self.policy_in.push(RelevancyCandidate {
+                        policy_in.push(RelevancyCandidate {
                             entity: c.net,
                             class: NetClass::new(c.class),
                             distance_m: c.d2.sqrt() as f32,
@@ -1472,25 +1560,19 @@ impl Relevancy {
                             source: c.source,
                             origin: WorldPos(c.origin),
                         });
-                        self.policy_idx.push(i as u32);
+                        policy_idx.push(i as u32);
                     }
                 }
-                if self.policy_in.is_empty() {
+                if policy_in.is_empty() {
                     continue;
                 }
-                self.verdicts.reset(self.policy_in.len());
+                verdicts.reset(policy_in.len());
                 let state = st.policy_states[p].get_or_insert_with(|| policy.new_state());
-                policy.filter(
-                    &client,
-                    world,
-                    &mut self.policy_in,
-                    &mut self.verdicts,
-                    state,
-                );
-                for (j, cand) in self.policy_in.iter().enumerate() {
+                policy.filter(&client, world, policy_in, verdicts, state);
+                for (j, cand) in policy_in.iter().enumerate() {
                     #[cfg(feature = "tools")]
-                    if let Some(verdict) = self.verdicts.get(j) {
-                        self.judged.push((
+                    if let Some(verdict) = verdicts.get(j) {
+                        judged.push((
                             cand.entity,
                             LastVerdict {
                                 policy: policy.name(),
@@ -1499,18 +1581,18 @@ impl Relevancy {
                             },
                         ));
                     }
-                    let Ok(i) = self.cands.binary_search_by_key(&cand.entity, |c| c.net) else {
+                    let Ok(i) = cands.binary_search_by_key(&cand.entity, |c| c.net) else {
                         continue;
                     };
-                    match self.verdicts.get(j) {
+                    match verdicts.get(j) {
                         Some(RelevancyVerdict::Drop) => {
-                            if !self.cands[i].dropped {
-                                self.cands[i].dropped = true;
+                            if !cands[i].dropped {
+                                cands[i].dropped = true;
                                 report.dropped += 1;
                             }
                         }
                         verdict => {
-                            let c = &mut self.cands[i];
+                            let c = &mut cands[i];
                             c.judged = true;
                             if let Some(RelevancyVerdict::Scale(f)) = verdict {
                                 c.fresh =
@@ -1524,7 +1606,7 @@ impl Relevancy {
             // policy's verdict on an entity replaces an earlier one's.
             #[cfg(feature = "tools")]
             {
-                for (net, verdict) in self.judged.drain(..) {
+                for (net, verdict) in judged.drain(..) {
                     st.keep_verdict(net, verdict);
                 }
                 let places = &self.places;
@@ -1542,13 +1624,13 @@ impl Relevancy {
         // relevant entity (global, owned or forced) has no distance or view factor; one in
         // grace gets the distance floor.
         st.building.clear();
-        for &net in &self.always {
+        for &net in &*always {
             let class = self.place(net).map_or(0, |p| p.class);
             st.building
                 .push((net, 0, self.class(class).base_q, priority::UNIT));
         }
         st.grace.clear();
-        for c in &self.cands {
+        for c in &*cands {
             if c.dropped {
                 continue;
             }
@@ -1568,7 +1650,7 @@ impl Relevancy {
             );
             st.building.push((c.net, 1, w, scale));
             if let Some(leaves) = c.grace
-                && self.always.binary_search(&c.net).is_err()
+                && always.binary_search(&c.net).is_err()
             {
                 st.grace.push((c.net, leaves));
             }

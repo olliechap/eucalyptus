@@ -364,6 +364,9 @@ impl EnginePlugin for ReplicationPlugin {
         );
         match self.core.clone() {
             Core::Server(core) => {
+                if let Ok(mut core) = core.lock() {
+                    core.set_jobs(Some(Arc::clone(app.shared_jobs())));
+                }
                 if let Ok(mut c) = core.lock() {
                     c.hold_rpc_inboxes();
                 }

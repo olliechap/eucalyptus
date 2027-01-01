@@ -546,6 +546,8 @@ ruled in `reviews/repl07-plan-review.md` (R1 to R8 and its appendix):
 
 **Built (settings in the `Hello`, NETC-59, done).** Wire version 8. The `Hello` ends with up to 16 settings by name and value, which come from the world's `AgreedSettings`. An end that has one otherwise refuses the other with `ReplicationError::SettingMismatch`, which names it, and `ReplicationClient::setting_mismatch` keeps it for the game. A crate or a game adds its own with `AgreedSettings::add_to`; a setting that only one end tells of is not compared. A replay has none. Recordings of wire version 7 are refused.
 
+**Built (sends over the job pool, REPL-12, in review).** `ReplicationServer::set_jobs`, which `ReplicationPlugin` calls with the app's pool: the relevancy pass and each client's send run in bands of at least eight clients, one job each. Every client gets the same bytes at any worker count (`tests/parallel_send.rs`); only `SendReport::cache_hits` changes, since bands do not share encodes. A server with a `RelevancyPolicy` still runs the pass on one thread (REPL-49). With two workers, 100 players in one place take a server's frame from 10.95 to 8.50 ms.
+
 **Still to do.** Everything else in this module: templates as baselines (REPL-19), the event-path rewrite (REPL-20), finishing the replay on shutdown (REPL-30), the paced mass enter (REPL-31), the P6 and P7 work, custom conditions (REPL-17), and stable ids for level-placed entities (REPL-18).
 
 ## Purpose and scope
