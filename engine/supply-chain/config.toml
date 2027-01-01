@@ -2639,9 +2639,9 @@ criteria = "safe-to-deploy"
 notes = "new: reviews/p5-held-batch-crates-ruling.md"
 
 [[exemptions.zbus]]
-version = "5.19.2"
+version = "5.19.3"
 criteria = "safe-to-deploy"
-notes = "patch: fixes RUSTSEC-2026-0740 and RUSTSEC-2026-0741"
+notes = "patch: fixes RUSTSEC-2026-0752"
 
 [[exemptions.zbus-lockstep]]
 version = "0.5.2"
@@ -2659,9 +2659,9 @@ criteria = "safe-to-deploy"
 notes = "new: reviews/p5-held-batch-crates-ruling.md"
 
 [[exemptions.zbus_macros]]
-version = "5.19.2"
+version = "5.19.3"
 criteria = "safe-to-deploy"
-notes = "patch: fixes RUSTSEC-2026-0740 and RUSTSEC-2026-0741"
+notes = "patch: fixes RUSTSEC-2026-0752"
 
 [[exemptions.zbus_names]]
 version = "4.3.5"

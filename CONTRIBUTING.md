@@ -176,6 +176,12 @@ builds, which is one more reason for `CARGO_INCREMENTAL=0`.
   runs cargo-deny (installed, not skipped) and says so in the pull request. Never merge a conflict
   in `Cargo.lock` by hand: from `engine/`, take `main`'s lock (`git checkout origin/main --
   Cargo.lock`) and run `cargo metadata` to add the branch's changes back. Never hand-edit it.
+  One exception, when `cargo update -p` also moves packages that have nothing to do with a security
+  fix: delete the whole `[[package]]` blocks of the packages to be fixed and run `cargo metadata`
+  online, so that Cargo writes them again and moves nothing else. It needs no ruling when the bump
+  fixes a published advisory, every version is a patch of a recorded line, the diff touches only the
+  packages the pull request names, Cargo picks no later version than the fix needs, and
+  `cargo metadata --locked` passes; otherwise ask for one (`reviews/rustsec-2026-0752-ruling.md`).
 - A new third-party version in the lock is recorded in `engine/supply-chain/` in the same change, or
   `xtask ci` fails. From `engine/`, with the version the lock now has:
 
