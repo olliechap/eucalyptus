@@ -234,7 +234,8 @@ pub struct SendReport {
     /// Snapshot entries sent as full state.
     pub full_states: u32,
     /// Entity bodies reused from another client's encode this tick. Clients sent to by different
-    /// jobs do not share encodes, so this falls as [`ReplicationServer::set_jobs`]' pool grows.
+    /// jobs do not share encodes, so this falls as the pool of
+    /// [`crate::ReplicationServer::set_jobs`] grows.
     pub cache_hits: u32,
     /// Sends that rescanned the world (the first, and after a lost change record).
     pub resyncs: u32,
