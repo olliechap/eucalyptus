@@ -18,6 +18,7 @@ use euc_math::{Vec2, Vec3, WorldPos};
 
 use crate::flow::{sees, FlowAim};
 use crate::geom::{closest_on_segment, dist_xz};
+use crate::path::steps_out_to;
 use crate::travel::{ClimbSpeeds, Fall, LinkMotion, LinkTravel, LinkWay, Travel};
 use crate::{
     CorridorEvent, FlowField, LinkId, NavError, NavLayer, NavLinkKind, NavMesh, NavSettings,
@@ -65,7 +66,8 @@ pub enum MoveTarget {
     Point(WorldPos),
     /// Follow the result of a query the caller made.
     FollowPath(PathTicket),
-    /// Steer straight at the point, staying on the mesh.
+    /// Steer straight at the point, staying on the mesh, and brake in time to stop there. An agent that
+    /// gets a way corner by corner like this slows down at each: give it the way as a path.
     Direct(WorldPos),
     Stop,
 }
@@ -160,6 +162,10 @@ pub struct CrowdAgent {
     goal_moved: bool,
     /// The goal snapped to the mesh, and its polygon; crowds big enough for fields only.
     goal_at: Option<(PolyRef, WorldPos)>,
+    /// How fast its point moves.
+    goal_pace: GoalPace,
+    /// How long it has walked at under half the speed it wants.
+    held_s: f32,
     /// `goal_at` is where the goal last was on the mesh: it is off it now.
     goal_held: bool,
     /// The goal of the pending request, and of the last plan that came back.
@@ -703,6 +709,8 @@ impl Crowd {
             filter_id,
             goal_dirty: false,
             goal_moved: false,
+            goal_pace: GoalPace::default(),
+            held_s: 0.0,
             goal_at: None,
             goal_held: false,
             asked_goal: None,
@@ -1427,6 +1435,16 @@ fn plan(
     let extents = config.path_extents;
     let replan_interval = config.replan_interval_s;
     a.ticks = a.ticks.wrapping_add(1);
+    let point = match a.target {
+        MoveTarget::Point(p) | MoveTarget::Direct(p) => Some(p),
+        _ => None,
+    };
+    a.goal_pace.step(point, a.params.max_speed_mps, dt);
+    a.held_s = if a.vel.length() < 0.5 * a.pref_vel.length() {
+        a.held_s + dt
+    } else {
+        0.0
+    };
     a.retry_s = (a.retry_s - dt).max(0.0);
     if a.poly.is_none_or(|p| !mesh.is_valid(p)) && a.travel.is_none() {
         a.poly = mesh
@@ -1603,20 +1621,92 @@ fn plan(
     }
 }
 
-/// The velocity that takes the agent towards `p` at full speed, or slowing down to stop there.
+/// How fast a goal moves that a game sets again and again, such as a player that is chased.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct GoalPace {
+    /// Where it was last seen to move to, how long ago, and how long it had stood before.
+    at: Option<WorldPos>,
+    age_s: f32,
+    every_s: f32,
+    /// On the ground plane, metres a second; zero for a goal that stands or has jumped.
+    vel: Vec3,
+}
+
+impl GoalPace {
+    /// A goal that stands for longer is a new one each time it is set, not one that moves. A game may
+    /// well say only once a second where a player is.
+    const STANDS_S: f32 = 1.05;
+    /// Its speed is kept for at least so long: a game may say where it is at uneven times.
+    const KEPT_S: f32 = 0.25;
+
+    fn step(&mut self, goal: Option<WorldPos>, max_speed: f32, dt: f32) {
+        self.age_s += dt;
+        if self.at == goal {
+            if self.age_s > (1.5 * self.every_s).max(Self::KEPT_S) {
+                self.vel = Vec3::ZERO;
+            }
+            return;
+        }
+        self.vel = match (self.at, goal) {
+            (Some(was), Some(now)) if self.age_s <= Self::STANDS_S => {
+                let d = now.relative_to(was);
+                let vel = Vec3::new(d.x, 0.0, d.z) * (1.0 / self.age_s.max(1e-4));
+                // What is much faster than the agent has jumped.
+                if vel.length() <= 2.0 * max_speed {
+                    vel
+                } else {
+                    Vec3::ZERO
+                }
+            }
+            _ => Vec3::ZERO,
+        };
+        (self.at, self.every_s, self.age_s) = (goal, self.age_s, 0.0);
+    }
+}
+
+/// The velocity that takes the agent towards `p` at full speed, or slowing down to stop there: over the
+/// last two radii, and from as far off as it needs to brake (NAV-36). It brakes less for a goal that
+/// moves away, or it would hang back behind one that it chases.
 fn toward(a: &CrowdAgent, p: WorldPos, slow: bool) -> Vec3 {
+    /// The part of its acceleration that it means to brake with. The rest makes up for the tick that it
+    /// is behind.
+    const BRAKE: f32 = 0.8;
     let d = p.relative_to(a.pos);
     let d = Vec3::new(d.x, 0.0, d.z);
     let len = d.length();
     if len < 1e-4 {
         return Vec3::ZERO;
     }
-    let scale = if slow {
-        (len / (a.params.radius_m * 2.0).max(0.2)).min(1.0)
+    let full = a.params.max_speed_mps;
+    let speed = if slow {
+        let near = (len / (a.params.radius_m * 2.0).max(0.2)).min(1.0);
+        let away = a.goal_pace.vel.dot(d * (1.0 / len)).max(0.0);
+        (full * near).min(away + (2.0 * BRAKE * a.params.max_accel_mps2.max(0.0) * len).sqrt())
     } else {
-        1.0
+        full
     };
-    d * (a.params.max_speed_mps * scale / len)
+    d * (speed / len)
+}
+
+/// Whether the agent is held up in a press of others. It then does not step out of dear ground: a press gets
+/// loose by those who go round it there, and when all turn back to the road between two walls they stand
+/// for good (NAV-38).
+fn held_up(a: &CrowdAgent) -> bool {
+    /// It is no press while an agent only turns or sets off, which takes longer with little acceleration.
+    const PRESS_S: f32 = 0.3;
+    let sets_off = 0.75 * a.params.max_speed_mps / a.params.max_accel_mps2.max(1e-3);
+    a.held_s > PRESS_S.max(sets_off)
+}
+
+/// The velocity towards `p`, a corner of the way or a step out of dear ground: at full speed, but where
+/// its `goal` comes right after, no faster than it may be that far from it.
+fn out_of(a: &CrowdAgent, p: WorldPos, goal: Option<WorldPos>) -> Vec3 {
+    let full = toward(a, p, false);
+    let Some(goal) = goal else {
+        return full;
+    };
+    let most = toward(a, goal, true).length();
+    full * (most / full.length().max(1e-6)).min(1.0)
 }
 
 /// Close enough to a link's start to take it.
@@ -1698,6 +1788,7 @@ fn steer(a: &mut CrowdAgent, id: CrowdAgentId, mesh: &NavMesh) {
             }
         }
         MoveTarget::Point(_) | MoveTarget::FollowPath(_) => {
+            let held = held_up(a);
             let Some(corridor) = a.corridor.as_mut() else {
                 return;
             };
@@ -1739,6 +1830,23 @@ fn steer(a: &mut CrowdAgent, id: CrowdAgentId, mesh: &NavMesh) {
             let there = next.kind == WaypointKind::Goal && goal_d <= a.params.arrive_radius_m;
             if std::mem::take(&mut a.goal_moved) && !there {
                 a.arrived_sent = false;
+            }
+            if !there
+                && !held
+                && let Some(out) = steps_out_to(
+                    mesh,
+                    a.pos,
+                    corridor.polys(),
+                    corridor.steps(),
+                    next.pos,
+                    &a.params.filter,
+                )
+            {
+                a.state = AgentState::Walking;
+                a.corner_dist = dist_xz(out.relative_to(a.pos), Vec3::ZERO);
+                let goal = (next.kind == WaypointKind::Goal).then_some(next.pos);
+                a.pref_vel = out_of(a, out, goal);
+                return;
             }
             match next.kind {
                 WaypointKind::LinkStart { link, kind } => {
@@ -1797,13 +1905,14 @@ fn steer_by_field(
         let reached = |w: &Waypoint| dist_xz(w.pos.relative_to(a.pos), Vec3::ZERO) < 0.3;
         if turn.is_multiple_of(4) || a.aim.is_none_or(|aim| reached(&aim.waypoint)) {
             // Where the field has a gap (a tile just swapped) the agent holds its course.
-            if let Some(aim) = field.aim(mesh, poly, a.pos, goal, polys, steps) {
+            if let Some(aim) = field.aim(mesh, poly, a.pos, goal, !held_up(a), polys, steps) {
                 a.aim = Some(aim);
             }
         }
     }
     let to_goal = a.in_sight || a.aim.is_some_and(|aim| aim.at_goal);
-    let there = to_goal && d <= a.params.arrive_radius_m;
+    let there =
+        (to_goal || a.aim.is_some_and(|aim| aim.goal_next)) && d <= a.params.arrive_radius_m;
     if std::mem::take(&mut a.goal_moved) && !there {
         a.arrived_sent = false;
     }
@@ -1836,7 +1945,7 @@ fn steer_by_field(
         start_link(a, id, mesh, (link, kind, reverse), Some(land));
         return;
     }
-    a.pref_vel = toward(a, next.pos, false);
+    a.pref_vel = out_of(a, next.pos, aim.goal_next.then_some(goal));
 }
 
 fn refresh_walls(a: &mut CrowdAgent, mesh: &NavMesh, tau_o: f32) {

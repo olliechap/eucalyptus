@@ -49,6 +49,8 @@ at any number of threads, so replays hold.
 
 Good to know:
 
+- An agent brakes in time for its goal at any speed. That holds for a `Direct` target too, so do not hand a fast
+  runner the corners of a way one after another as `Direct` targets: it would slow down at each. Use `Point`.
 - An agent that follows a shared map has no path of its own: `CrowdAgent::corridor` is `None`.
 - When the player jumps or stands on something with no navmesh, the horde heads for where they left
   the ground, and nobody arrives until they are back.

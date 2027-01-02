@@ -2024,19 +2024,105 @@ of the neighbours too. First measure both in the engine, over 20 starts for each
 `measure_trees_in_the_navmesh`. Then: choose the sides again, by what the neighbours alone leave, when the first
 choice leaves no way; and let avoidance know what can be reached, or let an agent brake harder than it speeds up. To
 settle: which of the two, what it does to how a walk looks, and a limit on the mean of 20 starts. Not dearer than 5 %
-in `bench_crowd_1000`.
+in `bench_crowd_1000`. Among walls and mud, 362 of 64,000 agents with a path of their own never got within 3 m of
+their goal in 40 s, before NAV-35, 36 and 38: `measure_a_press_at_the_mud` counts them.
 
 ### NAV-33 Short cuts keep off dear ground
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | NAV-30 | todo |
+| P5 | S | NAV-30 | review |
 
-**Scope.** Outline, filed by `reviews/nav30-review.md`; expand before starting. `PathCorridor::optimise_visibility`
-takes a straight line when nothing blocks it, and does not look at what the ground on it costs. So an agent of a
-`Crowd` with a path of its own can walk through mud that its search went round. Found by reading: show it in a test
-first. A short cut then counts only if it does not cost more than the way it replaces, as `cut_across` does since
-NAV-30. To settle: whether the followers of a flow field do the same when they see their goal.
+**Why.** `PathCorridor::optimise_visibility` takes a straight line when nothing blocks it, and does not look at what
+the ground on it costs. So an agent of a `Crowd` with a path of its own walks through mud that its search went round.
+On random floors with mud at five times the cost, a quarter of the walks cost over 1.15 times their plan, and a few
+agents stood at a corner of the mud for ever.
+
+**What.** All in `euc_nav/src/path.rs`.
+
+1. **One measure.** What a way costs is its metres, height included, times the cost of the ground there, over the
+   polygons that it crosses in order. Along an edge that several of them share, it is on the cheapest, however many
+   polygons of the corridor lie between. A part of the way that ends on a polygon or its edge may run up to 0.02 m
+   beside it; one that leaves it may not.
+2. **No dearer.** One function says it for all three rules below: the new way costs at most 1.001 times the old one,
+   and at most 0.05 more. The second limit is for long ways: a thousandth of a kilometre is a metre.
+3. **The line at sight** (`optimise_visibility`). It is taken when all its ground is as cheap as the cheapest that it
+   replaces; that needs no measuring. Otherwise it is taken when it is no dearer than the string-pulled way that it
+   replaces, up to the same point.
+4. **The start of the corridor** (`merge_start`). An agent that touches a later polygon of its way drops what lies
+   between. When something dropped is cheaper than what it enters, both ways are priced, up to the goal or the next
+   link's start, and the jump is made only when it is no dearer. Otherwise the polygons that it went through are put
+   in front of the old way.
+5. **The cut past a corner** (`cut_across`, NAV-30) is made when it is no dearer, up to the same end. This takes the
+   place of "shorter, and over no dearer ground". A tie is cut, since it leaves the shorter corridor.
+
+On ground of one cost, 3 and 4 never measure and do what they did before. 5 differs there by ties only.
+
+**Tests.** In `euc_nav_build/tests/narrow.rs`.
+
+| Test | What must hold | By hand, must fail |
+|---|---|---|
+| `a_short_cut_keeps_off_dear_ground` | Mud between the start and the goal, tiles of 16 and 32 m: one agent, and 40 followers of a field, all get there and are never 0.8 m deep in it. Followers on the 32 m tile are left out (NAV-35) | The old line at sight |
+| `a_walk_costs_what_its_plan_does` | 12 floors with 8 patches of mud, lone agents at 1.5 and 3.5 m/s: everyone arrives, at most 1 walk in 30 costs over 1.15 times its plan, none over 2, the mean is at most 1, and a corridor never holds over 6 polygons more than its plan | The old `path.rs` |
+| `a_short_cut_over_dear_ground_is_taken_where_it_pays` | A way round mud, then the line over it: taken where the mud costs 1.2, not where it costs 5 | A ban on any dear ground |
+| `grazing_the_mud_of_the_goal_does_not_lead_through_it` | Two walks along the edge of the mud that their goal lies in: at most 1.1 times the plan | Step 4; the look at later polygons in step 1 |
+| `a_way_round_mud_keeps_its_link` | The way goes round a mud to a link that starts in it. The agent grazes the mud, and the corridor still has the link, in its direction, until the agent takes it. It gets to the goal | A jump past the polygon where the link starts |
+| `many_ways_only_get_shorter`, `a_corner_is_left_behind`, `a_cut_keeps_off_dear_ground` (there) | As they are | - |
+
+**Measurement.** Walked cost against planned cost on the random floors, old and new: median, 90 %, 99 %, worst, and
+how many never arrive. At 1.5 and 3.5 m/s, with 30 and 60 ticks a second, over several seeds of which only one was
+used to tune. `bench_crowd_1000` with paths of their own, before and after in turn: at most 5 % more.
+
+**The rest.** The module spec's Implementation status and `progress.md`. In `docs/guide/navigation-3d.md`, one
+sentence: agents go round ground that costs more, except where the way over it costs less.
+
+**Limits.**
+- An agent passes a corner a little too wide and pays for some mud there: about 1 walk in 250 costs over 1.15 times
+  its plan.
+- At 7 m/s an agent ran past its goal and came back, mud or not. NAV-36 mends that.
+- A crowd that keeps clear of each other pushes its members into mud. Avoidance knows walls, not costs.
+
+**Not in it.** Flow fields. The search's own way, which goes by the middles of the edges between polygons. Costs in
+avoidance. New settings.
+
+**Built, and what differs.** As written, with these points.
+
+- **How the first draft fell short.** It had steps 3 and 5 only, and some agents still swung at a corner of the mud for
+  ever, or went straight through the mud that their goal lay in. Two causes: `merge_start` jumped to the last polygon
+  of its way that the agent touched (step 4), and the cost looked one polygon ahead for cheaper ground, so that a way
+  along the edge of two polygons of mud counted as mud (step 1). A cut asked for in `Crowd::steer` near a corner hid
+  the first, and is not needed.
+- **Step 1 looks up to eight polygons further on,** and not past a polygon that lies over 1 m above or below the way:
+  that one is on another storey. It does not stop at the first polygon that the way has left behind. With that rule one
+  walk went round mud that lay beside a road and paid 2.4 times its plan.
+- **The way put back in front** in step 4 starts at the last polygon that the agent reached in its turn, so an agent
+  that steps in and out of the mud never walks a loop.
+- **`a_way_round_mud_keeps_its_link`** guards the link. It does not tell step 4 from the old jump: in 1,034 walks over
+  random mud to a link's start, both gave the same costs. The search goes into the mud by a nearer edge there.
+- **Followers go straight only over the cheapest ground that their filter allows anywhere** (`sees`), not the cheapest on
+  the map. With a road at 0.5 they never go straight over plain ground. That is safe, and as it was.
+- **By hand**, each fails its test: the old `path.rs` (the first two), step 4 left out, and the look at later polygons
+  cut to one (both `grazing_the_mud...`).
+
+Walked cost against planned cost, lone agents on floors of 48 by 48 m with 8 patches of mud at five times the cost, tiles
+of 16 and 48 m, 30 and 60 ticks a second. Seed 5 was used to tune, 11 and 23 were not.
+
+| | Walks | Never there | Over 1.15 | Mean | 99 % | Worst |
+|---|---|---|---|---|---|---|
+| Before, 1.5 m/s, seed 11 | 2,942 | 24 | 952 | 1.24 | 2.81 | 3.30 |
+| Before, 3.5 m/s, seed 11 | 2,942 | 4 | 912 | 1.23 | 2.80 | 3.25 |
+| After, 1.5 m/s, seed 11 | 2,942 | 0 | 6 | 0.98 | 1.01 | 1.56 |
+| After, 3.5 m/s, seed 11 | 2,942 | 0 | 16 | 0.99 | 1.11 | 1.64 |
+| After, both, seeds 5, 11 and 23 | 17,736 | 0 | 72 | 0.99 | 1.15 | 2.23 |
+
+The worst is no fault of the walk: the search's own way runs 0.06 m inside the mud there, and the plan is counted with
+0.1 m to spare. On the floors of `a_short_cut_keeps_off_dear_ground` an agent is never over 0.06 m deep in the mud, where
+the old code went 1.9 m deep and more. At 7 m/s two walks in three are over 1.15, and 875 of 1,471 where the mud costs
+nothing extra: NAV-36.
+
+`bench_crowd_1000` with paths of their own, before and after in turn: 3.86 and 3.88 ms (means of 10 before the second
+review), 3.91 and 3.99 ms (means of 6 after it, with one slow run). Reviews: `reviews/nav33-review.md` and
+`reviews/nav33-review2.md`.
 
 ### NAV-34 No floor inside a solid
 
@@ -2054,6 +2140,265 @@ gives its triangles, or islands that no start point reaches are left out of the 
 room with a door and a cellar with stairs keep their floors. No golden moves, or each one that does is named.
 
 **Not in it.** Obstacles: they are cut out whatever the ground does.
+
+### NAV-35 Out of dear ground by the short way
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | NAV-33 | review |
+
+**Why.** A follower of a flow field that stands just inside a large mud polygon was led on through it, or went to and
+fro at its edge for ever: 50 of 6,400 followers on random floors, with avoidance off. There are two causes.
+`FlowField::hop` counted from the agent to the middle of each edge between polygons, and the middle of a long edge can
+be far off, at the mud's price. And the field counts by the middles while the agent walks by the corners, so the field
+could lead out to the road and straight back through the same mud.
+
+**What.**
+
+1. **Show both faults in tests first,** on the old code.
+2. **Count to where the agent would cross** (`hop`). For the polygon that the agent stands on, and into cheaper ground
+   only: the smaller of the old price, and the way to the nearest point of the edge at this ground's price and from
+   there to its middle at the cheaper one. The field itself does not change, and the edge's ends are read from the
+   mesh.
+3. **Cut a way that comes back** (`aim`). When the first step leaves dearer ground, the cut of NAV-33 is asked for
+   over the look ahead, up to its end or the next link's start. It is one function for both, `cut_back` in `path.rs`.
+   It also takes out a loop that comes back to the first polygon itself.
+
+On ground of one cost nothing changes.
+
+**Tests.** In `euc_nav_build/tests/narrow.rs`.
+
+| Test | What must hold | By hand, must fail |
+|---|---|---|
+| `a_short_cut_keeps_off_dear_ground` (there) | With 40 followers on the 32 m tile too | Step 2 left out |
+| `followers_keep_to_the_edge_of_the_mud_they_graze` | Followers set 0.02, 0.1 and 0.5 m inside each side of a large mud polygon arrive, and are never over 0.8 m deeper than they began | Step 2 left out |
+| `no_follower_goes_to_and_fro` | Four small floors on which followers swung for ever, two for each cause: all arrive | Step 2 left out; step 3 left out |
+| The flow field's own tests, `the_crowd_steps_the_same_at_any_worker_count` | As they are | - |
+
+`bench_crowd_1000` on a shared field: at most 5 % more. A golden with followers in it that moves is a stop: say which.
+
+**Not in it.** How the search and the field cross polygons on their way, which is by the middles of the edges.
+Splitting large polygons in the bake. Avoidance that knows costs.
+
+**Built, and what differs.** As written, with these points.
+
+- **Two causes, not one.** The outline knew the first only. With both steps 0 of 6,400 followers are stuck, 50 before.
+  Step 2 alone leaves 32, step 3 alone 11. That is 40 random maps with 40 followers each, four pairs of seed and
+  speed, `CrowdLod::None`. Four fresh pairs: 0. With avoidance on: 0.
+- **It did not merge alone.** Over the same 6,400 walks, by the mesh's own areas, the followers' sum was 226,064 before
+  and 226,969 after: 100 walks dearer by over 1.15, 81 cheaper, the worst 2.83. The agents took the right way, but
+  walked along just inside the edge of the mud. NAV-38 takes the sum to 211,989, and both merge together.
+- **Walked against planned cost** is 1.003 to 1.006 in the mean. The plan has the same fault at the mud's edge, so
+  this does not show it.
+- **Own paths share `cut_back`** and with it the case of a loop. NAV-33's floors, seed 11, 1,600 walks: none changed.
+- **By hand**, all three tests fail on the old code and with step 2 left out, and `no_follower_goes_to_and_fro` with
+  step 3 left out.
+- **Bench:** with NAV-38, where its figures are.
+
+Review: `reviews/nav35-review.md`.
+
+### NAV-36 A fast agent brakes in time for its goal
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | NAV-30 | review |
+
+**Why.** `toward` in `crowd.rs` slows an agent down over the last two radii before its goal, 0.8 m by default,
+whatever its speed. With 10 m/s² an agent at 7 m/s needs 2.45 m to stop. So it runs 1.74 m past its goal and comes
+back, and at 10 m/s 4.33 m. On bare floors, 875 of 1,471 walks at 7 m/s were over 1.15 times as long as their plan.
+
+**What.**
+
+1. **Show it in a test first.**
+2. **The speed before a goal** is also at most what the agent can still brake from: the root of 2 x 0.8 x its
+   acceleration x the distance that is left. The smaller of this and today's rule counts, so a slow agent walks as
+   before. It holds for a path's goal, a `Direct` target and a follower's goal, which all go through `toward`.
+3. **A goal that runs away** is braked for less: its speed away from the agent is added to the root. Each agent keeps
+   how fast its point goal moves (`GoalPace`): how far it went since it was last seen to move, over that time. It is
+   nothing when the goal had stood for over 1.05 s, when it went faster than twice the agent, and when it has not
+   moved for the longer of 0.25 s and 1.5 times its last interval.
+
+**Tests.** In `euc_nav_build/tests/goals.rs`, at 30 and 60 ticks a second.
+
+| Test | What must hold | By hand, must fail |
+|---|---|---|
+| `a_fast_agent_stops_at_its_goal` | At 1.5, 3.5, 7 and 10 m/s, by a path, straight at it and on a shared field: nobody gets over 0.1 m past the arrive radius, and the walk is at most 1.03 times the way | The old rule |
+| `a_chaser_keeps_up_with_what_it_chases` | A goal that runs round a circle, set every tick, every 6, 2 and 14 in turn, and every 60: the gap is at most 0.1 m more than by the old rule, as a figure for each case. When the goal stands, the chaser comes to it | The goal's speed left out; the 0.25 s left out |
+| `a_goal_that_ran_and_stands_is_braked_for` | Nobody runs past a goal that stood still in time | The speed is never forgotten |
+
+At 1.5 and 3.5 m/s a crowd walks bit for bit as before at the default acceleration. The random floors of NAV-33 at 7
+m/s, before and after, are written down. `bench_crowd_1000`: at most 5 % more.
+
+**Limits.**
+- A goal that stops dead is run past by who is close behind it, as before.
+- A goal that the game sets less often than about once a second is braked for as if it stood each time.
+- A way given corner by corner as `Direct` targets is braked for at each corner. Use a path.
+
+**Not in it.** Braking before corners (NAV-37).
+
+**Built, and what differs.** As written, with these points.
+
+- **The first draft of step 3** ran after a goal at full speed only from farther off than it could brake from. That
+  made a chaser hang back: 1.46 m behind a goal at 5 m/s where it had been 0.50 m, and 2.42 m behind one at 6.5 m/s
+  where it had been 0.64 m. With the goal's own speed every gap is the old one to about 0.01 m, also when the game
+  sets the goal after 2 and 14 ticks in turn, or once a second.
+- **On a bare line of 30 m,** before: 1.74 m past the goal and 1.17 times the way at 7 m/s, 4.33 m and 1.80 times at 10
+  m/s. Now nobody gets past the arrive radius, at 1.002 times the way.
+- **At 1.5 and 3.5 m/s** crowds of 20 and of 60 agents walk bit for bit as before, at 30 and 60 ticks a second.
+- **The random floors of NAV-33 at 7 m/s,** seed 11, 30 and 60 ticks: 982 and 959 of 1,471 walks were over 1.15 times
+  their plan, now 161 and 158; the mean went from 1.31 to 1.06, and nobody is stuck. Taken before the 1.05 s and the
+  0.25 s of step 3. What is left is corners taken wide: a wall's end costs 1.19 times the way at 7 m/s and 1.49 at 10
+  (NAV-37).
+- **A goal that stops dead while it is chased** is run past as before: 0.78 m at 7 m/s behind a goal at 6.5 m/s.
+- **By hand** the old rule fails the first test, the goal's speed left out the second, and a speed that is never
+  forgotten the third.
+
+`bench_crowd_1000`: with NAV-38. Review: `reviews/nav36-review.md`.
+
+### NAV-37 A fast agent slows down for a corner
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | NAV-35, NAV-36, NAV-38 | todo |
+
+**Scope.** Outline, filed by `reviews/nav36-review.md`; expand before starting. An agent goes to each corner of its
+way at full speed and turns there. At 7 m/s and 10 m/s² it goes up to 3 m wide: 161 of 1,471 walks on random floors
+are over 1.15 times their plan, and a wall's end costs 1.19 times the way, 1.49 at 10 m/s. A model of one corner says
+that slowing down to 3.5 m/s is shorter and no slower. To settle: the speed for a corner, by its angle, the
+acceleration and how wide is allowed; two corners close together; followers, who know only their next corner; what it
+does in a press at a door; the step out of dear ground (NAV-38), which is a sharp corner too: a strip of road 0.1 m
+wide is run over by 0.6 m at 3.5 m/s, and a follower at 7 m/s whose goal lies to the side of the edge ran 2.1 m wide.
+Nothing changes at 3.5 m/s and the default acceleration. Measure the time to the goal beside the way, and not the way
+alone.
+
+### NAV-38 An agent in dear ground steps out first
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | NAV-35 | review |
+
+**Why.** An agent just inside the edge of dear ground went straight to the next corner of its way. When that corner
+lies on the same edge, it walked along inside the mud to it: 15 m from 0.1 m inside, which cost 103 where stepping out
+first costs 43. Agents with a path of their own and followers of a field both did it. The prices disagreed too:
+`FlowField::hop` counted a step out that nobody walked, and `way_cost` counted the walk inside.
+
+**What.**
+
+1. **Show it in a test first,** for both kinds of agent.
+2. **One function for the first stretch** (`step_out` in `path.rs`). When the agent's polygon is dearer than the next
+   one, and the step between them is no link: the nearest point of their shared edge, if going there and then on to
+   the next corner costs less than going straight to that corner.
+3. **Both steer by it:** `steer` and `aim`, for followers after the cut of NAV-35. The aim is 0.1 m past the edge, so
+   that the agent crosses it and does not stop beside it. Where the cheap ground is narrower than that, the agent aims
+   again once it is on it. Nobody steps out within the arrive radius of its goal, and who steps out just before its
+   goal already brakes for it. An agent that is held up by others does not step out: one that has gone at under
+   half the speed it wants for the longer of 0.3 s and three quarters of its speed over its acceleration. It goes
+   straight to its corner. A press gets loose by those who go round it on the mud.
+4. **All are priced by it:** `way_cost` counts the same first stretch and pulls the string again from there, so that
+   `merge_start`, `cut_back` and the line at sight compare what is walked.
+5. **The search's first step** (`Search::expand`) is priced as in `hop`: out of dear ground by the nearest point of
+   the edge and then along it, or to its middle, whichever is cheaper. The cost that `find_path` and `PathCostQuery`
+   give from a start in dear ground falls by this.
+6. **In `cost_along`** the way stays on its own polygon while it lasts, and a later one that is cheaper gives the end
+   and the price only. It looks 8 polygons past the furthest that it has touched.
+
+On ground of one cost nothing changes.
+
+**Tests.** In `euc_nav_build/tests/narrow.rs`. Each for an agent with its own path and for a follower.
+
+| Test | What must hold | By hand, must fail |
+|---|---|---|
+| `an_agent_steps_out_of_the_mud_first` | The mud of NAV-35 and the goal (29, 6), by the mesh's own areas, without an allowance at the edge. From (10.10, 5) the walk costs at most 50, from (10.50, 5) 52, from (12, 19.90) 31, from (20, 19.50) 24. An own path walks at most 0.5 m more in the mud than it stood deep in it, a follower 0.4 m and 0.8 m for each corner that it passes. Either comes into the mud again at most once a corner, an own path no deeper than 0.1 m, a follower 0.35 m. At 1.5 and 3.5 m/s, 30 and 60 ticks a second | The step out left out; the search's first step left out |
+| `a_slow_starter_steps_out_of_the_mud` | From (10.50, 5) at 3.5 m/s with 2 m/s²: the walk costs at most 55, with at most 0.65 m in the mud, a follower 1.1 m | 0.3 s for everybody |
+| `a_step_out_brakes_for_the_goal_behind_it` | At 7 m/s, with the goal 0.6 m past the edge: under 0.5 m past it, and it arrives. For an own path and a follower | The braking left out |
+| `mud_is_crossed_where_that_pays` | Narrow mud, the agent just inside its far side from the goal: it goes through. Ground that costs 1.2: it leaves on its straight way | A step out without a price |
+| `no_follower_goes_to_and_fro` (there) | As it is | The aim on the edge, and not past it |
+| `a_walk_costs_what_its_plan_does`, `grazing_the_mud_of_the_goal_does_not_lead_through_it`, `a_way_round_mud_keeps_its_link` (there) | As they are | - |
+
+**Measurement.** On the random floors of NAV-33 and NAV-35, by the mesh's own areas: the walked cost of each agent
+after against before, as sums, with how many are over 1.15 times dearer or cheaper. The sum must fall for both kinds
+and nobody is stuck. The same with walls on the floors, with avoidance off and on. `bench_crowd_1000` with own paths
+and on a field: at most 5 % more.
+
+**Limits.**
+- A follower cuts each corner of the mud that it passes, by up to 0.3 m and for up to 1 m. The field counts by the
+  middles of the edges and leads over the corner. It did so before.
+- A strip of cheap ground that is narrower than an agent needs to stop, 0.6 m at 3.5 m/s, is run over (NAV-37).
+- A game that walks a pawn by `PathCorridor::corners` itself gets no step out. Only `Crowd` does it.
+
+**Not in it.** The search's and the field's way by the middles of the edges, after the first step. The best angle at
+which to leave: straight out is within a few hundredths of it at a cost of 5. Avoidance that knows costs. Slowing down
+for the turn (NAV-37).
+
+**Built, and what differs.** As written, with these points.
+
+- **No exemption at the edge.** The outline had 0.02 m within which an agent counts as out. It would have stayed in
+  the mud there. The gain goes to nothing at the edge by itself.
+- **The search's first step** was not in the outline. Without it an own path from (20, 19.50) costs 28.2, where the
+  best way is about 20. `NavHierarchy` searches from each of its nodes, so its costs fall by this at each node in dear
+  ground.
+- **Who is held up does not step out.** This was not in the outline either. With walls, mud and avoidance on, the step
+  out made more jams: in a narrow gap the agents that were pushed on to the mud all turned back to the road and stood
+  against those who came the other way. 40 agents at 3.5 m/s on each of 40 maps a seed; a jam is an agent that never
+  came within 3 m of its goal in 40 s:
+
+| | Seeds | Walks | NAV-33 | Now | Difference a seed, standard error |
+|---|---|---|---|---|---|
+| Own paths, without this rule | 1 to 40 | 64,000 | 362 | 532 | +4.25, 1.07 |
+| Own paths | 1 to 40 | 64,000 | 362 | 331 | -0.78, 0.82 |
+| Followers | 1 to 20 | 32,000 | 220 | 245 | +1.25, 1.29 |
+| Followers | 1 to 40 | 64,000 | 383 | 439 | +1.40, 0.90 |
+
+  The last row is within two standard errors, so it shows no harm, but it does not rule a small one out.
+
+  Over 20 of these seeds, own paths: 181 on NAV-33, 181 with NAV-36 and with NAV-35, 172 with the prices of this
+  package only, 255 with its steering too. Seeds 21 to 40 were not used to choose the rule. Without the 0.3 s there
+  were fewer jams still, 137, but a follower with avoidance off went to and fro for ever, and a walk from rest cost
+  more. A single press is too chaotic for a test, so `measure_a_press_at_the_mud` prints the figures and asserts
+  nothing (`EUC_SEEDS=40`, with `--ignored`).
+- **Followers cut the mud's corners** and so have their own limits in the test: 0.85 to 1.02 m in the mud for each
+  corner, 0.05 to 0.29 m deep. Own paths are at most 0.12 m over the way out, and come in again at most 0.04 m deep.
+
+| Start | Best way, about | Own path | Follower |
+|---|---|---|---|
+| (10.10, 5) | 43 | 43.3 to 43.8 | 47.7 to 49.4 |
+| (10.50, 5) | 45 | 45.0 to 46.1 | 49.9 to 51.8 |
+| (12, 19.90) | 26 | 26.3 to 26.6 | 29.2 to 30.1 |
+| (20, 19.50) | 20 | 20.3 to 21.0 | 23.1 to 23.8 |
+
+  Random floors of 48 m with 8 patches of mud, avoidance off, by the mesh's own areas. "Before" is NAV-33. Who was
+  stuck before is not in the sums. The first two rows were taken before the rule for who is held up, the braking for a
+  goal behind the edge and the arriving from the mud; the others on the code with them.
+
+| | Walks | Sum before | Sum now | Stuck before, now |
+|---|---|---|---|---|
+| Followers, four pairs of seed and speed | 6,400 | 226,064 | 211,989 | 50, 0 |
+| Own paths, 3.5 m/s, seeds 5, 11 and 23 | 4,800 | 170,259 | 163,801 | 0, 0 |
+| Followers, seed 23 | 1,600 | 56,115 | 53,175 | 6, 0 |
+| Own paths, seed 23 | 1,600 | 54,806 | 52,742 | 0, 0 |
+| Followers, 12 boxes as well, seed 5 | 1,600 | 56,118 | 54,542 | 1, 0 |
+| Own paths, 12 boxes as well, seed 5 | 1,600 | 53,246 | 51,421 | 0, 0 |
+
+  In the first row 614 walks are over 1.15 times cheaper and 13 dearer, in the second 305 and 6. With NAV-35 alone the
+  first row's sum was 226,969.
+- **The two worst walks.** A follower, 23.7 to 42.6: the field counts by the middles of the edges and prices the cheap
+  way, a strip between two muds, too high. Before, a long edge's middle priced the bad way out by luck. An own path,
+  26.7 to 42.8: two muds lie 0.1 m apart, and the agent steps out into the strip at 3.5 m/s and runs 0.6 m into the
+  other.
+- **A step out brakes for a goal behind it.** At 7 m/s, with the goal 0.6 m past the edge, 0.05 m past it at most;
+  1.80 and 1.84 m with the braking left out. A follower whose goal lies well to the side still ran 2.1 m wide
+  (NAV-37).
+- **Time to the goal,** median, before and after: followers 7.83 and 7.96 s, with boxes 8.07 and 8.12; own paths 7.76
+  and 7.83, with boxes 7.71 and 7.78.
+- **By hand** each control in the table fails its test. The narrow mud alone did not show a step out without a price,
+  so the ground at 1.2 was added.
+- **`bench_crowd_1000`,** 10 runs in turn, against the state before NAV-33, NAV-35, NAV-36 and NAV-38: a shared field
+  on one thread 3.078 and 3.127 ms (+1.6 %), own paths 3.913 and 3.979 ms (+1.7 %). On all threads the runs spread by
+  0.4 ms and more, too much to compare.
+- **A slow starter.** With 0.3 s for everybody an agent with 2 m/s² counted as held up while it set off: 0.77 m in the
+  mud for an own path and 1.21 m for a follower, now 0.53 and 0.98 m.
+
+Reviews: `reviews/nav38-review.md` and `reviews/nav38-review2.md`.
 
 ## Module rules for implementers
 

@@ -480,9 +480,9 @@ impl Search {
     }
 
     fn expand(&mut self, mesh: &NavMesh, node: u32) {
-        let (cur, pos, g0) = {
+        let (cur, pos, g0, parent) = {
             let n = &self.nodes[node as usize];
-            (n.poly, n.pos, n.g)
+            (n.poly, n.pos, n.g, n.parent)
         };
         let Some((slot, tile, pi)) = mesh.resolve_slot(cur) else {
             return;
@@ -521,7 +521,16 @@ impl Search {
                 }
                 None => {
                     let mid = (c.a + c.b) * 0.5 + off;
-                    (mid, (mid - pos).length() * cost_here)
+                    let mut step = (mid - pos).length() * cost_here;
+                    // From the start and out of dear ground: by the nearest point of the edge, and
+                    // then along it, as the agent will walk (NAV-38).
+                    let there = self.filter.cost(to_area);
+                    if parent == u32::MAX && there < cost_here {
+                        let near = closest_on_segment(c.a + off, c.b + off, pos).0;
+                        step = step
+                            .min((near - pos).length() * cost_here + (mid - near).length() * there);
+                    }
+                    (mid, step)
                 }
             };
             let mut g = g0 + step;
@@ -943,6 +952,211 @@ fn funnel(start: Vec3, portals: &[(Vec3, Vec3)]) -> Vec<Vec3> {
     points
 }
 
+/// Whether a way that costs `new` may take the place of one that costs `old`: a thousandth more, and at
+/// most 0.05 m of plain ground, counts as the same.
+fn no_dearer(new: f32, old: f32) -> bool {
+    new <= (1.001 * old).min(old + 0.05)
+}
+
+/// How near to a polygon's edge counts as on it, where a way's cost is measured: a way round dear ground
+/// runs along its edge, and an agent walks it a little on the wrong side.
+const EDGE_M: f32 = 0.02;
+
+/// How far the segment from `a` to `b` stays over a polygon from `at` on, both as parts of it; `None`
+/// where it is not over it at `at`. Only a segment that ends on the polygon or its edge may run beside
+/// it: one that leaves it slowly would else count as over it for long.
+fn stays_over(a: Vec3, b: Vec3, at: f32, pts: &[Vec3]) -> Option<f32> {
+    let mut to = 1.0f32;
+    for k in 0..pts.len() {
+        let (p, q) = (pts[k], pts[(k + 1) % pts.len()]);
+        let long = dist_xz(p, q).max(1e-6);
+        let (from_a, from_b) = (side(p, q, a) / long, side(p, q, b) / long);
+        let leaves = from_b < -EDGE_M;
+        let from_here = from_a + (from_b - from_a) * at;
+        if from_here < if leaves { 0.0 } else { -EDGE_M } {
+            return None;
+        }
+        if leaves {
+            to = to.min(from_a / (from_a - from_b));
+        }
+    }
+    Some(to.max(at))
+}
+
+/// What the way through `points` costs over `polys`, which it crosses in order: its metres, height
+/// included, each times the cost of the ground there. Along an edge that several of them share it is on
+/// the cheapest.
+fn cost_along(
+    mesh: &NavMesh,
+    frame: WorldPos,
+    polys: &[PolyRef],
+    points: &[Vec3],
+    filter: &QueryFilter,
+) -> f32 {
+    /// How many polygons further on it looks for cheaper ground.
+    const LOOK_POLYS: usize = 8;
+    /// A way further above or below a polygon than this is on another storey.
+    const STOREY_M: f32 = 1.0;
+    // How far the segment stays over a polygon, and what its ground costs.
+    let over = |poly: &PolyRef, a: Vec3, b: Vec3, at: f32| -> Option<(f32, f32)> {
+        let mut pts = [Vec3::ZERO; 6];
+        let (_, tile, pi) = mesh.resolve_slot(*poly)?;
+        let n = tile.poly_points_into(pi, tile.origin().relative_to(frame), &mut pts);
+        let to = stays_over(a, b, at, &pts[..n])?;
+        let y = a.y + (b.y - a.y) * at;
+        let (low, high) = (pts[..n].iter()).fold((f32::MAX, f32::MIN), |(low, high), p| {
+            (low.min(p.y), high.max(p.y))
+        });
+        if y < low - STOREY_M || y > high + STOREY_M {
+            return None;
+        }
+        Some((to, filter.cost(tile.polys[pi].area)))
+    };
+    // The polygon that the way is on in its turn, and the furthest that it has touched.
+    let (mut sum, mut k, mut far) = (0.0, 0, 0);
+    for pair in points.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        let long = (b - a).length();
+        let mut at = 0.0f32;
+        while at < 1.0 {
+            let own = over(&polys[k], a, b, at);
+            let (mut to, mut cost) = own.unwrap_or((at, f32::INFINITY));
+            // A later polygon that the way is over too, by more than its edge's width. Those between
+            // may lie behind already: the way was on their edge.
+            for (m, poly) in polys
+                .iter()
+                .enumerate()
+                .take(far.max(k) + LOOK_POLYS + 1)
+                .skip(k + 1)
+            {
+                let Some((end, then)) = over(poly, a, b, at) else {
+                    continue;
+                };
+                if then < cost && (end >= 1.0 || (end - at) * long > 4.0 * EDGE_M) {
+                    (far, to, cost) = (m, end, then);
+                }
+            }
+            if to <= at {
+                if k + 1 < polys.len() {
+                    k += 1;
+                    continue;
+                }
+                // Off the end by a rounding error: the last polygon has what is left.
+                (to, cost) = (1.0, filter.cost(mesh.area_at(polys[k])));
+            }
+            sum += (to - at) * long * cost;
+            at = to;
+        }
+    }
+    sum
+}
+
+/// How far past the edge of dear ground an agent aims that steps out of it, so that it crosses the edge
+/// and does not stop beside it, in metres.
+const STEP_PAST_M: f32 = 0.1;
+
+/// Where an agent at `pos` steps out of dear ground first, when its way leads from the polygon `here` over
+/// the edge to the cheaper `next`, and that costs less than to go straight to `corner`, the next one of its
+/// way (NAV-38). The point nearest to it on that edge, relative to `pos`, and which way is out.
+fn step_out(
+    mesh: &NavMesh,
+    pos: WorldPos,
+    (here, next): (PolyRef, PolyRef),
+    corner: Vec3,
+    filter: &QueryFilter,
+) -> Option<(Vec3, Vec3)> {
+    let (dear, cheap) = (
+        filter.cost(mesh.area_at(here)),
+        filter.cost(mesh.area_at(next)),
+    );
+    if cheap >= dear {
+        return None;
+    }
+    let (left, right) = portal(mesh, pos, here, next)?;
+    let along = left - right;
+    let out = Vec3::new(-along.z, 0.0, along.x) * (1.0 / dist_xz(left, right).max(1e-6));
+    let near = closest_on_segment(left, right, Vec3::ZERO).0;
+    // How much of the straight leg is on this ground.
+    let (edge, end) = (left.dot(out), corner.dot(out));
+    let inside = if end > edge {
+        (edge / end).max(0.0)
+    } else {
+        1.0
+    };
+    let straight = corner.length() * (inside * dear + (1.0 - inside) * cheap);
+    let first = near.length() * dear + (corner - near).length() * cheap;
+    (first < straight).then_some((near, out))
+}
+
+/// Where an agent at `pos` heads for, whose way over `polys` has its next corner at `corner`: out of dear
+/// ground first, where that costs less. `None` where it goes straight to the corner.
+pub(crate) fn steps_out_to(
+    mesh: &NavMesh,
+    pos: WorldPos,
+    polys: &[PolyRef],
+    steps: &[CorridorStep],
+    corner: WorldPos,
+    filter: &QueryFilter,
+) -> Option<WorldPos> {
+    let ([here, next, ..], Some(CorridorStep::Portal)) = (polys, steps.first()) else {
+        return None;
+    };
+    let (near, out) = step_out(mesh, pos, (*here, *next), corner.relative_to(pos), filter)?;
+    Some(pos.offset(near + out * STEP_PAST_M))
+}
+
+/// What the way from `pos` to `end` costs over `polys` as an agent walks it: string-pulled, and out of
+/// dear ground first where that costs less.
+fn way_cost(
+    mesh: &NavMesh,
+    pos: WorldPos,
+    polys: &[PolyRef],
+    end: WorldPos,
+    filter: &QueryFilter,
+) -> f32 {
+    let steps = vec![CorridorStep::Portal; polys.len() - 1];
+    let end = end.relative_to(pos);
+    let way = straight_path(mesh, pos, polys, &steps, Vec3::ZERO, end, usize::MAX);
+    let mut way: Vec<Vec3> = way.iter().map(|w| w.pos.relative_to(pos)).collect();
+    if let ([here, next, ..], Some(corner)) = (polys, way.get(1))
+        && let Some((near, _)) = step_out(mesh, pos, (*here, *next), *corner, filter)
+    {
+        let on = straight_path(mesh, pos, &polys[1..], &steps[1..], near, end, usize::MAX);
+        way.truncate(1);
+        way.extend(on.iter().map(|w| w.pos.relative_to(pos)));
+    }
+    cost_along(mesh, pos, polys, &way, filter)
+}
+
+/// Where the way from `pos` on the first of `polys` comes back to that polygon, or to one that borders
+/// it, leaves out what lies between if that costs no more up to `end`, on the polygon before `limit`.
+pub(crate) fn cut_back(
+    mesh: &NavMesh,
+    pos: WorldPos,
+    polys: &mut Vec<PolyRef>,
+    steps: &mut Vec<CorridorStep>,
+    (limit, end): (usize, WorldPos),
+    filter: &QueryFilter,
+) {
+    /// How many polygons of the way it looks at.
+    const CUT_POLYS: usize = 8;
+    let mut whole = None;
+    for k in (2..limit.min(CUT_POLYS)).rev() {
+        // The first polygon stays, unless this is the same one.
+        let first = usize::from(polys[k] != polys[0]);
+        if first == 1 && portal(mesh, pos, polys[0], polys[k]).is_none() {
+            continue;
+        }
+        let cut = [&polys[..first], &polys[k..limit]].concat();
+        let whole = *whole.get_or_insert_with(|| way_cost(mesh, pos, &polys[..limit], end, filter));
+        if no_dearer(way_cost(mesh, pos, &cut, end, filter), whole) {
+            polys.drain(first..k);
+            steps.drain(first..k);
+            return;
+        }
+    }
+}
+
 impl PathCorridor {
     /// A corridor along a known route from `pos` on its first polygon to `target` on its last.
     pub(crate) fn from_route(
@@ -1040,7 +1254,9 @@ impl PathCorridor {
     }
 
     /// Up to `max` corners ahead of the agent, from its current position, ending at the next
-    /// link start or the goal.
+    /// link start or the goal. They are the corners of the string-pulled way only: an agent of a
+    /// [`Crowd`](crate::Crowd) that stands in dear ground steps out of it first where that costs less, and
+    /// one that is walked by these corners does not.
     pub fn corners(&self, mesh: &NavMesh, max: usize) -> Vec<Waypoint> {
         let upto = self.next_link().map_or(self.polys.len(), |(i, _, _)| i + 2);
         let polys = &self.polys[..upto.min(self.polys.len())];
@@ -1075,8 +1291,8 @@ impl PathCorridor {
             return CorridorEvent::Invalidated;
         };
         let before = self.polys.first().copied();
-        self.merge_start(&visited);
         self.pos = moved;
+        self.merge_start(mesh, &visited, filter);
         if self.polys.first().copied() != before {
             self.cut_across(mesh, filter);
         }
@@ -1087,7 +1303,7 @@ impl PathCorridor {
         }
     }
 
-    fn merge_start(&mut self, visited: &[PolyRef]) {
+    fn merge_start(&mut self, mesh: &NavMesh, visited: &[PolyRef], filter: &QueryFilter) {
         let limit = self.next_link().map_or(self.polys.len(), |(i, _, _)| i + 1);
         let mut found = None;
         for j in (0..limit.min(self.polys.len())).rev() {
@@ -1096,9 +1312,36 @@ impl PathCorridor {
                 break;
             }
         }
-        let Some((i, j)) = found else {
+        let Some((mut i, mut j)) = found else {
             return;
         };
+        // It may have touched a later polygon of its way, such as a large mud that the way goes round
+        // to a goal in it. What lies between is left out only if that costs no more.
+        let cost = |p: &PolyRef| filter.cost(mesh.area_at(*p));
+        let dearest = visited[i + 1..]
+            .iter()
+            .chain([&self.polys[j]])
+            .map(cost)
+            .fold(0.0, f32::max);
+        let skips = |p: &PolyRef| cost(p) < dearest && !visited[..=i].contains(p);
+        if let (true, Some(end)) = (self.polys[..j].iter().any(skips), self.leg_end(mesh)) {
+            let way = |i: usize, j: usize| -> Vec<PolyRef> {
+                let came = visited[i + 1..].iter().rev();
+                came.chain(&self.polys[j..limit]).copied().collect()
+            };
+            // Without leaving anything out: from the last polygon that it reached in its turn.
+            let (last, first) = (0..visited.len())
+                .rev()
+                .find_map(|i| {
+                    let j = self.polys[..limit].iter().position(|p| *p == visited[i])?;
+                    (j <= i).then_some((i, j))
+                })
+                .unwrap_or((i, j));
+            let all = way_cost(mesh, self.pos, &way(last, first), end, filter);
+            if !no_dearer(way_cost(mesh, self.pos, &way(i, j), end, filter), all) {
+                (i, j) = (last, first);
+            }
+        }
         let mut polys: Vec<PolyRef> = visited[i + 1..].iter().rev().copied().collect();
         let mut steps = vec![CorridorStep::Portal; polys.len()];
         polys.extend_from_slice(&self.polys[j..]);
@@ -1108,49 +1351,30 @@ impl PathCorridor {
     }
 
     /// Leaves out the way back into the corridor where the polygon that the agent slid into, past a
-    /// corner, also borders a later one of it and that way is shorter. Without it the agent walks
-    /// back to the corner it has just passed. A cut never leads over dearer ground than the cheapest
-    /// that it leaves out: the search may have gone round it.
+    /// corner, also borders a later one of it and that way costs no more. Without it the agent walks back
+    /// to the corner it has just passed.
     fn cut_across(&mut self, mesh: &NavMesh, filter: &QueryFilter) {
-        /// How many polygons of the corridor it looks at.
-        const CUT_POLYS: usize = 8;
-        let cost = |p: &PolyRef| filter.cost(mesh.area_at(*p));
         // As far as the goal or the next link's start. What lies between the two ways may make the
-        // one that is shorter up to some polygon on it the longer one.
-        let (limit, end) = match self.next_link() {
-            None => (self.polys.len(), self.target),
-            Some((i, link, reverse)) => match mesh.link_ends(link) {
-                Some((_, a, _, b)) => (i + 1, if reverse { b } else { a }),
-                None => return,
-            },
-        };
-        let end = end.relative_to(self.pos);
-        let long = |polys: &[PolyRef]| -> f64 {
-            let steps = vec![CorridorStep::Portal; polys.len() - 1];
-            let way = straight_path(mesh, self.pos, polys, &steps, Vec3::ZERO, end, usize::MAX);
-            way.windows(2).map(|w| w[0].pos.distance(w[1].pos)).sum()
-        };
-        for k in (2..limit.min(CUT_POLYS)).rev() {
-            if portal(mesh, self.pos, self.polys[0], self.polys[k]).is_none() {
-                continue;
-            }
-            let cheapest = self.polys[1..k]
-                .iter()
-                .map(cost)
-                .fold(f32::INFINITY, f32::min);
-            if cost(&self.polys[0]).max(cost(&self.polys[k])) > cheapest {
-                continue;
-            }
-            let cut = [&self.polys[..1], &self.polys[k..limit]].concat();
-            if long(&cut) < long(&self.polys[..limit]) {
-                self.polys.drain(1..k);
-                self.steps.drain(1..k);
-                return;
-            }
+        // one that is cheaper up to some polygon on it the dearer one.
+        let limit = self.next_link().map_or(self.polys.len(), |(i, _, _)| i + 1);
+        if let Some(end) = self.leg_end(mesh) {
+            let (polys, steps) = (&mut self.polys, &mut self.steps);
+            cut_back(mesh, self.pos, polys, steps, (limit, end), filter);
         }
     }
 
-    /// Takes a shortcut when the mesh is open in a straight line from the agent to `towards`.
+    /// The goal, or the next link's start.
+    fn leg_end(&self, mesh: &NavMesh) -> Option<WorldPos> {
+        let Some((_, link, reverse)) = self.next_link() else {
+            return Some(self.target);
+        };
+        let (_, a, _, b) = mesh.link_ends(link)?;
+        Some(if reverse { b } else { a })
+    }
+
+    /// Takes a shortcut when the mesh is open in a straight line from the agent to `towards`, and the
+    /// line costs no more than the corridor's own way there: the search may have gone round dear
+    /// ground (NAV-33).
     pub fn optimise_visibility(&mut self, mesh: &NavMesh, towards: WorldPos, filter: &QueryFilter) {
         if matches!(self.steps.first(), Some(CorridorStep::Link { .. })) {
             return;
@@ -1173,6 +1397,16 @@ impl PathCorridor {
         };
         if j + 1 < hit.path.len() {
             return;
+        }
+        // Ground all as cheap as the cheapest that it leaves out needs no measuring: nearly every line.
+        let cost = |p: &PolyRef| filter.cost(mesh.area_at(*p));
+        let old = &self.polys[..=j];
+        let cheapest = old.iter().map(cost).fold(f32::INFINITY, f32::min);
+        if hit.path.iter().any(|p| cost(p) > cheapest) {
+            let old = way_cost(mesh, self.pos, old, towards, filter);
+            if !no_dearer(way_cost(mesh, self.pos, &hit.path, towards, filter), old) {
+                return;
+            }
         }
         let mut polys = hit.path.clone();
         let mut steps = vec![CorridorStep::Portal; polys.len() - 1];
