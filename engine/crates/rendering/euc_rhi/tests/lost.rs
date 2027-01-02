@@ -8,7 +8,7 @@ use euc_diagnostics::{CrashKind, CrashReport};
 
 /// The API these run on. The Vulkan backend's suite includes this file, and its own `target` is
 /// then the one they see (RHI-12c).
-#[allow(unused_imports)]
+#[allow(unused_imports, dead_code)]
 mod target {
     pub use euc_rhi::*;
 
