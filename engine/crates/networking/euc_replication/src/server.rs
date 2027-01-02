@@ -524,7 +524,8 @@ struct Band {
 /// A client this send goes to.
 struct ClientSend<'a> {
     conn: &'a mut Connection,
-    view: &'a mut ClientState,
+    /// `None` while the list is made, for a connection nothing is sent to.
+    view: Option<&'a mut ClientState>,
 }
 
 /// A band and the clients it sends to.
@@ -704,7 +705,6 @@ pub struct ReplicationServer {
     /// A `SnapshotNack`'s entities, while it is read.
     nack: Vec<NetEntity>,
     /// Empty between sends, kept for their room.
-    conns: Vec<&'static mut Connection>,
     sends: Vec<ClientSend<'static>>,
     work: Vec<BandWork<'static, 'static>>,
     // Ownership (REPL-08).
@@ -891,7 +891,6 @@ impl ReplicationServer {
             pass: PassScratch::default(),
             bands: vec![Band::default()],
             nack: Vec::new(),
-            conns: Vec::new(),
             sends: Vec::new(),
             work: Vec::new(),
             owner_change: None,
@@ -1182,9 +1181,15 @@ impl ReplicationServer {
     }
 
     /// Splits each send's per-client work, and the relevancy pass before it, over `jobs` and the
-    /// calling thread (REPL-12). Every client gets the same bytes either way; only
-    /// [`SendReport::cache_hits`] changes. [`crate::ReplicationPlugin`] gives the app's pool;
-    /// without one, and with a pool of no workers, a send runs on the calling thread alone.
+    /// calling thread (REPL-12). Every client gets the same bytes either way; only what each
+    /// split-off job counts for itself changes: [`SendReport::cache_hits`], and
+    /// [`SendReport::encode_errors`] for a `Spawn` that fails to encode.
+    /// [`crate::ReplicationPlugin`] gives the app's pool; without one, and with a pool of no
+    /// workers, a send runs on the calling thread alone.
+    ///
+    /// While a send waits for its jobs, the calling thread runs other jobs queued on this pool.
+    /// `ReplicationPlugin` holds the server, world and endpoint locks then, so no job on the pool
+    /// may take any of them.
     pub fn set_jobs(&mut self, jobs: Option<Arc<JobSystem>>) {
         self.jobs = jobs;
     }
@@ -1784,17 +1789,18 @@ impl ReplicationServer {
         let mut stalled = Vec::new();
         // Each client with its connection, both in id order. The checks that end a client's send
         // before it starts are made here; the sends themselves touch only their own pair.
-        let mut conns: Vec<&mut Connection> = recycle(std::mem::take(&mut self.conns));
-        conns.extend(endpoint.connections_mut());
-        conns.sort_unstable_by_key(|c| c.id());
         let mut sends: Vec<ClientSend<'_>> = recycle(std::mem::take(&mut self.sends));
-        let mut open = conns.drain(..).peekable();
+        let open = endpoint.connections_mut();
+        sends.extend(open.map(|conn| ClientSend { conn, view: None }));
+        sends.sort_unstable_by_key(|s| s.conn.id());
+        let mut open = sends.iter_mut().peekable();
         for (&id, view) in self.clients.iter_mut() {
-            while open.next_if(|c| c.id() < id).is_some() {}
-            let Some(conn) = open.next_if(|c| c.id() == id) else {
+            while open.next_if(|s| s.conn.id() < id).is_some() {}
+            let Some(send) = open.next_if(|s| s.conn.id() == id) else {
                 view.walked = false;
                 continue;
             };
+            let conn = &*send.conn;
             if !conn.is_connected() || !view.hello_ok {
                 // This pass's enters and leaves are not sent: the next send walks again.
                 view.walked = false;
@@ -1813,10 +1819,9 @@ impl ReplicationServer {
             }
             resolve_spawns(delivered_below, view, &mut report);
             report.clients += 1;
-            sends.push(ClientSend { conn, view });
+            send.view = Some(view);
         }
-        drop(open);
-        self.conns = recycle(conns);
+        sends.retain(|s| s.view.is_some());
         // REPL-12: the clients in bands, one job each. A client's messages depend on nothing
         // another client's send wrote, so they are the same bytes however many bands there are.
         let count = bands(self.jobs.as_deref(), sends.len());
@@ -1872,9 +1877,12 @@ impl ReplicationServer {
                     .unwrap_or(u32::MAX),
             };
             for s in sends {
+                let Some(view) = s.view.as_deref_mut() else {
+                    continue;
+                };
                 cx.id = s.conn.id();
-                cx.team = s.view.rel.team;
-                send_client(&mut cx, s.conn, s.view, &mut band.report);
+                cx.team = view.rel.team;
+                send_client(&mut cx, s.conn, view, &mut band.report);
             }
         };
         match self.jobs.as_deref() {

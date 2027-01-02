@@ -210,6 +210,8 @@ pub struct CrowdReport {
     pub scene: &'static str,
     pub clients: usize,
     pub ticks: u64,
+    /// The server's worker threads, which its times depend on.
+    pub server_workers: usize,
     /// Clients still connected at the end.
     pub connected: usize,
     /// The server's frame, and a client's, each over every frame measured.
@@ -406,6 +408,7 @@ pub fn run(config: &CrowdConfig) -> Result<CrowdReport, String> {
         scene: SCENE,
         clients,
         ticks: config.ticks,
+        server_workers: config.server_workers,
         connected: (0..clients).filter(|&i| scene.conn(i).is_some()).count(),
         over_tick: server_ms.iter().filter(|ms| **ms > 1000.0 / 60.0).count(),
         server_ms: Times::of(server_ms.clone()),

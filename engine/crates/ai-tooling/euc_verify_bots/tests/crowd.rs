@@ -57,9 +57,8 @@ fn bench_crowd_100() {
     );
 }
 
-/// The crowd at any size and on any link, to look at: `EUC_CROWD=64 EUC_CROWD_MS=80
-/// EUC_CROWD_LOSS=0
-/// EUC_CROWD_WORKERS=2`.
+/// The crowd at any size and on any link, to look at:
+/// `EUC_CROWD=64 EUC_CROWD_MS=80 EUC_CROWD_LOSS=0 EUC_CROWD_WORKERS=2`.
 #[test]
 #[ignore = "by hand"]
 fn crowd_by_hand() {

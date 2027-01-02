@@ -53,7 +53,8 @@ struct File(Arc<Mutex<Vec<u8>>>, bool);
 impl Write for File {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         if self.1 {
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            // Several times what 30 ticks take, so a busy machine's slow ticks still outrun it.
+            std::thread::sleep(std::time::Duration::from_millis(60));
         }
         self.0.lock().unwrap().extend_from_slice(buf);
         Ok(buf.len())

@@ -16,9 +16,12 @@ use euc_transport::{JitterModel, LinkModel, LossModel, NetConditioner};
 const CLIENTS: usize = 24;
 const ENTITIES: u64 = 240;
 
-/// Every message each client received, by step, and every send's report.
+/// The messages a client received in each step: channel and payload.
+type Received = Vec<Vec<(u8, Vec<u8>)>>;
+
+/// What every client received, and every send's report.
 struct Ran {
-    received: Vec<Vec<Vec<(u8, Vec<u8>)>>>,
+    received: Vec<Received>,
     sends: Vec<SendReport>,
 }
 

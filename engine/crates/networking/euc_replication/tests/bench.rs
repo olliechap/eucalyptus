@@ -237,8 +237,9 @@ fn bench_repl_48x128() {
     run_spread("bench_repl_48x128", 48, 20_000, 1000, 128);
 }
 
-/// Clients spread over a square world, walking, each with about 160 entities relevant to it; the
-/// entities that change are anywhere in it.
+/// Clients spread over a square world, walking, each with about 160 entities relevant to it (as
+/// printed: `Rng::unit` is -1 to 1, so there is one entity for each 471 m²); the entities that
+/// change are anywhere in it.
 fn run_spread(name: &str, clients: usize, entities: usize, changes: usize, hz: u16) {
     use euc_kernel::JobSystem;
     use euc_math::{DVec3, Vec3, WorldPos};
