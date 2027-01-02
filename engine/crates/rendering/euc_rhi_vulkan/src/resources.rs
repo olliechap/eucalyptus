@@ -361,6 +361,22 @@ fn validation(kind: ValidationKind, message: String) -> RhiError {
     RhiError::Validation(RhiValidationError::new(kind, message))
 }
 
+/// A buffer that the distinct `families` use at once, or that one family at a time owns when there are
+/// fewer than two (VUID-VkBufferCreateInfo-sharingMode-00914).
+pub(crate) fn buffer_info(
+    size: u64,
+    usage: vk::BufferUsageFlags,
+    families: &[u32],
+) -> vk::BufferCreateInfo<'_> {
+    let info = vk::BufferCreateInfo::default().size(size).usage(usage);
+    if families.len() > 1 {
+        info.sharing_mode(vk::SharingMode::CONCURRENT)
+            .queue_family_indices(families)
+    } else {
+        info.sharing_mode(vk::SharingMode::EXCLUSIVE)
+    }
+}
+
 fn buffer_usage(usage: BufferUsage) -> vk::BufferUsageFlags {
     use vk::BufferUsageFlags as U;
     // Every buffer can be copied from and to: uploads (RHI-10c) and reads (RHI-10d) copy
@@ -477,15 +493,10 @@ impl Device {
     }
 
     fn families_for(&self, sharing: SharingMode) -> Vec<u32> {
-        let mut families: Vec<u32> = Vec::new();
-        if sharing == SharingMode::Concurrent {
-            for queue in &self.shared.timeline.queues {
-                if !families.contains(&queue.family) {
-                    families.push(queue.family);
-                }
-            }
+        match sharing {
+            SharingMode::Concurrent => self.shared.timeline.families(),
+            _ => Vec::new(),
         }
-        families
     }
 
     /// `euc_rhi::Device::create_buffer`'s checks: a readback buffer may only be a copy target,
@@ -671,15 +682,7 @@ impl Device {
 
     fn make_buffer(&self, plan: &BufferPlan) -> Result<vk::Buffer, RhiError> {
         let families = self.families_for(plan.desc.sharing);
-        let mut info = vk::BufferCreateInfo::default()
-            .size(plan.desc.size)
-            .usage(plan.info_usage);
-        info = if families.len() > 1 {
-            info.sharing_mode(vk::SharingMode::CONCURRENT)
-                .queue_family_indices(&families)
-        } else {
-            info.sharing_mode(vk::SharingMode::EXCLUSIVE)
-        };
+        let info = buffer_info(plan.desc.size, plan.info_usage, &families);
         // SAFETY: the size is above 0 and at most `maxBufferSize` (`plan_buffer`); the usage is
         // not empty; a concurrent buffer names two or more distinct families of this device's
         // queues (VUID-VkBufferCreateInfo-sharingMode-00914, -01419).

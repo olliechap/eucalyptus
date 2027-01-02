@@ -266,8 +266,9 @@ impl CommandEncoder {
         // -firstQuery-09436, -09437, VUID-vkCmdWriteTimestamp2-queryPool-03861, -query-04903). The
         // query is unavailable when written, as it was just reset, which waits for every earlier
         // command on this queue that used it (-None-03864, and "Reset Queries"), and the list's
-        // submit waits for any other queue that did (`timed`); nothing makes it active. `ALL_COMMANDS` is one stage every queue has (-stage-03859, -03860), and
-        // graphics and compute families have valid bits where the caps say `timestamps`
+        // submit waits for any other queue that did (`timed`); nothing makes it active.
+        // `ALL_COMMANDS` is one stage every queue has (-stage-03859, -03860), and graphics and
+        // compute families have valid bits where the caps say `timestamps`
         // (-timestampValidBits-03863).
         unsafe {
             raw.cmd_reset_query_pool(cmd, pool, index, 1);
@@ -311,7 +312,8 @@ impl CommandEncoder {
                 // SAFETY: as in `stamp`, outside any pass (`finish`, or `require_no_pass`). Every
                 // query of the run was written earlier in this buffer and not reset since, so it
                 // is, or becomes, available and the wait ends
-                // (VUID-vkCmdCopyQueryPoolResults-None-08752). The buffer is the pool's own, alive
+                // (VUID-vkCmdCopyQueryPoolResults-None-09402); a timestamp is never active
+                // (-None-08752). The buffer is the pool's own, alive
                 // with it, with `TRANSFER_DST` (every buffer has it; -dstBuffer-00825) and 16 bytes
                 // a slot, so the run's words lie inside it (-dstBuffer-00824, -firstQuery-09436,
                 // -09437) at a multiple of 8 (-flags-00823).

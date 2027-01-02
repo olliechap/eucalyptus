@@ -170,6 +170,7 @@ impl ReadbackRing {
                 size,
                 vk::BufferUsageFlags::TRANSFER_DST,
                 MemoryLocation::Readback,
+                &[],
             );
             match made {
                 Ok(chunk) => {

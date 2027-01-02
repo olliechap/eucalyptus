@@ -1477,6 +1477,8 @@ submit lock per queue where serials allow it.
 3. `queue_waits` narrowed: a carrier waits only for the newest use of what it copies, by queue. And
    widened: a submit that uses an image waits for the newest submit on another queue that used it,
    reads included, since either may move its layout (RHI-11a's T4).
+   A submit that uses timestamps another queue used last waits for that submit, kept as
+   `(queue, serial)` like `carried_at`, and not for every queue (RHI-12c's N2).
 4. Texture copies on compute and copy families, within `minImageTransferGranularity`.
 5. RHI-37's rule for a fence signalled from two queues kept; its text says what waits lift it.
 6. Decide whether submits on different queues may run at once, or record why the one lock stays.
@@ -1720,34 +1722,55 @@ timestamps of passes and of encoders, their reads), `pass_timer.rs` and `breadcr
 `progress` (`PassProgress`), and the JSON's `granularity` is `pass` where the GPU marked any.
 On lavapipe with layer 1.3.275 and its synchronisation checks on, clean: the Vulkan CTS target runs 433
 tests (398 before), with every area of the suite, `timestamps.rs`, `euc_rhi`'s canned timed pass and
-its `tests/lost.rs` from their own sources; the unit tests 123, `tests/compute.rs` and
+its `tests/lost.rs` from their own sources; the unit tests 126, `tests/compute.rs` and
 `tests/vulkan.rs` 21 each, `tests/draws.rs` 11 and `tests/sprites` 8. One unit test holds the GPU inside
 a pass, loses the device and reads that pass's name. `tests/record_alloc.rs` still counts 0 allocations
 with every pass timed and marked.
 Nineteen deliberate breakages of the new code: sixteen each fail a test. Writing a slot twice without
 merging the two only adds a copy. An end mark that does not wait for its pass cannot be seen on
-lavapipe, which runs one command after another. RESULT_PENDING
+lavapipe, which runs one command after another.
+Safety read: the Decision Maker (Opus 5.6, delegated, 2027-01-02), `reviews/rhi12c-safety-ruling.md`.
+Signed off once R1 to R6 were fixed as written, on condition that the gate passes at the merged head with
+the layer clean. They are: the marks' buffer is shared by every queue family; each mark is shown to the
+CPU as it is written, not at the list's end, which a hung list never reaches; a list that could not be
+recorded gives up its marks; the CPU reads and clears the marks as atomics; a breadcrumb inside a pass is
+as far as its pass; and the report blames a pass that started before one still queued on another queue.
+The first two cannot be seen on lavapipe, which has one family and keeps no write in a cache; the choice
+of sharing is tested on made-up families, and R3, R5 and R6 each have a test.
 Choices:
 - **A pool is queries and a buffer.** A list resets a slot right before it writes it and copies what it
   wrote into the buffer before it ends; resolving is a copy inside the buffer. No command then reads a
   query that nothing wrote, which Vulkan leaves undefined: such a slot reads 0, as on `wgpu`.
-- **Two queues never use timestamps at once.** A submit that uses any waits for the last one that did on
-  another queue, as the pass timer's slots come round each frame on whichever queue a pass is on.
+- **Two queues never use timestamps at once**, as the pass timer's slots come round each frame on
+  whichever queue a pass is on. A submit that uses any, when the last one that did was on another queue,
+  waits for the newest work of every other queue.
 - **A mark is one word where a pass begins and one where it ends**, with `vkCmdFillBuffer`, which every
-  driver has. The first waits for nothing. The second waits for everything before it, or it would
-  say nothing; that keeps a pass from overlapping the one before.
-- **A list past 4,096 marked passes in flight goes on without marks**; such a pass is reported as its
-  submit is.
-- **The words are read at the loss**, before the serial the GPU had reached, and kept.
+  driver has, each shown to the CPU by a barrier of its own. The second waits for everything before it, or
+  it would say nothing. A list's first begin mark waits for nothing; a later one waits behind the end mark
+  before it. Passes themselves may still overlap, so one may run while its begin mark is held back: the
+  report then names the earlier one, which had not finished either.
+- **Marks run out at 256 blocks of 16 in flight**, a block being one list's: 256 lists of one pass use them
+  up. A pass past that has no mark and is reported as its submit is.
+- **The marks are read at the loss**, before the serial the GPU had reached, and kept.
 - **`rhi.breadcrumbs` stays without `live: true`**: the backend reads it from its `DeviceDesc`, and
   nothing makes one of these devices from settings before RHI-12g.
 Still open:
-- What the wait at a pass's end costs on a real GPU, against the 0.02 ms of the setting's help.
-  `VK_AMD_buffer_marker` writes the same words without it, and lavapipe does not have it, so it could
+- What the marks' barriers cost on a real GPU, against the 0.02 ms of the setting's help.
+  `VK_AMD_buffer_marker` writes the same words without the wait, and lavapipe does not have it, so it could
   not be run here. For VER-23 to measure.
 - The report names its queue `graphics` whichever it was. For RHI-11b.
 - The CPU clock's offset is taken from a timestamp and the clock at its submit, as on `wgpu`, so it is
   off by what the submit takes to start; `VK_EXT_calibrated_timestamps` would read both at once.
+- A timed submit that changes queue waits for queues that timed nothing, a long copy included (N2 of the
+  ruling). For RHI-11b.
+- Times taken on two queues may not be comparable, and the offset is measured on the graphics queue (N3).
+  For VER-23.
+- A pass that names one slot for its begin and its end runs here, and the slot holds the end; `wgpu`
+  refuses it (N4).
+- A report's `frames` list passes marked as finished before the one that hung; the attachment says which is
+  which (N5).
+- The 64 submits kept can leave out the oldest in flight, which is the one that hung (N6). That is RHI-08's
+  limit, and the pass timer adds a submit a frame.
 - Carried to VER-23: a real device loss on a real driver, and timings on a discrete GPU.
 
 ### RHI-12d The Vulkan driver pipeline cache on disk

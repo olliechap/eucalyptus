@@ -10,6 +10,8 @@
 //! device with it ([`Scratch`]), so recording a frame like the last allocates nothing.
 
 use std::collections::VecDeque;
+#[cfg(test)]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ash::vk;
@@ -107,6 +109,9 @@ pub(crate) struct PoolRecycler {
     scratch: Mutex<Vec<Scratch>>,
     /// The breadcrumbs' blocks given back, and how many were ever given out.
     blocks: Mutex<(Vec<u32>, u32)>,
+    /// The next list to finish cannot be ended, as one out of host memory.
+    #[cfg(test)]
+    pub(crate) fail_next_end: AtomicBool,
 }
 
 /// The empty buffers an encoder records into: lists give them back when they are dropped.
@@ -550,7 +555,14 @@ impl CommandEncoder {
         if let Some(recorded) = entry.take() {
             // SAFETY: the buffer is in the recording state (begun in `begin`) and only this
             // encoder has it (VUID-vkEndCommandBuffer-commandBuffer-00059).
-            match unsafe { shared.raw.end_command_buffer(recorded.buffer) } {
+            let ended = unsafe { shared.raw.end_command_buffer(recorded.buffer) };
+            #[cfg(test)]
+            let ended = if shared.pools.fail_next_end.swap(false, Ordering::Relaxed) {
+                Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY)
+            } else {
+                ended
+            };
+            match ended {
                 Ok(()) => entry = Some(recorded),
                 Err(err) => {
                     shared.errors.report(
@@ -558,6 +570,8 @@ impl CommandEncoder {
                         format!("vkEndCommandBuffer: {err}"),
                     );
                     shared.pools.release(&shared.raw, recorded);
+                    // The places went with it, to other lists.
+                    self.places.fill(None);
                 }
             }
         }

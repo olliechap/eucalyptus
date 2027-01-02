@@ -387,9 +387,9 @@ impl Device {
         self.shared.readback.end_frame(&self.shared, *submitted);
     }
 
-    /// Ends a frame: reads its timed passes ([`Device::timed_pass`]), ends the staging and readback rings' frame, waits so no more than
-    /// `max_frames_in_flight` frames are queued, then lands reads and frees what the GPU has
-    /// finished with. A lost device does nothing here.
+    /// Ends a frame: reads its timed passes ([`Device::timed_pass`]), ends the staging
+    /// and readback rings' frame, waits so no more than `max_frames_in_flight` frames are queued,
+    /// then lands reads and frees what the GPU has finished with. A lost device does nothing here.
     pub fn end_frame(&self, frame: u64) {
         self.shared.last_frame.fetch_max(frame, Ordering::AcqRel);
         if self.is_lost() {

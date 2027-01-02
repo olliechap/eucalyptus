@@ -7,9 +7,12 @@
 //! list takes places a block at a time and its pool gives them back when the list's submit has
 //! completed; a pass that finds none free is reported as its submit is.
 //!
-//! The words are core Vulkan's `vkCmdFillBuffer`. Vulkan promises nothing about memory once a device
-//! is lost; drivers keep host memory as it was, which is what every such tool relies on.
+//! The words are core Vulkan's `vkCmdFillBuffer`, each followed by a barrier that shows it to the
+//! CPU at once: a list that hangs never reaches the one at its end. Vulkan promises nothing about
+//! memory once a device is lost; drivers keep host memory as it was, which is what every such tool
+//! relies on.
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use ash::vk;
@@ -50,6 +53,16 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// A word of a place, as the CPU uses it.
+fn word_at(words: &MappedBuffer, place: u32, word: u64) -> &AtomicU32 {
+    assert!(place < BLOCKS * BLOCK && word < PLACE / WORD);
+    let at = (u64::from(place) * PLACE + word * WORD) as usize;
+    // SAFETY: the word lies in the buffer (checked above), which is mapped and alive until the device
+    // goes, and `words` with it, at a multiple of 4. Every thread of the CPU uses it through this
+    // function, so as an atomic; the GPU writes it whole, which an atomic load may see or not.
+    unsafe { AtomicU32::from_ptr(words.range.base.as_ptr().add(at).cast()) }
+}
+
 impl Breadcrumbs {
     pub(crate) fn new(on: bool) -> Self {
         Self {
@@ -64,7 +77,9 @@ impl Breadcrumbs {
         let made = self.words.get_or_init(|| {
             let size = u64::from(BLOCKS * BLOCK) * PLACE;
             let usage = vk::BufferUsageFlags::TRANSFER_DST;
-            MappedBuffer::create(shared, size, usage, MemoryLocation::Upload)
+            // Lists of every queue write it.
+            let families = shared.timeline.families();
+            MappedBuffer::create(shared, size, usage, MemoryLocation::Upload, &families)
                 .inspect_err(|err| {
                     shared
                         .errors
@@ -94,21 +109,7 @@ impl Breadcrumbs {
         let (Some(place), Some(Some(words))) = (place, self.words.get()) else {
             return PassProgress::Unknown;
         };
-        let read = |word: u64| {
-            let at = (u64::from(place) * PLACE + word * WORD) as usize;
-            // SAFETY: a place is below `BLOCKS * BLOCK`, so its words lie in the buffer, which is
-            // mapped and alive until the device goes, at a multiple of 4. The GPU may be writing
-            // them: a volatile read takes what is there, of which no reference is ever made.
-            unsafe {
-                words
-                    .range
-                    .base
-                    .as_ptr()
-                    .add(at)
-                    .cast::<u32>()
-                    .read_volatile()
-            }
-        };
+        let read = |word: u64| word_at(words, place, word).load(Ordering::Acquire);
         // The end first: it is written last.
         match (read(1), read(0)) {
             (0, 0) => PassProgress::Queued,
@@ -138,8 +139,9 @@ impl Shared {
         let mut lost = locked(&crumbs.lost);
         let snapshot = lost.get_or_insert_with(|| {
             let ring = locked(&crumbs.ring);
-            // The words before the serial: a place is given to another list only after its own
-            // submit was seen to complete, which the serial read after it then says.
+            // The words before the serial: a place is cleared for another list only after its own
+            // submit was seen to complete. A load that takes what the clearing stored acquires that
+            // too, so the serial read after it says so and the pass is not read as queued.
             let submits = ring.snapshot(|place| crumbs.progress(*place));
             let newest = ring.submits().next_back().map_or(0, |submit| submit.serial);
             LostSnapshot {
@@ -189,11 +191,11 @@ impl CommandEncoder {
     /// Records a breadcrumb named `name`: every pass records one as it begins, and a list that only
     /// copies can name its work with this. It ends where the next one begins, or the list does. On
     /// loss the device reports the passes of the submits the GPU had not finished.
-    /// One recorded inside a pass is listed after the pass, without a mark of its own.
+    /// One recorded inside a pass is listed after the pass, and is as far as the pass is.
     pub fn breadcrumb(&mut self, name: &str) {
         if self.in_pass() {
             self.marks.push(name);
-            self.places.push(None);
+            self.places.push(self.open_place);
             return;
         }
         self.end_breadcrumb();
@@ -217,21 +219,15 @@ impl CommandEncoder {
         let entry = self.entry.as_mut()?;
         let words = shared.breadcrumbs.words(&shared)?;
         let place = entry.place(&shared.pools, |block| {
-            let bytes = u64::from(BLOCK) * PLACE;
-            let at = (u64::from(block) * bytes) as usize;
-            // SAFETY: a block is below `BLOCKS`, so its bytes lie in the buffer, which is mapped and
-            // alive until the device goes. No list but this one has the block: its last one's submit
-            // has completed, and ended with a barrier to the host (`host_read`), or never ran. What
-            // the CPU writes here the submit makes visible to the GPU ("Host Write Ordering
-            // Guarantees"), as the memory is coherent.
-            unsafe {
-                words
-                    .range
-                    .base
-                    .as_ptr()
-                    .add(at)
-                    .write_bytes(0, bytes as usize)
-            };
+            // No list but this one has the block: its last one's submit has completed, and ended with
+            // a barrier to the host (`host_read`), or never ran. What the CPU writes here the submit
+            // makes visible to the GPU ("Host Write Ordering Guarantees"), as the memory is coherent.
+            // A loss may be reading the words of the last list at this moment (`Shared::loss`).
+            for place in block * BLOCK..(block + 1) * BLOCK {
+                for word in 0..PLACE / WORD {
+                    word_at(words, place, word).store(0, Ordering::Release);
+                }
+            }
         })?;
         self.fill_mark(words.buffer, place, 0);
         Some(place)
@@ -253,8 +249,8 @@ impl CommandEncoder {
         let info = vk::DependencyInfo::default().memory_barriers(&wait);
         // SAFETY: the buffer is recording, outside rendering (a render pass is recorded whole, and
         // this comes after it), and only this encoder has it. Every queue has both stages
-        // (`QueueFamily::stages`; VUID-vkCmdPipelineBarrier2-srcStageMask-09673, -dstStageMask-09674),
-        // and no access is named.
+        // (`QueueFamily::stages`; VUID-vkCmdPipelineBarrier2-srcStageMask-09673,
+        // -dstStageMask-09674), and no access is named.
         unsafe { shared.raw.cmd_pipeline_barrier2(cmd, &info) };
         self.fill_mark(words.buffer, place, 1);
     }
@@ -262,18 +258,26 @@ impl CommandEncoder {
     fn fill_mark(&mut self, buffer: vk::Buffer, place: u32, word: u64) {
         let Some(cmd) = self.cmd() else { return };
         let at = u64::from(place) * PLACE + word * WORD;
-        // The list ends with a barrier that shows the words to the host.
+        // The barrier at the list's end covers them as well, for the next list to have the place.
         self.host_read = true;
+        // Shown to the CPU now: if the GPU hangs, the list's end never comes.
+        let show = [vk::MemoryBarrier2::default()
+            .src_stage_mask(vk::PipelineStageFlags2::ALL_TRANSFER)
+            .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+            .dst_stage_mask(vk::PipelineStageFlags2::HOST)
+            .dst_access_mask(vk::AccessFlags2::HOST_READ)];
+        let info = vk::DependencyInfo::default().memory_barriers(&show);
         // SAFETY: the buffer is recording, outside rendering, and only this encoder has it; any
         // queue may fill (-apiVersion-07894 is for Vulkan 1.0). The word lies in the breadcrumbs'
         // buffer, which has `TRANSFER_DST` and lives as long as the device, at a multiple of 4
         // (VUID-vkCmdFillBuffer-dstOffset-00024, -00025, -size-00026 to -00028, -dstBuffer-00029).
-        // Nothing else writes the word until the place is given out again.
+        // Nothing else writes the word until the place is given out again. The buffer is shared by
+        // the families of every queue, so the CPU's zeroes stand whichever family writes here. The
+        // barrier names stages and accesses every queue has.
         unsafe {
-            self.device
-                .shared
-                .raw
-                .cmd_fill_buffer(cmd, buffer, at, WORD, MARKED)
+            let raw = &self.device.shared.raw;
+            raw.cmd_fill_buffer(cmd, buffer, at, WORD, MARKED);
+            raw.cmd_pipeline_barrier2(cmd, &info);
         };
     }
 }
@@ -459,6 +463,58 @@ mod tests {
         assert_eq!(device.take_validation_errors(), []);
     }
 
+    /// What is named inside a pass is as far as the pass is, so it is not taken for the one running.
+    #[test]
+    fn a_breadcrumb_inside_a_pass_is_done_with_it() {
+        let Some(device) = device() else { return };
+        let mut encoder = device.encoder(QueueKind::Graphics);
+        encoder.begin_compute_pass(&ComputePassDesc::new("light"));
+        encoder.breadcrumb("light.part");
+        encoder.end_compute_pass();
+        pass(&mut encoder, "sky");
+        submit(&device, encoder).unwrap();
+        // SAFETY: a live device whose queues no other thread uses.
+        unsafe { device.shared.raw.device_wait_idle() }.unwrap();
+        device.simulate_loss("after");
+        let info = device.lost_info().unwrap();
+        let done = PassProgress::Finished;
+        assert_eq!(
+            progress(&info),
+            [("light", done), ("light.part", done), ("sky", done)]
+        );
+        assert_eq!(info.last_started_pass, None);
+    }
+
+    /// A list that could not be recorded runs nothing and gives its places up: another list's marks
+    /// are not taken for its own.
+    #[test]
+    fn a_list_that_was_not_recorded_has_no_marks() {
+        let Some(device) = device() else { return };
+        let mut broken = device.encoder(QueueKind::Graphics);
+        pass(&mut broken, "broken");
+        let taken = places(&broken);
+        let fail = &device.shared.pools.fail_next_end;
+        fail.store(true, Ordering::Relaxed);
+        let broken = broken.finish();
+        let mut whole = device.encoder(QueueKind::Graphics);
+        pass(&mut whole, "whole");
+        assert_eq!(places(&whole), taken, "the place went to the next list");
+        let lists = vec![broken, whole.finish()];
+        let queue = device.queue(QueueKind::Graphics);
+        queue.submit(lists, &[], &[]).unwrap();
+        // SAFETY: as in the test above.
+        unsafe { device.shared.raw.device_wait_idle() }.unwrap();
+        device.simulate_loss("after");
+        let info = device.lost_info().unwrap();
+        assert_eq!(
+            progress(&info),
+            [
+                ("broken", PassProgress::Unknown),
+                ("whole", PassProgress::Finished)
+            ]
+        );
+    }
+
     /// The mark of a render pass is over where the pass ends, not where the next one begins.
     #[test]
     fn a_render_pass_ends_its_mark() {
@@ -525,7 +581,7 @@ mod tests {
         encoder.breadcrumb("inside");
         assert!(open.is_some());
         assert_eq!(encoder.open_place, open);
-        assert_eq!(encoder.places, [open, None]);
+        assert_eq!(encoder.places, [open, open]);
         encoder.end_compute_pass();
         let list = encoder.finish();
         assert_eq!(list.passes().len(), 2);

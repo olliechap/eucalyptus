@@ -37,6 +37,17 @@ fn timeline_semaphore(raw: &ash::Device, initial: u64) -> Result<vk::Semaphore, 
     unsafe { raw.create_semaphore(&info, None) }
 }
 
+/// Each of `families` once, in the order they come.
+fn distinct(families: impl Iterator<Item = u32>) -> Vec<u32> {
+    let mut out = Vec::new();
+    for family in families {
+        if !out.contains(&family) {
+            out.push(family);
+        }
+    }
+    out
+}
+
 /// One Vulkan queue: the handle (externally synchronised, so behind a lock), its timeline
 /// semaphore, and the serials submitted to it that the GPU has not finished.
 pub(crate) struct PhysQueue {
@@ -189,11 +200,16 @@ impl Timeline {
         }
     }
 
+    /// The distinct families of the device's queues.
+    pub(crate) fn families(&self) -> Vec<u32> {
+        distinct(self.queues.iter().map(|queue| queue.family))
+    }
+
     /// The other queues, each with the value on its semaphore, that a submit on queue `index`
     /// waits for, so uploads and device-path reads land as if there were one queue. A submit that
     /// carries them (`after_all`), or takes timestamps over from another queue, waits for the newest
-    /// work of every other queue, which was all given to it before; any other waits for the newest submit that carried some (`carried_at`), while that
-    /// runs. Called under the submit lock.
+    /// work of every other queue, which was all given to it before; any other waits for the newest
+    /// submit that carried some (`carried_at`), while that runs. Called under the submit lock.
     fn queue_waits(
         &self,
         index: usize,
@@ -1780,6 +1796,22 @@ mod tests {
         assert_eq!(device.memory_report().pending_destroy, 0);
         // Only the refusal: the layer saw nothing.
         assert_eq!(device.take_validation_errors().len(), 1);
+    }
+
+    /// RHI-12c: what every queue writes is shared between their families, when they have several.
+    #[test]
+    fn a_buffer_of_several_families_is_concurrent() {
+        let info = |families: &[u32]| {
+            let families = distinct(families.iter().copied());
+            let info =
+                crate::resources::buffer_info(64, vk::BufferUsageFlags::TRANSFER_DST, &families);
+            (info.sharing_mode, info.queue_family_index_count, families)
+        };
+        let (concurrent, exclusive) = (vk::SharingMode::CONCURRENT, vk::SharingMode::EXCLUSIVE);
+        assert_eq!(info(&[0, 2, 1]), (concurrent, 3, vec![0, 2, 1]));
+        assert_eq!(info(&[0, 2, 0]), (concurrent, 2, vec![0, 2]));
+        assert_eq!(info(&[3, 3, 3]), (exclusive, 0, vec![3]));
+        assert_eq!(info(&[]), (exclusive, 0, vec![]));
     }
 
     /// RHI-12c: two queues never use a timestamp pool at once, and only a queue that takes one over

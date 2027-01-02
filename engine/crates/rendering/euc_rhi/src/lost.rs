@@ -150,8 +150,9 @@ pub struct DeviceLostInfo {
     /// The last pass known to have finished, of those the device still had breadcrumbs for: the last
     /// of the newest finished submit, or a later one the GPU marked as finished.
     pub last_finished_pass: Option<String>,
-    /// The first pass, of the submits that had not finished, not marked as finished: the first that
-    /// may have been running.
+    /// The first pass, of the submits that had not finished, that was or may have been running: one
+    /// marked as started, or with no mark. Only where there is none, the first that had not started;
+    /// submits on two queues do not run in order.
     pub last_started_pass: Option<String>,
     /// Every pass of the submits that had not finished, in submission order.
     pub in_flight_passes: Vec<LostPass>,
@@ -200,10 +201,16 @@ impl DeviceLostInfo {
             completed_serial: completed,
             submitted_serial: snapshot.submitted,
             last_finished_pass,
-            last_started_pass: in_flight_passes
-                .iter()
-                .find(|pass| pass.progress != PassProgress::Finished)
-                .map(|pass| pass.name.clone()),
+            last_started_pass: {
+                let first = |of: &[PassProgress]| {
+                    let found = in_flight_passes
+                        .iter()
+                        .find(|pass| of.contains(&pass.progress));
+                    found.map(|pass| pass.name.clone())
+                };
+                first(&[PassProgress::Started, PassProgress::Unknown])
+                    .or_else(|| first(&[PassProgress::Queued]))
+            },
             in_flight_passes,
             validation_tail,
         }
@@ -369,6 +376,13 @@ mod tests {
             json["pass_progress"],
             json!(["finished", "started", "started", "queued"])
         );
+        // The older submit waits on one queue while another runs: the one that runs is named.
+        let elsewhere = info(vec![pass("async", Queued), pass("light", Started)]);
+        assert_eq!(elsewhere.last_started_pass.as_deref(), Some("light"));
+        let unmarked = info(vec![pass("async", Queued), pass("light", Unknown)]);
+        assert_eq!(unmarked.last_started_pass.as_deref(), Some("light"));
+        let waiting = info(vec![pass("shadow", Finished), pass("light", Queued)]);
+        assert_eq!(waiting.last_started_pass.as_deref(), Some("light"));
         let none_marked = info(vec![pass("shadow", Unknown)]);
         assert_eq!(none_marked.last_finished_pass.as_deref(), Some("old"));
         let all_done = info(vec![pass("shadow", Finished)]);
