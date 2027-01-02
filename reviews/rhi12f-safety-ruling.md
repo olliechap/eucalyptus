@@ -246,3 +246,22 @@ later on the queue has finished. So the queue is waited for here, and the log sh
 while another thread polls or waits can log this one message, on `euc_rhi.swapchain.done` only. Do not add a
 wait to the product to silence it. A newer layer has not been asked. N1's placeholder in `rhi.md` and the
 entries of condition 2 were not in the change I read; they are still due.
+
+## Addendum: the code-pin inventory, `engine/ci/code-pins/allow.ron`
+
+Decision Maker, 2027-01-02, under the standing instruction; read by Opus 5.6 (`claude-opus-5-6`), delegated.
+Read as the uncommitted change on `b8f8da870`. By reading only: I did not run `xtask check-code-pins`, so the
+gate must still show that no item lacks a row and no row is stale. **Both new rows are accepted, the second
+with its reason changed.** N9 missed the second.
+- **`PhysQueue::with_raw`, call-only: right as written.** It runs the closure once with the queue held and
+  keeps nothing.
+- **`SurfaceShared.window`, host-only: the class is right.** Outside the tests only `Instance::create_surface`
+  sets it, with the window its caller made, and `SurfaceShared::again` copies it for the same window. Today no
+  engine crate calls this backend outside its own tests, and `euc_client` passes its own window to `euc_rhi`'s
+  same call. I found no world that holds an RHI instance, device, surface or swapchain, and a plugin is given
+  only the World. It is not `world-owned`, and no pin is needed.
+- **Its reason did not show that.** "Never called" is no protection, as letting go of the last hold runs the
+  window's drop code, which `euc_kernel::code_pin` counts as held code. And the window can outlive the last
+  swapchain, in a retired chain that a command list still holds, until the device lets that chain go. If a
+  plugin could ever supply the window, this field would need a pin.
+- No row is `pending`, so the count stays at 200, the cap. No other row changed.

@@ -932,9 +932,9 @@ fn a_read_on_another_thread_never_follows_the_present() {
     // the queue has finished. So the queue is waited for here, and the log shows what else there is.
     let shared = &device.shared;
     let queue = &shared.timeline.queues[shared.plan.graphics];
-    queue
-        .with_raw(|queue| unsafe { shared.raw.queue_wait_idle(queue) })
-        .unwrap();
+    // SAFETY: a queue of the live device, held.
+    let idle = queue.with_raw(|queue| unsafe { shared.raw.queue_wait_idle(queue) });
+    idle.unwrap();
     drop(swapchain);
     no_errors(&device);
 }
