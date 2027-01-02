@@ -8,6 +8,8 @@ use euc_build::{BuildHost, BuildProfile, BuildSettings, CargoPlan};
 
 /// The profile a pack's own build uses.
 pub const RELEASE_PROFILE: &str = "client-ship";
+/// The same for a server that players host themselves (`--hosted-server`, ONLN-35).
+pub const SERVER_PROFILE: &str = "server-ship";
 
 /// The Cargo invocation for `bin` of `package`: `profile`'s options for `target` (`None` for
 /// the host), with the game's `features` added to the profile's.

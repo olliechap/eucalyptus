@@ -71,8 +71,8 @@ version of the game, or a computer clock that is too far ahead.
 ## Join: the server
 
 Take `euc_platform` with the `steam-server` feature in the server crate, never `steam`. Steam's library has to hear the
-app id from outside the program: set the environment variable `SteamAppId` for the server, or put a `steam_appid.txt` in the
-folder it runs from. Without either, `start` fails.
+app id from outside the program, so call `euc_platform::steam::run_with_app_id(MY_APP_ID)?` first in `main`:
+it starts the program again with the id where Steam looks. Without it, `start` fails. For a server that players run themselves, [`euc_server::hosted`](hosted-server.md) does all of this.
 
 ```rust
 use euc_direct_join::{DeskDesc, DirectJoinPlugin, JoinDesk};

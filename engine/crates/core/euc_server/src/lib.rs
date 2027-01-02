@@ -47,6 +47,9 @@ use euc_telemetry::{
     TelemetrySettings,
 };
 
+#[cfg(feature = "hosted")]
+pub mod hosted;
+
 /// The host's telemetry callback: `NetReceive`, after `transport.poll` (order 0) and before
 /// replication's and netcode's receives (orders 10 and 20), so it reads this tick's poll whole.
 pub const SERVER_TELEMETRY: &str = "telemetry.net_server";

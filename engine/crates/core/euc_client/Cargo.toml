@@ -179,7 +179,7 @@ euc_replication = { workspace = true }
 # net_hosts.rs runs the engine's dedicated-server host (KERN-35, in euc_server since KERN-38)
 # and reads the hosts' kept events as JSON. A client's tests may start a server; the client
 # itself never links euc_server.
-euc_server = { workspace = true }
+euc_server = { workspace = true, features = ["hosted"] }
 # And puts voice beside them (ONLN-33).
 euc_direct_join = { workspace = true }
 euc_voice = { workspace = true }

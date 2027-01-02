@@ -874,3 +874,27 @@ fn a_server_that_cannot_start_says_why_and_frees_the_place() {
     fake.set(0);
     assert!(SteamServer::start(&server_desc()).is_ok());
 }
+
+/// PLAT-54: a server starts itself again once, with the app id where Steam's library looks.
+#[cfg(unix)]
+#[test]
+fn a_server_hears_its_app_id_after_it_ran_again() {
+    use std::os::unix::process::ExitStatusExt;
+    const CHILD: &str = "EUC_TEST_APP_ID_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        // This comes back only in the run that has the variable.
+        euc_platform::steam::run_with_app_id(480).unwrap();
+        println!("app {}", std::env::var("SteamAppId").unwrap());
+        return;
+    }
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "a_server_hears_its_app_id_after_it_ran_again"])
+        .arg("--nocapture")
+        .env(CHILD, "1")
+        .env("SteamAppId", "7")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && out.status.signal().is_none());
+    assert_eq!(said.matches("app 480").count(), 1, "{said}");
+}

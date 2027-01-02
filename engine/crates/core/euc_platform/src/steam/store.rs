@@ -38,7 +38,7 @@ const UPLOAD_WINDOW: Duration = Duration::from_secs(10 * 60);
 pub struct SteamDesc {
     /// The game's id on Steam.
     pub app_id: u32,
-    /// The library's full path. `None` is [`LIBRARY_NAME`] beside the executable.
+    /// The library's full path. `None` is [`LIBRARY_NAME`](super::LIBRARY_NAME) beside the executable.
     pub library: Option<PathBuf>,
     /// Ask Steam to start the game again when it was not started from Steam. Turn it off for a
     /// developer's own runs.

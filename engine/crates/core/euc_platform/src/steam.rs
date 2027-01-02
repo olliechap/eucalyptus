@@ -1,6 +1,6 @@
-//! Steam, over the library Valve ships with the Steamworks SDK: [`SteamStore`] while a game runs
+//! Steam, over the library Valve ships with the Steamworks SDK: `SteamStore` while a game runs
 //! (PLAT-46, the `steam` feature), a [`PlatformServices`](crate::PlatformServices), and
-//! [`SteamServer`] for a dedicated server (PLAT-54, the `steam-server` feature). A client turns on
+//! `SteamServer` for a dedicated server (PLAT-54, the `steam-server` feature). A client turns on
 //! the first and a server the second, never the other's.
 //!
 //! **No Valve material is here.** The game's developer takes the redistributable library
@@ -66,6 +66,8 @@ mod store;
 
 pub use flat::LIBRARY_NAME;
 #[cfg(feature = "steam-server")]
-pub use server::{AccountToken, SteamServer, SteamServerDesc, SteamServerNews, SERVER_SUPPORTED};
+pub use server::{
+    run_with_app_id, AccountToken, SteamServer, SteamServerDesc, SteamServerNews, SERVER_SUPPORTED,
+};
 #[cfg(feature = "steam")]
 pub use store::{SteamDesc, SteamStart, SteamStore, SUPPORTED};

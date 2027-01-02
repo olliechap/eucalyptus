@@ -1651,11 +1651,31 @@ TRAN-47.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P6 | M | ONLN-34 | todo |
+| P6 | M | ONLN-34 | review |
 
 **Goal.** A player downloads a small server for Windows or Linux, edits a settings file and has a server in the list.
 
-**Scope.** Outline; expand before starting. A settings file (name, password, places, map, ports, listed or not), a ban file
-kept by the operator, the app id handed to the store's library without writing `steam_appid.txt`, and a package with no client files.
+**Built (review).** `euc_server::hosted`, behind `hosted` (any store) and `hosted-steam`.
+- `HostedSettings`: `key = value` lines, written with a comment for each at the first start. An unknown key, a key that comes twice and a
+  value that does not fit are errors that name the line. A game adds keys of its own. Secrets are in no error and no `Debug`.
+- `BanFile`: one player a line with a note. The operator's comments stay. A line that cannot be read stops the start, since a ban
+  that is passed over lets the player in.
+- `HostedServer`: starts the store's side, gives the endpoint its key, lets players in through `euc_direct_join`, keeps the listing,
+  and takes commands from standard input: players, kick, ban, unban, password, reload, status, stop.
+- `steam::run_with_app_id` starts the program again with `SteamAppId` set, since Steam's library takes the app id only from outside. No
+  file is written.
+- `euc-package package --hosted-server`: a signed archive for Windows or Linux from a server crate, built as `server-ship`, refused when it
+  links a client or tool crate. It has no settings file, so an update never replaces the operator's.
+
+**Not built.** Commands from afar, settings that change while it runs (but the password), and a clean stop when its window on Windows is shut.
+
+**Tests.** `euc_server` `tests/hosted.rs`; `euc_client` `net_hosts.rs`, `a_player_joins_a_server_on_the_hosts_through_a_store`;
+`euc_platform` `tests/steam.rs`, `a_server_hears_its_app_id_after_it_ran_again`; `euc_package` `ship_features.rs`,
+`a_hosted_server_is_packed_and_one_with_a_client_crate_is_refused`.
+
+**Before `done`.** A person runs a packed server on Windows and on Linux with real Steam, finds it in the list from another network and joins
+it.
+
+**Decided (the Decision Maker).** `reviews/hosted-server-ruling.md`.
 
 **Spec.** [online-services.md](../../modules/networking/online-services.md).

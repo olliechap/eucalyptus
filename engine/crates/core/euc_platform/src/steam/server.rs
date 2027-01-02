@@ -39,10 +39,42 @@ impl fmt::Debug for AccountToken {
     }
 }
 
+/// Where the library hears the app id from, in a process that Steam did not start.
+const APP_ID_VARIABLE: &str = "SteamAppId";
+
+/// Makes sure that Steam's library hears the app id, which it does not take from
+/// [`SteamServerDesc`]. Call it first in `main`. When the variable is not there, the program
+/// starts itself again with it, and what comes after this call runs there.
+///
+/// Changing its own environment is unsafe in a program that may have threads, so it starts again.
+/// On Linux and macOS that is in its own place, with the same process id. On Windows this process
+/// waits and then ends with the same code: the one place where the engine ends a process, since
+/// going on here would be a second server.
+pub fn run_with_app_id(app_id: u32) -> std::io::Result<()> {
+    let app_id = app_id.to_string();
+    if std::env::var(APP_ID_VARIABLE).is_ok_and(|id| id == app_id) {
+        return Ok(());
+    }
+    let mut again = std::process::Command::new(std::env::current_exe()?);
+    again
+        .args(std::env::args_os().skip(1))
+        .env(APP_ID_VARIABLE, app_id);
+    #[cfg(unix)]
+    {
+        // It comes back only when it failed.
+        Err(std::os::unix::process::CommandExt::exec(&mut again))
+    }
+    #[cfg(not(unix))]
+    {
+        std::process::exit(again.status()?.code().unwrap_or(1))
+    }
+}
+
 /// What [`SteamServer::start`] needs.
 ///
-/// The library also has to hear the app id from outside: the `SteamAppId` environment variable or
-/// a `steam_appid.txt` in the working folder. The engine writes neither.
+/// The library also has to hear the app id from outside: [`run_with_app_id`], the `SteamAppId`
+/// environment variable, or a `steam_appid.txt` in the working folder. The engine never writes
+/// that file.
 #[derive(Clone, Debug)]
 pub struct SteamServerDesc {
     /// The game's id on Steam.

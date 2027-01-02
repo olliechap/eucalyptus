@@ -10,6 +10,7 @@
 //!     [--microphone-use <text>] [--shipping]
 //!     [--store-config <file>] [--upload] [--engine <dir>]
 //!     [--symbols <store dir> [--debuginfo] | --no-symbols]
+//! euc-package package --hosted-server --game <crate> [--platform linux|windows] ... (as above)
 //! euc-package package --target linux-server[-x86_64|-arm64] --game <crate> --binary <file>
 //!     --port <udp port> --out <dir> [--features <list>] [--licence-texts <dir>] [--engine <dir>]
 //!     (--symbols <store dir> [--debuginfo] | --no-symbols)
@@ -64,6 +65,8 @@ const ENV_KEY: &str = "EUC_PACKAGE_KEY";
 
 const USAGE: &str = "\
 Usage: euc-package package --game <crate> --out <dir> --key <file> [options]
+       euc-package package --hosted-server --game <crate> --out <dir> --key <file>
+                           [--platform linux|windows] [options]
        euc-package package --target linux-server --game <crate> --binary <file>
                            --port <udp port> --out <dir> [options]
        euc-package package --target web --site <dir> --out <dir>
@@ -106,6 +109,12 @@ package options:
                                    (the default for --shipping and server images, so crash
                                    reports get file and line; --no-debuginfo leaves it out)
   --no-symbols                     strip without publishing; crashes cannot be read
+
+package --hosted-server (a server that players run themselves, for Windows or Linux):
+  takes the options above, and makes the same signed archive from a server crate. It builds
+  with the server-ship profile and refuses a build that links a client or tool crate.
+  Put the store's library for servers in --runtime. The server writes its settings file at its
+  first start, so the archive has none
 
 package --target linux-server (the dedicated server's OCI image; no signing key):
   --target linux-server[-x86_64|-arm64]
@@ -201,6 +210,7 @@ const SWITCHES: &[&str] = &[
     "no-debuginfo",
     "no-symbols",
     "no-wasm-opt",
+    "hosted-server",
 ];
 
 impl Args {
@@ -424,7 +434,16 @@ fn package(args: &Args) -> Result<(), String> {
         "debuginfo",
         "no-debuginfo",
         "no-symbols",
+        "hosted-server",
     ])?;
+    let hosted = args.switch("hosted-server");
+    if hosted {
+        for client_only in ["store", "pso", "bundle-id", "microphone-use"] {
+            if args.get(client_only).is_some() {
+                return Err(format!("--hosted-server does not take --{client_only}"));
+            }
+        }
+    }
     let symbols = symbols_policy(args, args.switch("shipping"))?;
     let store = match args.get("store") {
         Some(text) => PcStore::parse(text).ok_or_else(|| format!("unknown store {text:?}"))?,
@@ -444,6 +463,28 @@ fn package(args: &Args) -> Result<(), String> {
         PcStore::Epic => return Err("the Epic store adapter is not built yet".into()),
     };
     let game = game(args, store)?;
+    if hosted {
+        if game.target.os() == PcOs::Macos {
+            return Err("--hosted-server makes packages for linux and windows".into());
+        }
+        let (crates, features) = euc_package::server_image::build_closure(
+            &game.engine,
+            &game.name,
+            game.target.triple(),
+            &game.features,
+        )
+        .map_err(|err| err.to_string())?;
+        euc_package::server_image::prove_features(&crates, &features)
+            .map_err(|err| err.to_string())?;
+        println!("server ok: {} links no client or tool crate", game.name);
+        if args.get("binary").is_some() {
+            println!("server: that is of the crates; the --binary given was not looked into");
+        }
+        let app_id = args.path("runtime").map(|dir| dir.join("steam_appid.txt"));
+        if app_id.is_some_and(|file| file.exists()) {
+            return Err("steam_appid.txt is for development: take it out of --runtime".into());
+        }
+    }
     let out = PathBuf::from(args.require("out")?);
     let key_path = args
         .path("key")
@@ -479,7 +520,7 @@ fn package(args: &Args) -> Result<(), String> {
         product: product.clone(),
         version: version.clone(),
         target: game.target,
-        profile: "release".into(),
+        profile: if hosted { "server-ship" } else { "release" }.into(),
         shipping,
         build_id: None,
         executable: binary,
@@ -939,8 +980,13 @@ fn build_release(args: &Args, game: &Game, key: &PublicKey) -> Result<PathBuf, S
     let bin = args.get("bin").unwrap_or(&game.name).to_string();
     // The shipping profile through build-system's plan (PKG-30): line tables, the folder
     // remap the pack's path check wants, and the profile's codegen options.
-    use euc_package::release_build::{release_build_plan, RELEASE_PROFILE};
-    let profile = euc_build::BuildProfile::get_or_engine(&game.engine, RELEASE_PROFILE)?;
+    use euc_package::release_build::{release_build_plan, RELEASE_PROFILE, SERVER_PROFILE};
+    let profile = if args.switch("hosted-server") {
+        SERVER_PROFILE
+    } else {
+        RELEASE_PROFILE
+    };
+    let profile = euc_build::BuildProfile::get_or_engine(&game.engine, profile)?;
     let plan = release_build_plan(
         &profile,
         &game.name,
@@ -951,8 +997,9 @@ fn build_release(args: &Args, game: &Game, key: &PublicKey) -> Result<PathBuf, S
         &euc_build::BuildHost::detect(&game.engine),
     );
     println!(
-        "build: cargo {} (profile {RELEASE_PROFILE})",
-        plan.args.join(" ")
+        "build: cargo {} (profile {})",
+        plan.args.join(" "),
+        profile.name
     );
     let content_key =
         euc_package::content_key::pack_content_key(args.path("content").as_deref(), key)

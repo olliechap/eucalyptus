@@ -245,7 +245,7 @@ pub fn prove_features(
         .collect();
     if !wrong.is_empty() {
         return Err(PackageError::Invalid(format!(
-            "a server image links no client or tool crate, but this build links {}",
+            "a server links no client or tool crate, but this build links {}",
             wrong.join(", ")
         )));
     }
@@ -259,7 +259,7 @@ pub fn prove_features(
         .collect();
     if !on.is_empty() {
         return Err(PackageError::Invalid(format!(
-            "a server image is built with editor and tools off, but this build turns on {}",
+            "a server is built with editor and tools off, but this build turns on {}",
             on.join(", ")
         )));
     }
@@ -270,7 +270,7 @@ pub fn prove_features(
         .collect();
     if !test_only.is_empty() {
         return Err(PackageError::Invalid(format!(
-            "a server image is built with no test-only feature, but this build turns on {}",
+            "a server is built with no test-only feature, but this build turns on {}",
             test_only.join(", ")
         )));
     }

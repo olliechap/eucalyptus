@@ -24,7 +24,7 @@ For a 3D game, start with `start-3d.md` and copy from its example,
 `lighting-3d.md` and `navigation-3d.md` go further, `ground-3d.md` is for large streamed worlds (solid ground, trees
 and rocks), `driving.md` puts the player in a vehicle, `traffic.md`
 fills the streets, `races.md` runs a race, `replays.md` plays one back, `melee.md` is for
-knives and swords, `tick-rate.md` for an online server with a large crowd, `voice.md` for players who talk to each other, `joining.md` for finding and joining servers through Steam. `camera.md` and `movement.md` are for 2D and
+knives and swords, `tick-rate.md` for an online server with a large crowd, `voice.md` for players who talk to each other, `joining.md` for finding and joining servers through Steam, `hosted-server.md` for a server that players run themselves. `camera.md` and `movement.md` are for 2D and
 isometric games only.
 
 ## 2. Check before you write

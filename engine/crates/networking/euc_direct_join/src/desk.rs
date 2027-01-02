@@ -78,6 +78,7 @@ pub enum Left {
     /// The store no longer vouches for them.
     Store(TicketRefusal),
     Banned,
+    Kicked,
 }
 
 /// What [`JoinDesk::pump`] did, for the game's log and metrics. It names nobody.
@@ -161,6 +162,7 @@ pub struct JoinDesk {
     visitors: BTreeMap<StoreId, Visitor>,
     everyone: Limit,
     banned: BTreeSet<PlayerIdentity>,
+    kicked: BTreeSet<PlayerIdentity>,
     admission: Admission,
     came: Vec<(StoreId, Vec<u8>)>,
     verdicts: Vec<TicketVerdict>,
@@ -197,6 +199,7 @@ impl JoinDesk {
             visitors: BTreeMap::new(),
             everyone: Limit::default(),
             banned: BTreeSet::new(),
+            kicked: BTreeSet::new(),
             admission: Admission::default(),
             came: Vec::new(),
             verdicts: Vec::new(),
@@ -249,6 +252,17 @@ impl JoinDesk {
     /// Players who are in or have their place kept.
     pub fn taken(&self) -> usize {
         self.guests.len()
+    }
+
+    /// Sends a player away at the next [`Self::pump`]. They may come back; [`Self::ban`] keeps
+    /// them out.
+    pub fn kick(&mut self, player: PlayerIdentity) {
+        self.kicked.insert(player);
+    }
+
+    /// Who is in, with their connections.
+    pub fn players(&self) -> impl Iterator<Item = (ConnectionId, PlayerIdentity)> + '_ {
+        self.admission.players()
     }
 
     /// Who an admitted connection is.
@@ -510,6 +524,9 @@ impl JoinDesk {
                 // A banned one being checked is refused when the store answers.
                 Stay::Checking { .. } => {}
                 _ if banned => over.push((who, None, Some(DeskNews::SentAway(Left::Banned)))),
+                _ if self.kicked.contains(&player) => {
+                    over.push((who, None, Some(DeskNews::SentAway(Left::Kicked))));
+                }
                 Stay::Coming { until_s, .. } if past(until_s, token_s) => {
                     over.push((who, None, None))
                 }
@@ -519,6 +536,7 @@ impl JoinDesk {
                 _ => {}
             }
         }
+        self.kicked.clear();
         for (who, refusal, said) in over {
             self.end(store, endpoint, who);
             if let Some((nonce, why)) = refusal {
@@ -564,7 +582,8 @@ impl JoinDesk {
             .admit(endpoint, events, |conn| open(store, guests, conn).ok_or(()))
     }
 
-    /// The server stops: every ticket's check ends. The endpoint closes its own connections.
+    /// The server stops: every ticket's check ends. The host says goodbye to the
+    /// connections.
     pub fn close(&mut self, store: &mut impl TicketChecks) {
         for who in std::mem::take(&mut self.guests).into_keys() {
             store.end_ticket(who);

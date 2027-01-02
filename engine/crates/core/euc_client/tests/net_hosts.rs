@@ -12,15 +12,16 @@ use std::collections::BTreeSet;
 use std::net::SocketAddr;
 
 use euc_client::{NetClientDesc, NetClientLoop};
-use euc_direct_join::{DeskDesc, DeskNews, DirectJoin, DirectJoinPlugin, JoinDesk, JoinStep, Left};
+use euc_direct_join::{DirectJoin, JoinStep};
 use euc_ecs::{World, WorldDesc};
 use euc_input::{InputFrame, InputSchema};
 use euc_kernel::{AppDesc, AppMode, JobMode, JobSystem};
 use euc_netcode::{netcode_channels, InputRequest, NetcodeConfig, Prediction};
 use euc_physics::{PhysicsPlugin, PhysicsWorldDesc, StepMode};
 use euc_platform::joining::{JoinTarget, StoreId};
-use euc_platform::{LocalStore, LocalTown, PlatformServices, ServiceEvent, StoreKind};
+use euc_platform::{LocalStore, LocalTown, PlatformServices, ServiceEvent};
 use euc_replication::{replication_channels, NetClassDesc, ReplicationConfig, ReplicationRegistry};
+use euc_server::hosted::{BanFile, HostedGame, HostedServer, HostedSettings};
 use euc_server::{DedicatedServerDesc, DedicatedServerHost, ServerTelemetryDesc};
 use euc_telemetry::{
     BuildId, Consent, EventRegistry, Prop, SessionId, TelemetryClient, TelemetrySettings,
@@ -595,50 +596,48 @@ fn a_game_on_the_hosts_gives_a_player_the_floor() {
 fn a_player_joins_a_server_on_the_hosts_through_a_store() {
     let town = LocalTown::default();
     let target: JoinTarget = format!("euc1/9/127.0.0.1:{SERVER_PORT}").parse().unwrap();
-    let mut place = town.open_server(target);
+    let place = town.open_server(target);
     let net = LoopbackNet::new();
-    let desk = JoinDesk::new(DeskDesc {
+    let files = euc_verify_harness::scratch_dir("net_hosts_hosted");
+    let game = HostedGame {
+        app_id: 0,
         protocol_id: PROTOCOL,
-        store: StoreKind::Local,
-        max_players: 100,
-        password: String::new(),
-        token_s: 30,
-        timeout_s: 10,
-    })
-    .unwrap();
-    let mut desc = EndpointDesc::server(PROTOCOL, layout(), desk.endpoint_key());
-    desc.public_addrs = vec![JoinDesk::public_address()];
+        version: "1.0.0.0".into(),
+        description: "A test".into(),
+        most_players: 100,
+        map: "harbour".into(),
+        port: SERVER_PORT,
+        query_port: SERVER_PORT + 1,
+        keys: Vec::new(),
+    };
+    let settings = HostedSettings::load_or_create(&files.path().join("server.txt"), &game);
+    let bans = BanFile::at(files.path().join("bans.txt"));
+    let mut hosted = HostedServer::start_in_town(settings.unwrap(), bans, game, place).unwrap();
+    let desc = hosted.endpoint_desc(layout());
     let mut server = server_at(&net, TelemetrySettings::default(), None, desc);
-    let plugin = DirectJoinPlugin::new(
-        server.endpoint().clone(),
-        server.events().clone(),
-        server.poll_time().clone(),
-        desk,
-    );
-    server.app_mut().add_plugin(&plugin).unwrap();
-    let desk = plugin.handle();
+    hosted.open(&mut server).unwrap();
 
-    let player = StoreId(5);
-    let mut store = LocalStore::at("nothing is written here").in_town(&town, player);
-    let mut join = DirectJoin::start(&mut store, target, PROTOCOL, "", START).unwrap();
     let telemetry = TelemetryClient::new(
         EventRegistry::engine().unwrap(),
         TelemetrySettings::default(),
         BuildId(0xb1),
         SessionId(352),
     );
-    let mut client: Option<NetClientLoop> = None;
-    let mut news = Vec::new();
-    let mut who = None;
-    for tick in 0..240 {
-        server.step_ticks(1);
-        desk.pump(&mut place, &mut news);
-        for c in &server.events().lock().unwrap().connected {
-            who = desk.desk().player(*c);
-        }
-        if let Some(client) = &mut client {
-            client.frame(DT, &telemetry);
-        } else {
+    let join_in = |server: &mut DedicatedServerHost, hosted: &mut HostedServer| {
+        let mut store = LocalStore::at("nothing is written here").in_town(&town, StoreId(5));
+        let mut join = DirectJoin::start(&mut store, target, PROTOCOL, "", START).unwrap();
+        let mut client: Option<NetClientLoop> = None;
+        for _ in 0..180 {
+            server.step_ticks(1);
+            hosted.tick();
+            for c in &server.events().lock().unwrap().connected {
+                assert_eq!(hosted.player(*c), Some(PlayerIdentity::Local(5)));
+                hosted.set_name(*c, "Ash\n");
+            }
+            if let Some(client) = &mut client {
+                client.frame(DT, &telemetry);
+                continue;
+            }
             let mut said = Vec::new();
             store.pump(&mut said);
             for event in said {
@@ -650,14 +649,41 @@ fn a_player_joins_a_server_on_the_hosts_through_a_store() {
                 client = Some(client_with(&net, None, *token));
             }
         }
-        if tick == 180 {
-            assert!(client.as_ref().unwrap().is_connected());
-            assert_eq!(who, Some(PlayerIdentity::Local(5)));
-            desk.desk().ban(PlayerIdentity::Local(5));
-        }
+        let client = client.unwrap();
+        assert!(client.is_connected());
+        client
+    };
+
+    let mut client = join_in(&mut server, &mut hosted);
+    assert_eq!(hosted.command("players"), "1 of 100\nlocal:5 Ash");
+    let other_store = hosted.command("ban steam:5");
+    assert!(other_store.contains("another store"), "{other_store}");
+    assert_eq!(hosted.command("kick local:6"), "they are not in");
+    assert_eq!(hosted.command(" ban local:5 pushed everyone "), "done");
+    for _ in 0..60 {
+        server.step_ticks(1);
+        hosted.tick();
+        client.frame(DT, &telemetry);
     }
-    assert!(!client.unwrap().is_connected());
+    assert!(!client.is_connected());
     assert_eq!(server.endpoint().lock().unwrap().connected_count(), 0);
-    assert_eq!(news.first(), Some(&DeskNews::LetIn));
-    assert_eq!(news.last(), Some(&DeskNews::SentAway(Left::Banned)));
+    let said = hosted.command("status");
+    assert_eq!(said, "0 of 100 players; 1 let in, 1 sent away");
+    let bans = std::fs::read_to_string(files.path().join("bans.txt")).unwrap();
+    assert!(bans.ends_with("\nlocal:5 pushed everyone\n"), "{bans}");
+
+    drop(client);
+
+    // The server stops, and its players hear of it at once.
+    assert_eq!(hosted.command("unban local:5"), "done");
+    let mut client = join_in(&mut server, &mut hosted);
+    hosted.command("stop");
+    assert!(hosted
+        .stop_flag()
+        .load(std::sync::atomic::Ordering::Relaxed));
+    hosted.close(&server);
+    for _ in 0..30 {
+        client.frame(DT, &telemetry);
+    }
+    assert!(!client.is_connected());
 }

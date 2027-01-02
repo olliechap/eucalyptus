@@ -334,6 +334,18 @@ fn a_banned_player_stays_out_and_one_who_is_in_goes() {
     a.ask(w.now, "");
     w.run(1_000, &mut [&mut a]);
     assert!(a.is_in());
+
+    // A kick is for once.
+    let (_, who) = w.server.desk.players().next().unwrap();
+    w.server.desk.kick(who);
+    w.run(500, &mut [&mut a]);
+    assert!(!a.is_in());
+    assert_eq!(w.server.desk.players().count(), 0);
+    let kicked = DeskNews::SentAway(Left::Kicked);
+    assert_eq!(w.server.news.last(), Some(&kicked));
+    a.ask(w.now, "");
+    w.run(1_000, &mut [&mut a]);
+    assert!(a.is_in());
 }
 
 #[test]

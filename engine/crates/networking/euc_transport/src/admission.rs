@@ -197,6 +197,11 @@ impl Admission {
         self.by_player.get(&player).copied()
     }
 
+    /// Every admitted connection that is live, with who it is.
+    pub fn players(&self) -> impl Iterator<Item = (ConnectionId, PlayerIdentity)> + '_ {
+        self.admitted.iter().map(|(c, p)| (*c, *p))
+    }
+
     /// Connections admitted and still live.
     pub fn len(&self) -> usize {
         self.admitted.len()

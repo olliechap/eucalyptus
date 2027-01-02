@@ -19,7 +19,15 @@ default = ["https"]
 # no async runtime (`xtask check-server`).
 https = ["euc_telemetry/https"]
 
+# A server that players host themselves (ONLN-35, `hosted`): its settings and ban files, its
+# console, and the store that lets players in. `hosted-steam` is the same with Steam.
+hosted = ["dep:euc_direct_join", "dep:euc_platform", "dep:tracing"]
+hosted-steam = ["hosted", "euc_platform/steam-server"]
+
 [dependencies]
+euc_direct_join = { workspace = true, optional = true }
+euc_platform = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
 euc_ecs = { workspace = true }
 euc_input = { workspace = true }
 euc_kernel = { workspace = true }
@@ -33,6 +41,8 @@ euc_transport = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+euc_server = { path = ".", default-features = false, features = ["hosted"] }
+euc_verify_harness = { workspace = true }
 euc_physics = { workspace = true }
 serde_json = { workspace = true }
 

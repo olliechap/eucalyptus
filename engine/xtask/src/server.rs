@@ -330,6 +330,7 @@ pub const SERVER_BUILDS: &[(&str, &[&str])] = &[
     ("euc_telemetry", &["net"]),
     ("euc_telemetry", &["net", "https"]),
     ("euc_server", &[]),
+    ("euc_server", &["hosted-steam"]),
 ];
 
 /// Checks each build in `rules` ([`SERVER_BUILDS`]): the crate with no default features and the
