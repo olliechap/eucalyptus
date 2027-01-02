@@ -7,7 +7,15 @@
 pub use euc_rhi::*;
 pub use euc_rhi_vulkan::{
     probe, CommandEncoder, CommandList, Device, Fence, Instance, PipelineCache, Queue, Readback,
-    StagingRing, TextureReadback,
+    StagingRing, TextureReadback, TimestampReadback,
+};
+
+/// What `lost.rs` opens.
+pub use crate::util::device;
+
+pub use crate::timed_pass::{
+    run_timed_pass, run_timed_pass_headless, start_timed_pass, PassClock, TimedPass, TimedPassDesc,
+    TimedPassProbe, FRAME_PIXELS_1080P,
 };
 
 /// A native backend keeps none of the `wgpu`-only promises.
@@ -16,10 +24,9 @@ macro_rules! wgpu_only {
 }
 
 /// Instance, device, queues, memory (RHI-10b), staging (RHI-10c), readback and the copy commands
-/// (RHI-10d), barriers (RHI-11a), pipelines and compute passes (RHI-12a), and render passes and
-/// markers (RHI-12b) are built: an item that needs only those is kept. Timestamp pools, breadcrumbs
-/// and device loss (`timestamps`, RHI-12c) drop their tests. As a slice lands, its area joins the
-/// kept ones.
+/// (RHI-10d), barriers (RHI-11a), pipelines and compute passes (RHI-12a), render passes and markers
+/// (RHI-12b), and timestamp pools, breadcrumbs and device loss (RHI-12c) are built: every area there
+/// is. An area added later drops its tests until the backend has it and it joins the list here.
 macro_rules! needs {
     (; $($item:item)*) => { $($item)* };
     (memory $(, $area:ident)*; $($item:item)*) => { needs! { $($area),*; $($item)* } };
@@ -29,6 +36,7 @@ macro_rules! needs {
     (pipelines $(, $area:ident)*; $($item:item)*) => { needs! { $($area),*; $($item)* } };
     (compute $(, $area:ident)*; $($item:item)*) => { needs! { $($area),*; $($item)* } };
     (commands $(, $area:ident)*; $($item:item)*) => { needs! { $($area),*; $($item)* } };
+    (timestamps $(, $area:ident)*; $($item:item)*) => { needs! { $($area),*; $($item)* } };
     ($($area:ident),+; $($item:item)*) => {};
 }
 

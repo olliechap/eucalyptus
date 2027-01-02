@@ -11,12 +11,14 @@ use euc_rhi::{
 };
 
 use crate::binding::Bindings;
+use crate::breadcrumbs::Breadcrumbs;
 use crate::caps::{Adapter, QueuePlan, Supported};
 use crate::command::{CommandEncoder, PoolRecycler};
 use crate::instance::InstanceShared;
 use crate::labels::Names;
 use crate::log::ValidationLog;
 use crate::memory::Allocator;
+use crate::pass_timer::PassTimer;
 use crate::pipeline::Pipelines;
 use crate::queue::{Fence, PhysQueue, Queue, Timeline};
 use crate::readback::ReadbackRing;
@@ -48,6 +50,8 @@ pub(crate) struct Shared {
     /// a submit on another queue waits for it until it completes. Read and written under the
     /// submit lock.
     pub carried_at: Mutex<Option<(usize, u64)>>,
+    /// The queue (an index) of the newest submit that used a timestamp pool. Under the submit lock.
+    pub timed_on: Mutex<Option<usize>>,
     /// The device was made with `VK_EXT_memory_budget`.
     pub memory_budget_ext: bool,
     /// Samplers, bind group layouts and descriptor pools (RHI-12a).
@@ -65,6 +69,10 @@ pub(crate) struct Shared {
     pub plan: QueuePlan,
     pub timeline: Timeline,
     pub pools: PoolRecycler,
+    /// The passes of the last submits, and the GPU's marks of them (RHI-12c).
+    pub breadcrumbs: Breadcrumbs,
+    /// Each frame's timed passes (RHI-12c).
+    pub pass_timer: Mutex<PassTimer>,
     pub errors: Arc<ValidationLog>,
     frame_serials: Mutex<VecDeque<u64>>,
     max_frames_in_flight: AtomicU32,
@@ -88,6 +96,7 @@ impl Drop for Shared {
             let _ = self.raw.device_wait_idle();
             self.pipelines.destroy_all();
             self.bindings.destroy_all(&self.raw);
+            self.breadcrumbs.destroy(self);
             self.staging.destroy_all(self);
             self.readback.destroy_all(self);
             self.resources.destroy_all(self);
@@ -242,6 +251,7 @@ impl Device {
                 staging: StagingRing::new(weak.clone(), cap_bytes, max_buffer),
                 readback: ReadbackRing::default(),
                 carried_at: Mutex::new(None),
+                timed_on: Mutex::new(None),
                 memory_budget_ext: s.memory_budget,
                 bindings: Bindings::default(),
                 pipelines,
@@ -255,6 +265,8 @@ impl Device {
                 plan,
                 timeline: Timeline::new(queues, adapter.max_timeline_difference),
                 pools: PoolRecycler::default(),
+                breadcrumbs: Breadcrumbs::new(desc.breadcrumbs),
+                pass_timer: Mutex::default(),
                 errors,
                 frame_serials: Mutex::new(VecDeque::new()),
                 max_frames_in_flight: AtomicU32::new(u32::from(
@@ -375,7 +387,7 @@ impl Device {
         self.shared.readback.end_frame(&self.shared, *submitted);
     }
 
-    /// Ends a frame: ends the staging and readback rings' frame, waits so no more than
+    /// Ends a frame: reads its timed passes ([`Device::timed_pass`]), ends the staging and readback rings' frame, waits so no more than
     /// `max_frames_in_flight` frames are queued, then lands reads and frees what the GPU has
     /// finished with. A lost device does nothing here.
     pub fn end_frame(&self, frame: u64) {
@@ -383,6 +395,7 @@ impl Device {
         if self.is_lost() {
             return;
         }
+        self.read_timed_passes();
         self.end_ring_frames();
         let serial = self.submitted_serial();
         let limit = self.max_frames_in_flight() as usize;
@@ -450,13 +463,12 @@ impl Device {
     /// Loses the device on purpose, as a driver reset would, for tests and drills: from now on
     /// nothing is submitted, waits return at once, and fallible calls return
     /// [`RhiError::DeviceLost`]. Vulkan cannot lose a device on request, so the driver keeps
-    /// running; only this backend's view of it changes.
+    /// running; only this backend's view of it changes. As at a real loss, the work that counts as
+    /// finished is what had been seen to finish.
     pub fn simulate_loss(&self, reason: &str) {
-        if self
-            .shared
-            .timeline
-            .mark_lost(reason, self.shared.completed())
-        {
+        let timeline = &self.shared.timeline;
+        if timeline.mark_lost(reason, timeline.completed_cached()) {
+            self.shared.loss();
             self.shared.errors.report(
                 ValidationKind::Backend,
                 format!("device lost: {reason} (simulated)"),

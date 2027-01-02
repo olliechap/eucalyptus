@@ -191,13 +191,13 @@ impl Timeline {
 
     /// The other queues, each with the value on its semaphore, that a submit on queue `index`
     /// waits for, so uploads and device-path reads land as if there were one queue. A submit that
-    /// carries them waits for the newest work of every other queue, which was all given to it
-    /// before; any other waits for the newest submit that carried some (`carried_at`), while that
+    /// carries them (`after_all`), or takes timestamps over from another queue, waits for the newest
+    /// work of every other queue, which was all given to it before; any other waits for the newest submit that carried some (`carried_at`), while that
     /// runs. Called under the submit lock.
     fn queue_waits(
         &self,
         index: usize,
-        carries_work: bool,
+        after_all: bool,
         carried_at: Option<(usize, u64)>,
     ) -> Vec<(usize, u64)> {
         let others = self
@@ -205,7 +205,7 @@ impl Timeline {
             .iter()
             .enumerate()
             .filter(|(at, _)| *at != index);
-        if carries_work {
+        if after_all {
             return others
                 .filter_map(|(at, queue)| Some((at, *queue.state().pending.back()?)))
                 .collect();
@@ -331,6 +331,7 @@ impl Shared {
             .timeline
             .mark_lost(&reason, self.timeline.completed.load(Ordering::Acquire))
         {
+            self.loss();
             self.errors
                 .report(ValidationKind::Backend, format!("device lost: {reason}"));
             // Reads awaited as futures now give `DeviceLost`.
@@ -1050,7 +1051,14 @@ impl Queue {
             .carried_at
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let queue_waits = shared.timeline.queue_waits(index, carries_work, carried_at);
+        // Timestamps move to another queue only once it has finished with them.
+        let timed = lists.iter().any(|list| list.timed);
+        let mut timed_on = shared
+            .timed_on
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let after_all = carries_work || (timed && timed_on.is_some_and(|last| last != index));
+        let queue_waits = shared.timeline.queue_waits(index, after_all, carried_at);
         wait_pairs.extend(
             queue_waits
                 .iter()
@@ -1088,6 +1096,9 @@ impl Queue {
             shared.assert_in_range(&wait_infos);
             shared.assert_in_range(&signal_infos);
         }
+        // Before the GPU can begin any of it, so a loss in the call below names its passes.
+        let passes = lists.iter().flat_map(CommandList::breadcrumbs);
+        shared.breadcrumbs.submitting(serial, passes);
         let submit_now = || {
             let raw_queue = queue.raw.lock().unwrap_or_else(PoisonError::into_inner);
             // SAFETY: the queue is externally synchronised by its lock
@@ -1097,8 +1108,9 @@ impl Queue {
             // or texture it uses that was destroyed before this submit is still there, as the list
             // pins it, and then waits for this submit's serial (`used_after_destroy`), as one
             // destroyed later does; no placed one was destroyed before it (checked above). The
-            // staging ring's pending list, then the readback ring's, come first in the batch: both were just recorded from pools of this queue's family,
-            // and every chunk the uploads read was closed with no fill still writing it. A list of
+            // staging ring's pending list, then the readback ring's, come first in the batch: both
+            // were just recorded from pools of this queue's family, and every chunk the uploads read
+            // was closed with no fill still writing it. A list of
             // layout moves, recorded just now likewise, runs before each list that needs its
             // images in other states, so each image is in the layout every barrier and copy names
             // when it runs (VUID-VkImageMemoryBarrier2-oldLayout-01197,
@@ -1188,6 +1200,7 @@ impl Queue {
                 }
                 return Err(lost);
             }
+            shared.breadcrumbs.refused();
             // Nothing ran: the closed chunks take the newest serial before this one, the pending
             // uploads are dropped (and said so), and every image rests in the state it did. Their
             // own list goes first, as it names the chunks and holds no pin.
@@ -1249,6 +1262,9 @@ impl Queue {
                 .carried_at
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner) = Some((index, serial));
+        }
+        if timed {
+            *timed_on = Some(index);
         }
         if let Some(list) = &mut uploads {
             list.retire(serial);
@@ -1764,6 +1780,42 @@ mod tests {
         assert_eq!(device.memory_report().pending_destroy, 0);
         // Only the refusal: the layer saw nothing.
         assert_eq!(device.take_validation_errors().len(), 1);
+    }
+
+    /// RHI-12c: two queues never use a timestamp pool at once, and only a queue that takes one over
+    /// waits.
+    #[test]
+    fn timestamps_move_between_queues_in_order() {
+        let Some(device) = device(1 << 31) else {
+            return;
+        };
+        let pool = device.create_timestamp_pool(2).unwrap();
+        // A batch still running on the copy queue, which a wait for every queue would take in.
+        let copy = &device.shared.timeline.queues[2];
+        submit(&device, QueueKind::Copy, &[], &[]).unwrap();
+        let mut waits = Vec::new();
+        for (kind, timed) in [
+            (QueueKind::Graphics, true),
+            (QueueKind::Graphics, true),
+            (QueueKind::AsyncCompute, false),
+            (QueueKind::AsyncCompute, true),
+            (QueueKind::AsyncCompute, true),
+            (QueueKind::Graphics, true),
+        ] {
+            let mut encoder = device.encoder(kind);
+            if timed {
+                encoder.write_timestamp(pool.at(0));
+            }
+            copy.state().pending = [1].into();
+            copy.state().waits = PendingWaits::default();
+            let list = encoder.finish();
+            device.queue(kind).submit(vec![list], &[], &[]).unwrap();
+            waits.push(!copy.state().waits.0.is_empty());
+        }
+        assert_eq!(waits, [false, false, false, true, false, true]);
+        copy.state().pending.clear();
+        device.wait_idle().unwrap();
+        assert_eq!(device.take_validation_errors(), []);
     }
 
     #[test]

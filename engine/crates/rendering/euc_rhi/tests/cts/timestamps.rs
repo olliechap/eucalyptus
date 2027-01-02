@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use euc_rhi::*;
+use crate::target::*;
 
 use crate::util::*;
 

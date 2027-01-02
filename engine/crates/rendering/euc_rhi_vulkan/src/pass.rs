@@ -14,8 +14,7 @@ use ash::vk;
 use euc_rhi::pipeline_core::Unbound;
 use euc_rhi::{
     AccessScope, AliasEvent, BindGroup, BindGroupDesc, Buffer, BufferUsage, ComputePassDesc,
-    PassTimestamps, PipelineHandle, RhiError, TextureState, ValidationKind,
-    MAX_PUSH_CONSTANT_BYTES,
+    PipelineHandle, RhiError, TextureState, ValidationKind, MAX_PUSH_CONSTANT_BYTES,
 };
 
 use crate::barriers::{Area, ImageStates, Kind, Span, Use};
@@ -24,6 +23,7 @@ use crate::command::CommandEncoder;
 use crate::pipeline::Compiled;
 use crate::render_pass::{Op, Render};
 use crate::resources::BufferInfo;
+use crate::timestamps::PassSlots;
 
 /// The pipeline commands use.
 #[derive(Default)]
@@ -61,6 +61,8 @@ pub(crate) struct PassState {
     pub layout: vk::PipelineLayout,
     /// This pass set a pipeline, so the push constants are its own.
     begun: bool,
+    /// Its timestamps (RHI-12c).
+    pub times: PassSlots,
     /// Markers begun in the pass and not ended.
     pub markers: u32,
     /// What the pass, or one dispatch, uses.
@@ -82,6 +84,7 @@ impl PassState {
         self.dirty = 0;
         self.begun = false;
         self.markers = 0;
+        self.times = PassSlots::default();
         self.uses.clear();
         self.render.begin();
     }
@@ -317,16 +320,6 @@ impl CommandEncoder {
         }
     }
 
-    /// No timestamp pool exists before RHI-12c, so one named here is not this device's.
-    pub(crate) fn refuse_timestamps(&mut self, timestamps: Option<PassTimestamps>) {
-        if timestamps.is_some_and(|t| t.begin.or(t.end).is_some()) {
-            self.report(
-                ValidationKind::InvalidHandle,
-                "timestamp pool was destroyed".into(),
-            );
-        }
-    }
-
     /// Starts a compute pass. Dispatches go into it until [`Self::end_compute_pass`].
     pub fn begin_compute_pass(&mut self, desc: &ComputePassDesc<'_>) {
         if !self.require_no_pass("begin_compute_pass") {
@@ -343,8 +336,11 @@ impl CommandEncoder {
             );
             return;
         }
-        self.refuse_timestamps(desc.timestamps);
+        self.breadcrumb(&desc.label);
+        let times = self.pass_slots(desc.timestamps);
+        self.stamp(times.begin);
         self.pass.begin(Open::Compute);
+        self.pass.times = times;
         self.stats.compute_passes += 1;
         if let Some(cmd) = self.cmd() {
             // SAFETY: the buffer is recording and only this encoder has it.
@@ -367,12 +363,15 @@ impl CommandEncoder {
                 unsafe { self.device.shared.names.end(cmd) };
             }
         }
+        self.stamp(self.pass.times.end);
+        self.end_breadcrumb();
         self.pass.end();
     }
 
     /// Binds a pipeline. A pending pipeline skips the following draws or dispatches; a failed one
     /// also logs an error.
     pub fn set_pipeline(&mut self, pipeline: PipelineHandle) {
+        self.note_pipeline(pipeline);
         match self.pass.open {
             Open::No => {
                 self.report(

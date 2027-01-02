@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use crate::command::{CommandList, EncoderScratch, PassMark};
 use crate::lost::LossState;
+use crate::lost_core::{BreadcrumbRing, LostSnapshot, PassProgress};
 use crate::readback::{PendingRead, ReadbackRing, RingSlice};
 
 use crate::staging::{self, StagingRing};
@@ -71,7 +72,7 @@ pub(crate) struct Timeline {
     /// Placed resources alive: while 0, encoders note nothing for the check.
     pub(crate) placed_count: std::sync::atomic::AtomicUsize,
     /// The passes of the last [`BREADCRUMB_SUBMITS`] submits, by serial (RHI-08).
-    breadcrumbs: Mutex<VecDeque<SubmitMarks>>,
+    breadcrumbs: Mutex<BreadcrumbRing>,
     /// Encoder lists handed back by submitted command lists, for the next encoders (RHI-32).
     scratch: Mutex<Vec<EncoderScratch>>,
     lost_at: Mutex<Option<LostSnapshot>>,
@@ -80,36 +81,8 @@ pub(crate) struct Timeline {
     pub(crate) page: Arc<crate::page::PageWaits>,
 }
 
-/// Submits whose passes the timeline keeps for a device-lost report.
-pub const BREADCRUMB_SUBMITS: usize = 64;
-
 /// Encoder scratch lists the timeline keeps for reuse; more are dropped.
 const SPARE_SCRATCH: usize = 64;
-
-/// One submit's breadcrumbs. Its first `len` marks are the submit's; the rest are kept from an
-/// older submit for their memory, so the ring copies a submit's marks in without allocating
-/// once it has grown to fit (RHI-32).
-#[derive(Default)]
-struct SubmitMarks {
-    serial: u64,
-    len: usize,
-    marks: Vec<PassMark>,
-}
-
-impl SubmitMarks {
-    fn marks(&self) -> &[PassMark] {
-        &self.marks[..self.len]
-    }
-}
-
-/// The timeline when the device was lost.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct LostSnapshot {
-    pub(crate) reason: String,
-    pub(crate) completed: u64,
-    pub(crate) submitted: u64,
-    pub(crate) breadcrumbs: Vec<(u64, Vec<PassMark>)>,
-}
 
 impl Timeline {
     /// `completed` is shared with `staging`, which reads it to retire chunks.
@@ -135,7 +108,7 @@ impl Timeline {
             in_place: Arc::default(),
             placed: Mutex::default(),
             placed_count: std::sync::atomic::AtomicUsize::new(0),
-            breadcrumbs: Mutex::new(VecDeque::with_capacity(BREADCRUMB_SUBMITS)),
+            breadcrumbs: Mutex::default(),
             scratch: Mutex::new(Vec::new()),
             lost_at: Mutex::new(None),
             page: Arc::new(crate::page::PageWaits::new(
@@ -172,21 +145,21 @@ impl Timeline {
     fn take_snapshot(&self) -> Option<LostSnapshot> {
         let mut lost_at = self.lost_at.try_lock().ok()?;
         if lost_at.is_none() {
-            let breadcrumbs: Vec<(u64, Vec<PassMark>)> = self
+            let submits = self
                 .breadcrumbs
                 .try_lock()
-                .map(|b| b.iter().map(|s| (s.serial, s.marks().to_vec())).collect())
+                .map(|ring| ring.snapshot(|()| PassProgress::Unknown))
                 .unwrap_or_default();
             let submitted = self
                 .submitted
                 .try_lock()
                 .map(|s| *s)
-                .unwrap_or_else(|_| breadcrumbs.last().map_or(0, |(serial, _)| *serial));
+                .unwrap_or_else(|_| submits.last().map_or(0, |submit| submit.serial));
             *lost_at = Some(LostSnapshot {
                 reason: self.loss.reason(),
                 completed: self.completed(),
                 submitted,
-                breadcrumbs,
+                submits,
             });
         }
         lost_at.clone()
@@ -203,7 +176,7 @@ impl Timeline {
                 reason: self.loss.reason(),
                 completed: self.completed(),
                 submitted: self.submitted(),
-                breadcrumbs: Vec::new(),
+                submits: Vec::new(),
             })
         })
     }
@@ -318,22 +291,7 @@ impl Timeline {
             }
         });
         if let Ok(mut breadcrumbs) = self.breadcrumbs.lock() {
-            // The oldest submit's slot takes this one's marks, over its own kept memory.
-            let mut slot = if breadcrumbs.len() >= BREADCRUMB_SUBMITS {
-                breadcrumbs.pop_front().unwrap_or_default()
-            } else {
-                SubmitMarks::default()
-            };
-            slot.serial = serial;
-            slot.len = 0;
-            for pass in passes {
-                match slot.marks.get_mut(slot.len) {
-                    Some(kept) => kept.copy_from(pass),
-                    None => slot.marks.push(pass.clone()),
-                }
-                slot.len += 1;
-            }
-            breadcrumbs.push_back(slot);
+            breadcrumbs.push(serial, passes.into_iter().map(|pass| (pass, ())));
         }
         // wgpu 31: `None` is a submission that never reached the driver (a lost device), so
         // there is no index to wait on; a wait for its serial polls the device as a whole.
@@ -689,6 +647,7 @@ impl Queue {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lost_core::BREADCRUMB_SUBMITS;
     use crate::pipeline::PipelineHandle;
     use crate::Device;
 
@@ -726,24 +685,24 @@ mod tests {
         assert_eq!(last, first + BREADCRUMB_SUBMITS as u64);
         {
             let ring = timeline.breadcrumbs.lock().unwrap();
-            assert_eq!(ring.len(), BREADCRUMB_SUBMITS);
-            let newest = ring.back().unwrap();
+            assert_eq!(ring.submits().len(), BREADCRUMB_SUBMITS);
+            let newest = ring.submits().next_back().unwrap();
             assert_eq!(newest.serial, last);
-            assert_eq!(newest.marks(), narrow);
+            assert_eq!(newest.marks.list(), narrow);
             assert_eq!(
-                newest.marks.len(),
+                newest.marks.kept().len(),
                 3,
                 "the old slot's marks are kept as spares"
             );
-            assert!(newest.marks[0].name.capacity() >= wide[0].name.len());
+            assert!(newest.marks.kept()[0].name.capacity() >= wide[0].name.len());
         }
         assert!(timeline.mark_lost("test"));
         let snapshot = timeline.lost_snapshot().unwrap();
-        assert_eq!(snapshot.breadcrumbs.len(), BREADCRUMB_SUBMITS);
-        assert_eq!(snapshot.breadcrumbs.first().unwrap().0, first + 1);
-        assert_eq!(
-            snapshot.breadcrumbs.last().unwrap(),
-            &(last, narrow.to_vec())
-        );
+        assert_eq!(snapshot.submits.len(), BREADCRUMB_SUBMITS);
+        assert_eq!(snapshot.submits.first().unwrap().serial, first + 1);
+        let newest = snapshot.submits.last().unwrap();
+        assert_eq!(newest.serial, last);
+        let [pass] = narrow;
+        assert_eq!(newest.passes, [(pass, PassProgress::Unknown)]);
     }
 }

@@ -4,7 +4,7 @@
 //! libtest's harness, so nothing else allocates while the counting allocator counts. Here no
 //! `wgpu` is under the RHI, so the whole of it is held to 0: opening the encoder, its passes on
 //! a mip and a layer of a texture with depth, barriers, markers, groups, push constants, dispatches
-//! and every kind of draw, and finishing the list.
+//! and every kind of draw, each pass timed and marked (RHI-12c), and finishing the list.
 
 use euc_memory::CountingAllocator;
 use euc_rhi::*;
@@ -49,6 +49,7 @@ struct Scene {
     drawn: BindGroup,
     draw: PipelineHandle,
     fill: PipelineHandle,
+    times: TimestampPool,
 }
 
 fn scene(device: &Device) -> Scene {
@@ -195,6 +196,7 @@ fn scene(device: &Device) -> Scene {
         drawn,
         draw,
         fill,
+        times: device.create_timestamp_pool(SLOTS).unwrap(),
     }
 }
 
@@ -203,7 +205,15 @@ fn frame(device: &Device, s: &Scene, passes: &[(SubresourceRange, RenderPassDesc
     let start = allocations();
     let mut encoder = device.encoder_labeled(QueueKind::Graphics, "record_alloc");
     encoder.begin_marker("frame");
-    encoder.begin_compute_pass(&ComputePassDesc::new("fill"));
+    encoder.breadcrumb("copies");
+    encoder.write_timestamp(s.times.at(0));
+    encoder.begin_compute_pass(&ComputePassDesc {
+        label: "fill".into(),
+        timestamps: Some(PassTimestamps {
+            begin: Some(s.times.at(1)),
+            end: Some(s.times.at(2)),
+        }),
+    });
     encoder.set_pipeline(s.fill);
     encoder.set_bind_group(0, s.group);
     for _ in 0..DRAWS {
@@ -247,6 +257,7 @@ fn frame(device: &Device, s: &Scene, passes: &[(SubresourceRange, RenderPassDesc
         encoder.end_render_pass();
     }
     encoder.end_marker();
+    encoder.resolve_timestamps(s.times, 0, SLOTS);
     let list = encoder.finish();
     let recording = allocations() - start;
     let stats = list.stats();
@@ -265,6 +276,8 @@ fn frame(device: &Device, s: &Scene, passes: &[(SubresourceRange, RenderPassDesc
 }
 
 const DRAWS: u32 = 64;
+/// One outside the passes and two a pass.
+const SLOTS: u32 = 7;
 
 fn main() {
     let instance = Instance::new(&InstanceDesc::default()).unwrap();
@@ -297,7 +310,10 @@ fn main() {
             label: "draw".into(),
             color: vec![ColorAttachment::clear(of(s.color), [0.0, 0.0, 0.0, 1.0])],
             depth: Some(DepthAttachment::clear(of(s.depth), 0.0)),
-            timestamps: None,
+            timestamps: Some(PassTimestamps {
+                begin: Some(s.times.at(3 + mip * 2)),
+                end: Some(s.times.at(4 + mip * 2)),
+            }),
         };
         (range, pass)
     });

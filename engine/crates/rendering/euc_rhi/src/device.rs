@@ -21,6 +21,7 @@ use crate::queue::{Fence, InPlace, Queue, QueueKind, Timeline};
 use crate::readback::{self, ReadbackRing, ReadbackStats, RingSlice};
 use crate::readback_core::{self, TextureRead};
 use crate::staging::{self, StagingDesc, StagingRing};
+use crate::timer_core::{ticks, ticks_to_ns};
 use crate::types::{
     AddressMode, BufferDesc, BufferUsage, FilterMode, Format, FormatClass, MemoryLocation,
     SamplerDesc, TextureAspect, TextureCompression, TextureDesc, TextureDimension, TextureUsage,
@@ -149,6 +150,10 @@ pub struct DeviceDesc {
     pub dx12_shaders: KeepDx12Shaders,
     /// The upload staging ring's cap and backing (RHI-06, `rhi.staging_ring_mb`).
     pub staging: StagingDesc,
+    /// Whether the GPU marks each pass as it begins and ends, so a loss report says which one was
+    /// running (RHI-12c, `rhi.breadcrumbs`). The native Vulkan backend reads it; `wgpu` cannot have
+    /// the GPU write one, and reports by whole submits either way.
+    pub breadcrumbs: bool,
     /// Gives a native device a browser's WebGPU profile (RHI-35): only the features WebGPU
     /// defines, without immediates, and exactly its default limits, so tests show on a desktop
     /// driver what a page would refuse. A no-op on a page, whose browser sets the profile.
@@ -193,6 +198,7 @@ impl Default for DeviceDesc {
             pso_cache: None,
             dx12_shaders: KeepDx12Shaders::No,
             staging: StagingDesc::default(),
+            breadcrumbs: true,
             web_profile: false,
             web_profile_storage_per_stage: None,
         }
@@ -1274,26 +1280,6 @@ impl std::future::Future for TimestampReadback {
             .poll(cx)
             .map(|result| result.map(|bytes| ticks_to_ns(&bytes, period_ns)))
     }
-}
-
-/// Resolved timestamp bytes as their little-endian `u64` ticks.
-fn ticks(bytes: &[u8]) -> Vec<u64> {
-    bytes
-        .as_chunks::<8>()
-        .0
-        .iter()
-        .map(|b| u64::from_le_bytes(*b))
-        .collect()
-}
-
-/// Resolved timestamp bytes (little-endian `u64` ticks) as nanoseconds.
-pub(crate) fn ticks_to_ns(bytes: &[u8], period_ns: f64) -> Vec<f64> {
-    bytes
-        .as_chunks::<8>()
-        .0
-        .iter()
-        .map(|b| u64::from_le_bytes(*b) as f64 * period_ns)
-        .collect()
 }
 
 impl Drop for Readback {

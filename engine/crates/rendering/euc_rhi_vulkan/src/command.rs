@@ -13,20 +13,23 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ash::vk;
+use euc_rhi::lost_core::PassMarks;
 use euc_rhi::pipeline_core::next_list;
 use euc_rhi::{
-    AliasEvent, Buffer, EncoderStats, PipelineHandle, Placed, QueueKind, RawHandle, Texture,
-    ValidationKind,
+    AliasEvent, Buffer, EncoderStats, PassMark, PipelineHandle, Placed, QueueKind, RawHandle,
+    Texture, ValidationKind,
 };
 
 use crate::barriers::Tracking;
 use crate::binding::ListSets;
+use crate::breadcrumbs::{Place, BLOCK, BLOCKS};
 use crate::device::{Device, Shared};
 use crate::labels::takes_labels;
 use crate::pass::{KeptGroups, Open, PassState};
 use crate::readback::OwedRead;
 use crate::render_pass::Op;
 use crate::resources::Pin;
+use crate::timestamps::Slot;
 
 /// Free pools the recycler keeps; more are destroyed as they come back.
 const MAX_FREE_POOLS: usize = 64;
@@ -41,6 +44,9 @@ pub(crate) struct PoolEntry {
     events_used: usize,
     /// The descriptor sets of the list's own bind groups (RHI-12a).
     pub(crate) sets: ListSets,
+    /// The breadcrumbs' blocks its passes have their places in, and the places used (RHI-12c).
+    blocks: Vec<u32>,
+    places_used: u32,
 }
 
 impl PoolEntry {
@@ -57,6 +63,19 @@ impl PoolEntry {
         }
         self.events_used += 1;
         Some(self.events[self.events_used - 1])
+    }
+
+    /// A place for a pass's marks, in a block `clear` empties when it is new to this list; `None`
+    /// when every block is in use.
+    pub(crate) fn place(&mut self, pools: &PoolRecycler, clear: impl FnOnce(u32)) -> Option<u32> {
+        let within = self.places_used % BLOCK;
+        if within == 0 {
+            let block = pools.take_block()?;
+            clear(block);
+            self.blocks.push(block);
+        }
+        self.places_used += 1;
+        Some(self.blocks.last()? * BLOCK + within)
     }
 
     /// Whether the buffer names any event.
@@ -86,6 +105,8 @@ pub(crate) struct PoolRecycler {
     free: Mutex<Vec<PoolEntry>>,
     in_flight: Mutex<VecDeque<(u64, PoolEntry)>>,
     scratch: Mutex<Vec<Scratch>>,
+    /// The breadcrumbs' blocks given back, and how many were ever given out.
+    blocks: Mutex<(Vec<u32>, u32)>,
 }
 
 /// The empty buffers an encoder records into: lists give them back when they are dropped.
@@ -100,6 +121,9 @@ struct Scratch {
     pass: PassState,
     pipelines: Vec<PipelineHandle>,
     groups: KeptGroups,
+    stamps: Vec<Slot>,
+    marks: PassMarks,
+    places: Vec<Place>,
 }
 
 impl Scratch {
@@ -113,6 +137,9 @@ impl Scratch {
         self.pass.clear();
         self.pipelines.clear();
         self.groups.clear();
+        self.stamps.clear();
+        self.marks.clear();
+        self.places.clear();
         // Last: what the pins keep may go now.
         self.pins.clear();
     }
@@ -122,6 +149,16 @@ impl PoolRecycler {
     fn scratch(&self) -> Scratch {
         let mut scratch = self.scratch.lock().unwrap_or_else(PoisonError::into_inner);
         scratch.pop().unwrap_or_default()
+    }
+
+    fn take_block(&self) -> Option<u32> {
+        let mut blocks = self.blocks.lock().unwrap_or_else(PoisonError::into_inner);
+        let (free, made) = &mut *blocks;
+        free.pop().or_else(|| {
+            let block = (*made < BLOCKS).then_some(*made)?;
+            *made += 1;
+            Some(block)
+        })
     }
 
     fn keep_scratch(&self, mut used: Scratch) {
@@ -159,6 +196,8 @@ impl PoolRecycler {
                 events: Vec::new(),
                 events_used: 0,
                 sets: ListSets::default(),
+                blocks: Vec::new(),
+                places_used: 0,
             }),
             Err(err) => {
                 // SAFETY: the pool holds no buffers and was never used.
@@ -176,6 +215,13 @@ impl PoolRecycler {
         let reset =
             unsafe { raw.reset_command_pool(entry.pool, vk::CommandPoolResetFlags::empty()) };
         entry.events_used = 0;
+        entry.places_used = 0;
+        // The buffer that wrote the marks in them has finished, or never ran.
+        self.blocks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .0
+            .append(&mut entry.blocks);
         // SAFETY: as above: only the pool's buffer, now reset, binds its sets.
         unsafe { entry.sets.reset(raw) };
         let mut free = self.free.lock().unwrap_or_else(PoisonError::into_inner);
@@ -284,6 +330,15 @@ pub struct CommandEncoder {
     pub(crate) pipelines: Vec<PipelineHandle>,
     /// Bind groups the list uses: held, their sets stay.
     pub(crate) groups: KeptGroups,
+    /// Timestamps written and not yet copied to their pools' buffers (RHI-12c).
+    pub(crate) stamps: Vec<Slot>,
+    /// It uses a timestamp pool: its submit waits for the last one that did on another queue, as
+    /// neither queries nor their values may be used by two queues at once.
+    pub(crate) timed: bool,
+    /// Its breadcrumbs, each one's place for the GPU's marks, and that of the one still open.
+    pub(crate) marks: PassMarks,
+    pub(crate) places: Vec<Place>,
+    pub(crate) open_place: Place,
     /// Markers begun outside any pass and not ended (RHI-12b).
     markers: u32,
     /// Not finished yet, so its buffers are still its own.
@@ -310,6 +365,9 @@ impl CommandEncoder {
             pass,
             pipelines,
             groups,
+            stamps,
+            marks,
+            places,
         } = device.shared.pools.scratch();
         let alias_tracking = device.shared.resources.has_placed() && device.validation_enabled();
         Self {
@@ -331,6 +389,11 @@ impl CommandEncoder {
             list: next_list(),
             pipelines,
             groups,
+            stamps,
+            marks,
+            places,
+            open_place: None,
+            timed: false,
             markers: 0,
             recording: true,
         }
@@ -463,6 +526,9 @@ impl CommandEncoder {
             pass: std::mem::take(&mut self.pass),
             pipelines: std::mem::take(&mut self.pipelines),
             groups: std::mem::take(&mut self.groups),
+            stamps: std::mem::take(&mut self.stamps),
+            marks: std::mem::take(&mut self.marks),
+            places: std::mem::take(&mut self.places),
         }
     }
 
@@ -476,6 +542,8 @@ impl CommandEncoder {
                 "marker left open at finish".into(),
             );
         }
+        self.land_timestamps();
+        self.end_breadcrumb();
         self.close_barriers();
         let shared = &self.device.shared;
         let mut entry = self.entry.take();
@@ -509,6 +577,9 @@ impl CommandEncoder {
             pass,
             pipelines,
             groups,
+            stamps,
+            marks,
+            places,
         } = self.take_scratch();
         self.recording = false;
         CommandList {
@@ -526,7 +597,11 @@ impl CommandEncoder {
             reads,
             pipelines,
             groups,
+            stamps,
+            marks,
+            places,
             pass,
+            timed: self.timed,
         }
     }
 }
@@ -603,8 +678,15 @@ pub struct CommandList {
     /// The pipelines it noted in the cache until it is submitted or dropped, and its groups.
     pipelines: Vec<PipelineHandle>,
     groups: KeptGroups,
+    /// Its breadcrumbs, and where the GPU marks them (RHI-12c).
+    marks: PassMarks,
+    places: Vec<Place>,
     /// Empty, on its way back to the device.
     pass: PassState,
+    /// As [`CommandEncoder::timed`].
+    pub(crate) timed: bool,
+    /// Empty, as `pass` is.
+    stamps: Vec<Slot>,
 }
 
 impl CommandList {
@@ -614,6 +696,16 @@ impl CommandList {
 
     pub fn stats(&self) -> EncoderStats {
         self.stats
+    }
+
+    /// The passes it recorded, in order.
+    pub fn passes(&self) -> &[PassMark] {
+        self.marks.list()
+    }
+
+    /// The passes, each with its place.
+    pub(crate) fn breadcrumbs(&self) -> impl Iterator<Item = (&PassMark, Place)> {
+        self.marks.list().iter().zip(self.places.iter().copied())
     }
 
     pub(crate) fn same_device(&self, shared: &Arc<Shared>) -> bool {
@@ -658,6 +750,9 @@ impl Drop for CommandList {
             pass: std::mem::take(&mut self.pass),
             pipelines: std::mem::take(&mut self.pipelines),
             groups: std::mem::take(&mut self.groups),
+            stamps: std::mem::take(&mut self.stamps),
+            marks: std::mem::take(&mut self.marks),
+            places: std::mem::take(&mut self.places),
         });
     }
 }

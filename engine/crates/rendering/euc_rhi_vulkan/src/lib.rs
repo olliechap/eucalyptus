@@ -26,6 +26,7 @@
 
 mod barriers;
 mod binding;
+mod breadcrumbs;
 mod caps;
 mod command;
 mod copy;
@@ -36,6 +37,7 @@ mod log;
 mod mapped;
 mod memory;
 mod pass;
+mod pass_timer;
 mod pipeline;
 mod pool;
 mod queue;
@@ -45,6 +47,7 @@ mod render_pass;
 mod resources;
 mod shader;
 mod staging;
+mod timestamps;
 mod tlsf;
 mod uploads;
 mod views;
@@ -58,6 +61,7 @@ pub use pipeline::PipelineCache;
 pub use queue::{Fence, Queue};
 pub use readback::{Readback, TextureReadback};
 pub use staging::StagingRing;
+pub use timestamps::TimestampReadback;
 
 /// Every Vulkan adapter on the machine with its caps, for a settings page's GPU probe; empty
 /// when the machine has no Vulkan loader or no adapter this backend can use.

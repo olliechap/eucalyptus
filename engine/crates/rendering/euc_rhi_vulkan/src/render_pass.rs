@@ -328,6 +328,7 @@ impl CommandEncoder {
             );
             return;
         }
+        self.breadcrumb(label);
         self.pass.begin(Open::SkippedRender);
         let most = self.device.caps().max_color_attachments as usize;
         let problem = if desc.color.len() > most.min(MAX_COLORS) {
@@ -426,7 +427,7 @@ impl CommandEncoder {
             );
             return;
         }
-        self.refuse_timestamps(desc.timestamps);
+        self.pass.times = self.pass_slots(desc.timestamps);
         let render = &mut self.pass.render;
         (render.extent, render.samples) = (extent, samples);
         render.text.push_str(label);
@@ -490,6 +491,7 @@ impl CommandEncoder {
         match self.pass.open {
             Open::Render => {}
             Open::SkippedRender => {
+                self.end_breadcrumb();
                 self.pass.end();
                 return;
             }
@@ -508,8 +510,12 @@ impl CommandEncoder {
             let uses = std::mem::take(&mut self.pass.uses.list);
             self.before_uses(&uses);
             self.pass.uses.list = uses;
+            let times = self.pass.times;
+            self.stamp(times.begin);
             self.record_pass(cmd);
+            self.stamp(times.end);
         }
+        self.end_breadcrumb();
         self.pass.end();
     }
 

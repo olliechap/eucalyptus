@@ -5,8 +5,8 @@
 //! the passes its command lists recorded ([`crate::PassMark`]), by serial. When the device is
 //! lost, the newest serial the GPU had finished splits them into finished passes and passes that
 //! were still queued or running. The granularity is one submit: a submit that did not finish may
-//! have run some of its passes. The native backends (P4) will write real GPU breadcrumbs behind
-//! the same encoder calls.
+//! have run some of its passes. The Vulkan backend has the GPU mark each pass as it begins and ends
+//! (RHI-12c), so its report says how far each one got ([`PassProgress`]).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -14,9 +14,8 @@ use std::sync::{Arc, Mutex};
 use euc_diagnostics::{CrashKind, CrashReport};
 use serde_json::json;
 
-use crate::command::PassMark;
+use crate::lost_core::{LostSnapshot, PassProgress};
 use crate::pipeline::PipelineHandle;
-use crate::queue::LostSnapshot;
 use crate::readback_core::Wakers;
 use crate::validation::RhiValidationError;
 
@@ -133,6 +132,8 @@ pub struct LostPass {
     pub pipelines: Vec<String>,
     /// Pipelines the pass bound that its breadcrumb's cap dropped ([`PassMark::dropped`]).
     pub dropped_pipelines: u32,
+    /// How far the GPU had got with it.
+    pub progress: PassProgress,
 }
 
 /// What a lost device was doing.
@@ -146,10 +147,11 @@ pub struct DeviceLostInfo {
     pub completed_serial: u64,
     /// The newest serial submitted.
     pub submitted_serial: u64,
-    /// The last pass of the newest finished submit the device still had breadcrumbs for.
+    /// The last pass known to have finished, of those the device still had breadcrumbs for: the last
+    /// of the newest finished submit, or a later one the GPU marked as finished.
     pub last_finished_pass: Option<String>,
-    /// The first pass of the oldest submit that had not finished: the first pass that may have
-    /// been running.
+    /// The first pass, of the submits that had not finished, not marked as finished: the first that
+    /// may have been running.
     pub last_started_pass: Option<String>,
     /// Every pass of the submits that had not finished, in submission order.
     pub in_flight_passes: Vec<LostPass>,
@@ -159,7 +161,7 @@ pub struct DeviceLostInfo {
 
 impl DeviceLostInfo {
     /// `label` names a pipeline handle, as the pipeline cache does.
-    pub(crate) fn new(
+    pub fn new(
         snapshot: LostSnapshot,
         frame: u64,
         validation_tail: Vec<RhiValidationError>,
@@ -167,18 +169,21 @@ impl DeviceLostInfo {
     ) -> Self {
         let completed = snapshot.completed;
         let last_finished_pass = snapshot
-            .breadcrumbs
+            .submits
             .iter()
             .rev()
-            .filter(|(serial, _)| *serial <= completed)
-            .find_map(|(_, passes)| passes.last())
-            .map(|pass| pass.name.clone());
+            .find_map(|submit| {
+                submit.passes.iter().rev().find(|(_, progress)| {
+                    submit.serial <= completed || *progress == PassProgress::Finished
+                })
+            })
+            .map(|(pass, _)| pass.name.clone());
         let in_flight_passes: Vec<LostPass> = snapshot
-            .breadcrumbs
+            .submits
             .iter()
-            .filter(|(serial, _)| *serial > completed)
-            .flat_map(|(_, passes)| passes.iter())
-            .map(|pass: &PassMark| LostPass {
+            .filter(|submit| submit.serial > completed)
+            .flat_map(|submit| &submit.passes)
+            .map(|(pass, progress)| LostPass {
                 name: pass.name.clone(),
                 pipelines: pass
                     .pipelines
@@ -186,6 +191,7 @@ impl DeviceLostInfo {
                     .map(|&p| label(p).unwrap_or_else(|| format!("pipeline {}", p.0)))
                     .collect(),
                 dropped_pipelines: pass.dropped,
+                progress: *progress,
             })
             .collect();
         Self {
@@ -194,7 +200,10 @@ impl DeviceLostInfo {
             completed_serial: completed,
             submitted_serial: snapshot.submitted,
             last_finished_pass,
-            last_started_pass: in_flight_passes.first().map(|pass| pass.name.clone()),
+            last_started_pass: in_flight_passes
+                .iter()
+                .find(|pass| pass.progress != PassProgress::Finished)
+                .map(|pass| pass.name.clone()),
             in_flight_passes,
             validation_tail,
         }
@@ -213,16 +222,22 @@ impl DeviceLostInfo {
             }
             all
         };
+        let marked = self
+            .in_flight_passes
+            .iter()
+            .any(|pass| pass.progress != PassProgress::Unknown);
         json!({
             "reason": self.reason,
             "frame": self.frame,
             "queue": "graphics",
-            "granularity": "submit",
+            "granularity": if marked { "pass" } else { "submit" },
             "completed_serial": self.completed_serial,
             "submitted_serial": self.submitted_serial,
             "last_started_pass": self.last_started_pass,
             "last_finished_pass": self.last_finished_pass,
             "pass_names": self.in_flight_passes.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+            // Beside `pass_names`, one each.
+            "pass_progress": self.in_flight_passes.iter().map(|p| p.progress.name()).collect::<Vec<_>>(),
             "pipeline_keys": pipelines,
             // Pipelines the in-flight passes bound past their breadcrumbs' cap, not listed.
             "pipelines_dropped": self.in_flight_passes.iter().map(|p| u64::from(p.dropped_pipelines)).sum::<u64>(),
@@ -258,10 +273,20 @@ mod tests {
     use std::panic::AssertUnwindSafe;
 
     use super::*;
-    use crate::command::MAX_MARK_PIPELINES;
+    use crate::command::{PassMark, MAX_MARK_PIPELINES};
+    use crate::lost_core::LostSubmit;
 
     /// Pipeline handles 0.. are named by `NAMES`.
     const NAMES: [&str; 4] = ["shadow", "pbr", "tonemap", "fxaa"];
+
+    /// A submit of passes whose progress only its serial tells.
+    fn submit(serial: u64, passes: Vec<PassMark>) -> LostSubmit {
+        let passes = passes.into_iter().map(|p| (p, PassProgress::Unknown));
+        LostSubmit {
+            serial,
+            passes: passes.collect(),
+        }
+    }
 
     fn mark(name: &str, pipelines: &[&str]) -> PassMark {
         PassMark {
@@ -284,12 +309,12 @@ mod tests {
             reason: "reset".into(),
             completed: 2,
             submitted: 4,
-            breadcrumbs: vec![
-                (1, vec![mark("shadow", &["shadow"])]),
-                (2, vec![mark("gbuffer", &["pbr"]), mark("lighting", &[])]),
+            submits: vec![
+                submit(1, vec![mark("shadow", &["shadow"])]),
+                submit(2, vec![mark("gbuffer", &["pbr"]), mark("lighting", &[])]),
                 // A copy-only submit with no passes.
-                (3, vec![]),
-                (
+                submit(3, vec![]),
+                submit(
                     4,
                     vec![mark("post", &["tonemap", "fxaa"]), mark("ui", &["tonemap"])],
                 ),
@@ -311,6 +336,43 @@ mod tests {
         );
         assert_eq!(report.frames, ["pass post", "pass ui"]);
         assert!(report.attachment(GPU_CRASH_ATTACHMENT).is_some());
+        assert_eq!(json["granularity"], "submit");
+    }
+
+    #[test]
+    fn a_pass_the_gpu_marked_is_placed_by_its_mark() {
+        use PassProgress::{Finished, Queued, Started, Unknown};
+        let pass = |name, progress| (mark(name, &[]), progress);
+        let info = |passes| {
+            let old = submit(1, vec![mark("old", &[])]);
+            let snapshot = LostSnapshot {
+                completed: 1,
+                submitted: 2,
+                submits: vec![old, LostSubmit { serial: 2, passes }],
+                ..LostSnapshot::default()
+            };
+            DeviceLostInfo::new(snapshot, 0, Vec::new(), label)
+        };
+        // A pass may begin before one ahead of it has finished: the first is the likelier culprit.
+        let hung = info(vec![
+            pass("shadow", Finished),
+            pass("light", Started),
+            pass("sky", Started),
+            pass("post", Queued),
+        ]);
+        assert_eq!(hung.last_finished_pass.as_deref(), Some("shadow"));
+        assert_eq!(hung.last_started_pass.as_deref(), Some("light"));
+        assert_eq!(hung.in_flight_passes.len(), 4);
+        let json: serde_json::Value = serde_json::from_str(&hung.to_json()).unwrap();
+        assert_eq!(json["granularity"], "pass");
+        assert_eq!(
+            json["pass_progress"],
+            json!(["finished", "started", "started", "queued"])
+        );
+        let none_marked = info(vec![pass("shadow", Unknown)]);
+        assert_eq!(none_marked.last_finished_pass.as_deref(), Some("old"));
+        let all_done = info(vec![pass("shadow", Finished)]);
+        assert_eq!(all_done.last_started_pass, None);
     }
 
     #[test]
@@ -319,7 +381,7 @@ mod tests {
             reason: "hang".into(),
             completed: 0,
             submitted: 1,
-            breadcrumbs: vec![(1, vec![mark("first", &[])])],
+            submits: vec![submit(1, vec![mark("first", &[])])],
         };
         let info = DeviceLostInfo::new(snapshot, 0, Vec::new(), label);
         assert_eq!(info.last_finished_pass, None);
@@ -427,7 +489,7 @@ mod tests {
             reason: "reset".into(),
             completed: 0,
             submitted: 1,
-            breadcrumbs: vec![(1, vec![pass])],
+            submits: vec![submit(1, vec![pass])],
         };
         let info = DeviceLostInfo::new(snapshot, 1, Vec::new(), |_| None);
         assert_eq!(info.in_flight_passes[0].dropped_pipelines, 4);

@@ -16,7 +16,7 @@ use euc_rhi::{
     AliasTracker, Buffer, BufferDesc, BufferUsage, Format, MemoryLocation, Placed, Placement,
     RawHandle, RhiError, RhiMemoryBudget, RhiMemoryReport, RhiValidationError, SharingMode,
     Texture, TextureAspect, TextureDesc, TextureDimension, TextureUsage, TextureView,
-    TextureViewDesc, TransientHeap, ValidationKind, ViewDimension, ViewRef,
+    TextureViewDesc, TimestampPool, TransientHeap, ValidationKind, ViewDimension, ViewRef,
 };
 
 use crate::barriers::{Area, ImageStates};
@@ -25,6 +25,7 @@ use crate::memory::{
     Dedication, HostRange, MappedPtr, MemAlloc, MemoryStats, Owner, Tiling, DEDICATED_TARGET_BYTES,
 };
 use crate::pool::Pool;
+use crate::timestamps::Queries;
 use crate::views::{self, ImageView, ViewKey};
 
 /// Where a resource's memory came from.
@@ -43,6 +44,24 @@ struct BufferEntry {
     /// uploads into it): an in-place write waits for none (RHI-10c).
     last_use: AtomicU64,
     pin: Pin,
+    /// A timestamp pool's queries and their count, whose values this buffer holds: destroyed with it
+    /// (RHI-12c).
+    queries: Option<(vk::QueryPool, u32)>,
+}
+
+impl BufferEntry {
+    /// # Safety
+    /// No submit or list still uses the buffer.
+    unsafe fn destroy_raw(&self, raw: &ash::Device) {
+        // SAFETY: the caller's contract (VUID-vkDestroyBuffer-buffer-00922,
+        // VUID-vkDestroyQueryPool-queryPool-00793): whatever uses the queries uses the buffer.
+        unsafe {
+            raw.destroy_buffer(self.raw, None);
+            if let Some((queries, _)) = self.queries {
+                raw.destroy_query_pool(queries, None);
+            }
+        }
+    }
 }
 
 /// Shared by a resource's table entry, or the staging ring's chunk, and whatever may still name its
@@ -304,9 +323,8 @@ impl Resources {
         let mut tables = self.write();
         let raw = &device.raw;
         for entry in tables.buffers.drain() {
-            // SAFETY: the caller's contract: no submit still uses the buffer
-            // (VUID-vkDestroyBuffer-buffer-00922).
-            unsafe { raw.destroy_buffer(entry.raw, None) };
+            // SAFETY: the caller's contract.
+            unsafe { entry.destroy_raw(raw) };
             if let Binding::Owned(alloc) = entry.memory {
                 // SAFETY: its only resource was just destroyed.
                 unsafe { device.memory.free(raw, alloc) };
@@ -816,6 +834,7 @@ impl Device {
             memory: Binding::Owned(alloc),
             last_use: AtomicU64::new(0),
             pin: Pin::default(),
+            queries: None,
         });
         Ok(Buffer::from_raw(handle))
     }
@@ -823,17 +842,44 @@ impl Device {
     /// Destroys the buffer once the GPU has finished the work submitted so far. A stale or
     /// already destroyed handle logs one `InvalidHandle`.
     pub fn destroy_buffer(&self, buffer: Buffer) {
-        if self.shared.resources.write().buffers.retire(buffer.raw()) {
-            // On the retired list before its heap forgets it, so a heap destroyed meanwhile finds
-            // one or the other and never goes first.
-            self.retire(Retired::Buffer(buffer.raw()));
-            self.unplace(buffer.into());
-        } else {
+        if !self.retire_buffer(buffer) {
             self.shared.errors.report(
                 ValidationKind::InvalidHandle,
                 format!("destroy_buffer on stale handle {buffer:?}"),
             );
         }
+    }
+
+    /// Destroys a buffer, or a timestamp pool with its own; `false` for a stale handle.
+    pub(crate) fn retire_buffer(&self, buffer: Buffer) -> bool {
+        let live = self.shared.resources.write().buffers.retire(buffer.raw());
+        if live {
+            // On the retired list before its heap forgets it, so a heap destroyed meanwhile finds
+            // one or the other and never goes first.
+            self.retire(Retired::Buffer(buffer.raw()));
+            self.unplace(buffer.into());
+        }
+        live
+    }
+
+    /// Makes a live buffer that nothing uses yet a timestamp pool's, which owns `queries` from here.
+    pub(crate) fn attach_queries(&self, buffer: Buffer, queries: vk::QueryPool, slots: u32) {
+        let mut tables = self.shared.resources.write();
+        if let Some(entry) = tables.buffers.get_mut(buffer.raw()) {
+            entry.queries = Some((queries, slots));
+        }
+    }
+
+    /// A live timestamp pool's queries.
+    pub(crate) fn queries(&self, pool: TimestampPool) -> Option<Queries> {
+        let tables = self.tables();
+        let entry = tables.buffers.get(pool.raw())?;
+        let (raw, slots) = entry.queries?;
+        Some(Queries {
+            raw,
+            buffer: entry.raw,
+            slots,
+        })
     }
 
     pub fn buffer_desc(&self, buffer: Buffer) -> Option<BufferDesc> {
@@ -1102,6 +1148,7 @@ impl Device {
                 memory: Binding::Placed,
                 last_use: AtomicU64::new(0),
                 pin: Pin::default(),
+                queries: None,
             })
         };
         let buffer = Buffer::from_raw(handle);
@@ -1571,9 +1618,8 @@ impl Device {
                     if let Some(entry) = tables.buffers.free(h) {
                         // SAFETY: the buffer was destroyed by the caller at serial <=
                         // `completed`, so every submit that could use it has finished, and its
-                        // handle no longer resolves, so nothing records it again
-                        // (VUID-vkDestroyBuffer-buffer-00922).
-                        unsafe { raw.destroy_buffer(entry.raw, None) };
+                        // handle no longer resolves, so nothing records it again.
+                        unsafe { entry.destroy_raw(raw) };
                         if let Binding::Owned(alloc) = entry.memory {
                             // SAFETY: its only resource was just destroyed, after its last use
                             // completed.

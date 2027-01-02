@@ -479,6 +479,7 @@ impl Drop for OwedRead {
 
 // ---------- Reads ----------
 
+#[derive(Clone, Copy)]
 enum ReadSource {
     Ring(RingSlice),
     /// A `MemoryLocation::Readback` buffer, claimed in the ring's in-place set under this handle.
@@ -641,6 +642,29 @@ impl Readback {
     }
 }
 
+/// A read that does not keep its device, for one the device keeps itself
+/// ([`Device::take_kept`]). Nothing gives its slice back if it is never taken.
+pub(crate) struct KeptRead {
+    source: ReadSource,
+    size: u64,
+    serial: u64,
+    in_stream: Option<Arc<AtomicU64>>,
+}
+
+impl Readback {
+    /// The read without its device. Not for one polled as a future.
+    pub(crate) fn keep(mut self) -> KeptRead {
+        debug_assert!(!self.done && self.key.is_none());
+        self.done = true;
+        KeptRead {
+            source: self.source,
+            size: self.size,
+            serial: self.serial,
+            in_stream: self.in_stream.take(),
+        }
+    }
+}
+
 impl Drop for Readback {
     fn drop(&mut self) {
         if !self.done {
@@ -721,6 +745,23 @@ impl std::future::Future for TextureReadback {
 }
 
 impl Device {
+    /// As [`Readback::try_take`]. What it gives is given once: `kept` is not used again.
+    pub(crate) fn take_kept(&self, kept: &KeptRead) -> Option<Result<Vec<u8>, RhiError>> {
+        let mut read = Readback {
+            device: self.clone(),
+            source: kept.source,
+            size: kept.size,
+            serial: kept.serial,
+            in_stream: kept.in_stream.clone(),
+            key: None,
+            done: false,
+        };
+        let taken = read.try_take();
+        // Dropped here without giving the slice back: the read is still out, or was just taken.
+        read.done = true;
+        taken
+    }
+
     /// A read of a ring slice, its copy in the pending list: submits it.
     fn submit_read(&self, slice: RingSlice, size: u64) -> Result<Readback, RhiError> {
         // Owns the slice from here, so an error releases it.

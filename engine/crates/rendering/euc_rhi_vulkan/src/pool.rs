@@ -59,6 +59,14 @@ impl<T> Pool<T> {
         slot.value.as_ref()
     }
 
+    pub(crate) fn get_mut(&mut self, handle: RawHandle) -> Option<&mut T> {
+        let slot = self.slots.get_mut(handle.index as usize)?;
+        if slot.generation != handle.generation || slot.retired {
+            return None;
+        }
+        slot.value.as_mut()
+    }
+
     /// A retired slot's value, until it is freed.
     pub(crate) fn retired(&self, handle: RawHandle) -> Option<&T> {
         let slot = self.slots.get(handle.index as usize)?;
