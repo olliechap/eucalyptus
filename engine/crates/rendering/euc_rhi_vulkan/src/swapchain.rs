@@ -4,14 +4,14 @@
 //! - **An image's round.** [`Swapchain::acquire`] gives a semaphore the presentation engine signals once
 //!   it is done with the image. The first submit that uses the image waits for it ([`Presentable`]),
 //!   whichever queue and thread it is on. [`Swapchain::present`] makes the last one: it moves the image
-//!   to `PRESENT_SRC_KHR`, signals the image's own semaphore, and ends its handle in one step under the
-//!   submit lock, so no submit can use an image that is the presentation engine's. The present waits for
-//!   that semaphore.
+//!   to `PRESENT_SRC_KHR` and signals the image's own semaphore. It ends the image's handle first, all
+//!   under the submit lock, so no later submit can use an image that is the presentation engine's. The
+//!   present waits for that semaphore.
 //! - **Reuse.** An acquire's semaphore is free once the submit that waited for it has completed. An
-//!   image's own is free once that image is acquired again, since the presentation engine gives an image
-//!   back only after the present that waited for it.
-//! - **Replacing one.** A resize, a new mode or an outdated surface makes a new `VkSwapchainKHR` from the
-//!   old one. The old one is destroyed when the submits that used it have completed, no unsubmitted list
+//!   image's own is signalled again behind the wait for the image's next acquire, whose signal the
+//!   presentation engine gives only once it is done with the present that waited for it.
+//! - **Replacing one.** A resize, a new mode or an outdated surface makes a new `VkSwapchainKHR` from
+//!   the old one. The old one is destroyed when the submits that used it have completed, no unsubmitted list
 //!   names its images, and its presents are done with their semaphores: a fence on each present says so
 //!   where the driver has `VK_EXT_swapchain_maintenance1`, and elsewhere the queue is waited for.
 //! - **Pacing.** An acquire waits until few enough frames are ahead of it. With `VK_KHR_present_wait`
@@ -307,13 +307,22 @@ impl Shared {
         if self.retired_chains().is_empty() {
             return;
         }
-        let _submitted = self.timeline.lock_submitted();
-        let mut retired = self.retired_chains();
-        for at in (0..retired.len()).rev() {
-            if retired[at].idle(self, completed) {
-                // SAFETY: just checked.
-                unsafe { retired.swap_remove(at).destroy(self) };
+        let idle: Vec<Chain> = {
+            let _submitted = self.timeline.lock_submitted();
+            // Under the lock, as a submit that loses the device holds it: that batch notes no use.
+            if self.timeline.is_lost() {
+                return;
             }
+            self.retired_chains()
+                .extract_if(.., |chain| chain.idle(self, completed))
+                .collect()
+        };
+        // With no lock held: destroying a swapchain may message the window's thread on Windows, and the
+        // last one on a surface lets go of the window, whose drop may call the device.
+        for chain in idle {
+            // SAFETY: it was idle, and stays so: its handles resolve no more, nothing names its images,
+            // and only this has it.
+            unsafe { chain.destroy(self) };
         }
     }
 
@@ -321,8 +330,9 @@ impl Shared {
     pub(crate) fn destroy_chains(&self) {
         for chain in std::mem::take(&mut *self.retired_chains()) {
             self.wait_presents(&chain.presents);
-            // SAFETY: the device is idle or lost, every `Swapchain` is gone (each holds the device),
-            // and the presents are done, or a second did not end them and nothing will.
+            // SAFETY: the device is idle or lost, and every `Swapchain` is gone (each holds the
+            // device). A present that a second did not end is still pending, and destroying its chain
+            // then breaks Vulkan's rules: the last resort, as the device goes either way.
             unsafe { chain.destroy(self) };
         }
     }
@@ -556,6 +566,10 @@ struct Forced {
 }
 
 /// Images a window shows, acquired and presented in turn.
+///
+/// On Windows, making a swapchain, acquiring and presenting may send the window a message and wait for
+/// its thread. Use it from that thread, or while that thread keeps handling messages and does not wait
+/// for the device.
 pub struct Swapchain {
     device: Device,
     surface: Arc<SurfaceShared>,
@@ -806,8 +820,9 @@ impl Swapchain {
         // (VUID-vkQueuePresentKHR-pSwapchains-01292, checked as the swapchain was made). The image is
         // acquired from this live chain and will be in `PRESENT_SRC_KHR` when `done` is signalled
         // (VUID-VkPresentInfoKHR-pImageIndices-01430): the submit just made moves it there, signals
-        // `done`, and ended its handle, so no later submit moves it. `done` is binary, has that
-        // signal pending and no other wait (VUID-vkQueuePresentKHR-pWaitSemaphores-03267, -03268). An
+        // `done`, and ended its handle, so no later submit moves it. `done` is binary
+        // (VUID-vkQueuePresentKHR-pWaitSemaphores-03267), its signal was just submitted (-03268) and
+        // nothing else waits for it (-01294). An
         // id is above every one before it (VUID-VkPresentIdKHR-presentIds-04999) and is chained only
         // with its feature on, as is the fence, which is unsignalled and unused
         // (VUID-VkSwapchainPresentFenceInfoEXT-pFences-07758, -07759).
@@ -1061,9 +1076,11 @@ impl Swapchain {
                 .push_next(&mut views);
         }
         // SAFETY: the adapter presents to the surface from the graphics queue
-        // (VUID-VkSwapchainCreateInfoKHR-surface-01270), and every field is one the surface offers now
-        // (`Plan::new`; -presentMode-02839, -imageFormat-01273, -pNext-07781, -preTransform-01279,
-        // -compositeAlpha-01280, -imageUsage, and -imageExtent-01689: it is not 0). Views in another
+        // (VUID-VkSwapchainCreateInfoKHR-surface-01270), and every field is one the surface offered just
+        // now (`Plan::new`; -presentMode-02839, -presentMode-01281, -minImageCount-01272,
+        // -imageFormat-01273, -pNext-07781, -preTransform-01279, -compositeAlpha-01280,
+        // -presentMode-01427, and -imageExtent-01689: it is not 0). A window that changes in between
+        // has the driver refuse it, or answer out of date later. Views in another
         // format are asked for only with that extension on, and list the image's own
         // (-flags-03168, -pNext-04099). The old chain is
         // this surface's and not retired (-oldSwapchain-01933): one is retired only here, below, or
@@ -1128,8 +1145,8 @@ impl Swapchain {
         }
     }
 
-    /// Retires the chain there is, and waits until it and every older one of the surface can go; false
-    /// when one cannot, as an unsubmitted list names its images.
+    /// Retires the chain there is, and waits until it and every older one of the surface are gone; false
+    /// when one is not: an unsubmitted list names its images, or its frames or presents take too long.
     fn clear_surface(&mut self) -> bool {
         self.out = None;
         self.queued.clear();
@@ -1155,15 +1172,29 @@ impl Swapchain {
         if !self.device.is_lost() {
             shared.collect_chains(shared.completed());
         }
+        // Only chains hold the surface besides this. One that is not in the list is being destroyed by
+        // another thread.
         let ours = |chain: &Chain| Arc::ptr_eq(&chain.surface, &self.surface);
-        !shared.retired_chains().iter().any(ours)
+        let pause = Duration::from_millis(1);
+        for _ in 0..ACQUIRE_TIMEOUT.as_millis() {
+            if Arc::strong_count(&self.surface) == 1 {
+                return true;
+            }
+            if shared.retired_chains().iter().any(ours) {
+                return false;
+            }
+            std::thread::sleep(pause);
+        }
+        false
     }
 
     /// Makes a new surface for the window in place of a lost one, which no chain may outlive.
     fn replace_surface(&mut self) -> Result<(), RhiError> {
         if !self.clear_surface() {
             return Err(RhiError::Surface(
-                "the surface is lost, and a command list still uses an image of it".into(),
+                "the surface is lost, and something still uses an image of it: a command list not \
+                 submitted, or frames that take too long"
+                    .into(),
             ));
         }
         let surface = Surface {

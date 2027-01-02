@@ -454,7 +454,7 @@ fn a_lost_surface_is_made_again() {
     assert!(swapchain.acquire().unwrap().is_none());
     let refused = swapchain.acquire().map(|_| ());
     assert!(
-        matches!(&refused, Err(RhiError::Surface(m)) if m.contains("still uses")),
+        matches!(&refused, Err(RhiError::Surface(m)) if m.contains("still uses an image")),
         "{refused:?}"
     );
     drop(list);
@@ -834,4 +834,107 @@ fn nothing_is_left_when_the_device_goes() {
         let left = errors.take();
         assert!(left.is_empty(), "{left:?}");
     }
+}
+
+/// What stands in for a window calls the device as it goes, on the thread that polls.
+#[test]
+fn a_window_may_use_the_device_as_it_is_dropped() {
+    struct Window(Device, Arc<Mutex<u32>>);
+    impl Drop for Window {
+        fn drop(&mut self) {
+            self.0.poll();
+            let _ = self.0.submitted_serial();
+            *self.1.lock().unwrap() += 1;
+        }
+    }
+    let Some((instance, device)) = device() else {
+        return;
+    };
+    let dropped = Arc::new(Mutex::new(0));
+    let window = Arc::new(Window(device.clone(), Arc::clone(&dropped)));
+    let surface = instance.create_headless_surface_for(window).unwrap();
+    let mut swapchain = device.create_swapchain(surface, &desc()).unwrap();
+    let image = swapchain.acquire().unwrap().unwrap();
+    let late = clearing(&device, image.texture(), 1.0);
+    submit(&device, clearing(&device, image.texture(), 0.0)).unwrap();
+    swapchain.present(image);
+    drop(swapchain);
+    assert_eq!(*dropped.lock().unwrap(), 0, "the list holds the chain");
+    drop(late);
+    device.poll();
+    assert_eq!((*dropped.lock().unwrap(), retired(&device)), (1, 0));
+    no_errors(&device);
+}
+
+/// The batch that lost the device notes no use, so nothing goes before the device does.
+#[test]
+fn a_lost_device_keeps_its_retired_chains() {
+    let Some((instance, device)) = device() else {
+        return;
+    };
+    let mut swapchain = swapchain(&instance, &device);
+    frame(&device, &mut swapchain);
+    let image = swapchain.acquire().unwrap().unwrap();
+    let late = clearing(&device, image.texture(), 1.0);
+    swapchain.present(image);
+    swapchain.resize([5, 5]).unwrap();
+    assert_eq!(retired(&device), 1);
+    drop(late);
+    device.simulate_loss("test");
+    device.shared.collect_chains(u64::MAX);
+    assert_eq!(retired(&device), 1);
+}
+
+/// A read asked for on another thread is carried before the image is given back, or is refused.
+#[test]
+fn a_read_on_another_thread_never_follows_the_present() {
+    let Some((instance, device)) = device() else {
+        return;
+    };
+    let mut swapchain = swapchain(&instance, &device);
+    let (send, images) = std::sync::mpsc::channel::<Texture>();
+    std::thread::scope(|scope| {
+        let reading = device.clone();
+        let reader = scope.spawn(move || {
+            let (mut landed, mut refused) = (0, 0);
+            for texture in images {
+                loop {
+                    match reading.read_texture_async(texture, 0, 0) {
+                        Ok(read) => {
+                            read.wait(&reading).unwrap();
+                            landed += 1;
+                        }
+                        Err(RhiError::InvalidHandle(_)) => break refused += 1,
+                        Err(err) => panic!("{err}"),
+                    }
+                }
+            }
+            (landed, refused)
+        });
+        for at in 0..40_u32 {
+            let image = swapchain.acquire().unwrap().unwrap();
+            let index = swapchain.out.as_ref().unwrap().0;
+            submit(&device, clearing(&device, image.texture(), 1.0)).unwrap();
+            send.send(image.texture()).unwrap();
+            // At another point of the reader's loop each time.
+            std::thread::sleep(Duration::from_micros(u64::from(at * 37 % 400)));
+            swapchain.present(image);
+            let states = Arc::clone(&swapchain.chain.as_ref().unwrap().images[index].states);
+            std::thread::sleep(Duration::from_micros(200));
+            assert_eq!(states.resting(), [TextureState::Present], "frame {at}");
+        }
+        drop(send);
+        let (landed, refused) = reader.join().unwrap();
+        assert!(landed > 0 && refused == 40, "{landed} {refused}");
+    });
+    // Layer 1.3.275 does not read a present's fence. If another thread sees the frame's last submit
+    // finish before the layer has recorded the present, it calls `done` in use until something later on
+    // the queue has finished. So the queue is waited for here, and the log shows what else there is.
+    let shared = &device.shared;
+    let queue = &shared.timeline.queues[shared.plan.graphics];
+    queue
+        .with_raw(|queue| unsafe { shared.raw.queue_wait_idle(queue) })
+        .unwrap();
+    drop(swapchain);
+    no_errors(&device);
 }

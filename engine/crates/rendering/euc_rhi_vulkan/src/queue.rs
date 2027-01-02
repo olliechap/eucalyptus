@@ -803,7 +803,7 @@ impl Fence {
 /// What a present adds to the submit that ends its frame (RHI-12f).
 #[derive(Clone, Copy)]
 pub(crate) struct PresentSubmit {
-    /// The image's handle, which stops resolving with this submit.
+    /// The image's handle, which stops resolving with this submit, made or refused.
     pub image: RawHandle,
     /// Signalled when the submit, and everything before it on its queue, is done.
     pub done: vk::Semaphore,
@@ -1069,7 +1069,17 @@ impl Queue {
         // readback ring's pending reads follow them (RHI-10d), and are taken first: an upload
         // queued before a read is then in this submit if the read is.
         let carries = shared.on_graphics_family(index);
+        if let Some(present) = &present {
+            // Before the reads are taken: one of this image asked for on another thread is among them,
+            // and runs before the image is moved, or finds the handle gone. Under the submit lock, so
+            // no later submit uses the image either.
+            shared.resources.hide_image(present.image);
+        }
         let reads = shared.readback.before_submit(carries);
+        #[cfg(test)]
+        if let Some(present) = &present {
+            assert!(!shared.resources.texture_live(present.image));
+        }
         let closing = if carries {
             shared.staging.before_submit()
         } else {
@@ -1214,8 +1224,10 @@ impl Queue {
             // (VUID-vkQueueSubmit2-semaphore-03873, -03871); the wait covers every stage, so the
             // image's first layout move comes after it. A present's semaphore is unsignalled, with
             // nothing pending on it, when this signals it (VUID-vkQueueSubmit2-semaphore-03868):
-            // the present before, if any, waited for it, and had done so when its image was
-            // acquired again (swapchain.rs).
+            // the present before, if any, waited for it, and this signal comes after the wait for
+            // the image's newest acquire, which the presentation engine signals once it is done with
+            // that present. That wait is in this batch, earlier on this queue, or behind the wait for
+            // the queue that used the image.
             unsafe {
                 shared
                     .raw
@@ -1223,10 +1235,11 @@ impl Queue {
             }
         };
         // A batch goes without its pending uploads or its layout moves only if there are none.
-        let unrecorded = moves.unrecorded
-                || uploads.as_ref().is_some_and(|list| list.raw().is_none())
-                // A present's own list is the one that moves its image.
-                || (present.is_some() && lists.iter().any(|list| list.raw().is_none()));
+        // A present's own list is the one that moves its image.
+        let unmoved = present.is_some() && lists.iter().any(|list| list.raw().is_none());
+        let unrecorded = unmoved
+            || moves.unrecorded
+            || uploads.as_ref().is_some_and(|list| list.raw().is_none());
         #[cfg(test)]
         let unrecorded = {
             if shared.timeline.lose_while_recording.load(Ordering::Relaxed) {
@@ -1304,7 +1317,7 @@ impl Queue {
                 );
             }
             let what = if unrecorded {
-                "no command buffer for the pending uploads, layout moves or present, so the submit was not \
+                "no command buffer for the uploads, layout moves or present, so the submit was not \
                  made"
             } else {
                 "vkQueueSubmit2"
@@ -1317,10 +1330,6 @@ impl Queue {
         }
         for image in &images {
             image.used(serial, index != shared.plan.graphics);
-        }
-        if let Some(present) = &present {
-            // Under the submit lock, so no later submit uses the image.
-            shared.resources.hide_image(present.image);
         }
         moves.commit();
         moves.retire(serial);

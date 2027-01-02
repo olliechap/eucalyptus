@@ -227,9 +227,9 @@ impl Device {
         // appears once (VUID-VkDeviceCreateInfo-queueFamilyIndex-02802); every feature turned
         // on was reported supported by `vkGetPhysicalDeviceFeatures2` (caps::query), and the
         // 1.2 and 1.3 feature structs are valid on a 1.3 device; every extension asked for
-        // is in the device's extension list (caps::has_extension), with the instance extensions it
-        // needs on (`SurfaceExtensions`, VUID-vkCreateDevice-ppEnabledExtensionNames-01387), and its
-        // feature struct is chained only with it.
+        // is in the device's extension list (caps::has_extension), as is every one it needs
+        // (VUID-vkCreateDevice-ppEnabledExtensionNames-01387), the instance was made with those it needs
+        // of it (`SurfaceExtensions`), and its feature struct is chained only with it.
         let raw = unsafe { instance.raw.create_device(adapter.raw, &create_info, None) }
             .map_err(|err| RhiError::Device(format!("vkCreateDevice: {err}")))?;
         let mut queues = Vec::with_capacity(plan.queues.len());

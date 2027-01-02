@@ -213,9 +213,10 @@ pub(crate) struct SurfaceShared {
     instance: Arc<InstanceShared>,
 }
 
-// SAFETY: the pointers in `native` are only handed back to Vulkan, which may use a window's display
-// from any thread the window system allows: `window`, whose handles they are, is `Send + Sync` and kept
-// alive here. Every other field is `Send + Sync`.
+// SAFETY: the pointers in `native` are only handed back to Vulkan, by whichever thread has this.
+// `window`, whose handles they are, is `Send + Sync` and kept alive here. Xlib's display may be used so
+// only if `XInitThreads` was the first Xlib call, which Vulkan asks of every X11 program and
+// `create_surface` passes on. Every other field is `Send + Sync`.
 unsafe impl Send for SurfaceShared {}
 // SAFETY: as for `Send`; shared access only reads the handles.
 unsafe impl Sync for SurfaceShared {}
@@ -320,7 +321,11 @@ impl Surface {
 }
 
 impl Instance {
-    /// A surface for a window: on Windows, X11 or Wayland.
+    /// A surface for a window: on Windows, X11 or Wayland. An Xlib window's program must have called
+    /// `XInitThreads` before any other Xlib call, as Vulkan asks.
+    ///
+    /// The surface, and a swapchain made on it, keep the window. The last hold on it may be let go by any
+    /// thread that polls the device or ends a frame, once nothing uses an old swapchain's images.
     pub fn create_surface<W>(&self, window: Arc<W>) -> Result<Surface, RhiError>
     where
         W: HasWindowHandle + HasDisplayHandle + Send + Sync + 'static,
@@ -340,9 +345,18 @@ impl Instance {
     /// A surface with no window, where the driver has `VK_EXT_headless_surface`.
     #[cfg(test)]
     pub(crate) fn create_headless_surface(&self) -> Result<Surface, RhiError> {
+        self.create_headless_surface_for(Arc::new(()))
+    }
+
+    /// The same, with something to keep in the window's place.
+    #[cfg(test)]
+    pub(crate) fn create_headless_surface_for(
+        &self,
+        window: Arc<dyn Send + Sync>,
+    ) -> Result<Surface, RhiError> {
         let instance = self.shared.as_ref().ok_or(RhiError::NoAdapter)?;
         // SAFETY: it names no window.
-        let shared = unsafe { SurfaceShared::new(instance, Native::Headless, Arc::new(())) }?;
+        let shared = unsafe { SurfaceShared::new(instance, Native::Headless, window) }?;
         Ok(Surface { shared })
     }
 

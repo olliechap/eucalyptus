@@ -1661,8 +1661,8 @@ impl CommandEncoder {
         self.tracking.batch = batch;
     }
 
-    /// Notes the whole of an image as used by the list, in `state` where it is given: the submit moves it
-    /// there, and waits for its acquire (RHI-12f). The list records nothing.
+    /// Notes the whole of an image as used by the list, in `state` where it is given: the submit moves
+    /// it there, and waits for its acquire (RHI-12f). The list records nothing.
     pub(crate) fn note_image(&mut self, states: &Arc<ImageStates>, state: Option<TextureState>) {
         let image = self.tracking.image(states);
         image.subs.fill(Sub {

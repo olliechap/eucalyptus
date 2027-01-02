@@ -1466,7 +1466,7 @@ by the render graph's barriers and each submit waiting only for the work it shar
 carry uploads or reads, and its Still open.
 
 **Change.** `euc_rhi_vulkan`: release and acquire halves from `queue_transfer`; the family that owns
-each exclusive resource, tracked as layouts are; uploads, reads and texture copies on any queue; a
+each exclusive resource, a swapchain's images too, tracked as layouts are; uploads, reads and texture copies on any queue; a
 submit lock per queue where serials allow it.
 
 **Steps.**
@@ -1479,6 +1479,8 @@ submit lock per queue where serials allow it.
    reads included, since either may move its layout (RHI-11a's T4).
    A submit that uses timestamps another queue used last waits for that submit, kept as
    `(queue, serial)` like `carried_at`, and not for every queue (RHI-12c's N2).
+   A swapchain's pacing waits for its present's own queue: it waits for the device's serial, so a compute
+   job of over a second makes each acquire skip its frame (RHI-12f's N5).
 4. Texture copies on compute and copy families, within `minImageTransferGranularity`.
 5. RHI-37's rule for a fence signalled from two queues kept; its text says what waits lift it.
 6. Decide whether submits on different queues may run at once, or record why the one lock stays.
@@ -1862,13 +1864,22 @@ modes stand in for which, the frame latency, the choice of format). `euc_rhi_vul
 (`Device::create_swapchain`, `Swapchain`, `SwapchainImage`), with `euc_rhi`'s calls, and its `Device` is
 a `GpuProgress`, so `FallbackLatency` paces it. A submit finds the swapchain images its lists use and
 waits for their acquires; a present is a submit of its own.
-@@COUNTS@@
+In `euc_rhi_vulkan` 156 unit tests (28 of them the swapchain's, on headless surfaces), 433 of the
+conformance suite, 21 compute, 11 draws, 8 sprites, 21 Vulkan and the allocation count pass, with the
+layer clean; `euc_rhi`'s pass as before.
 In an X11 window under Xvfb, by hand with a program that is not kept: four modes, 24 real resizes (each
 outdated the swapchain and cost the one frame `wgpu` skips too), a pixel read back from the screen, and
 the window destroyed under the swapchain, which ends in an error and no message of the layer's.
 Twenty-one deliberate breakages of the new code: nineteen each fail a test. Leaving the old swapchain out
 of the new one's description is allowed on a surface with no window, and keeping an image's old state over
 a present only keeps contents nobody reads.
+Safety read: the Decision Maker (Opus 5.6, delegated, 2027-01-02), `reviews/rhi12f-safety-ruling.md`.
+Signed off once R1 and R2 were fixed as written, on condition that the gate passes at the merged head
+with the layer clean. They are, each with tests: an old swapchain is destroyed with no lock held, as the
+window's own drop may call the device, and never on a lost device; and a present ends its image's handle
+before it takes the pending reads, so that a read asked for on another thread goes before it or is
+refused. Undoing either fails a test or hangs it. On Windows, destroying a swapchain may also send the
+window a message and wait for its thread, which cannot be shown here.
 Choices:
 - **The image's state says what to wait for.** An acquire leaves its semaphore with the image
   (`Presentable`), and the first submit to use the image takes it, under the submit lock. The caller
@@ -1896,6 +1907,14 @@ Still open:
 - HDR10 with its metadata (the module spec's `set_hdr`) needs a colour space in `SwapchainDesc`.
 - A surface for macOS (`VK_EXT_metal_surface`) is not made; the Metal backend is the plan there.
 - Each present is a submit, so the 64 kept for a loss report (RHI-08) hold half as many frames.
+- From the safety read: a retired image whose acquire nothing could wait for, as the small submit for it
+  was refused, keeps its swapchain until the device ends, and a lost surface is then not made again (N3).
+  After a present fails with an error Vulkan does not describe, its fence is taken for unused; only the
+  two out-of-memory errors promise that (N4). On `wgpu`, asking for a format the surface offers and the
+  RHI cannot name was refused, and now gets the usual fallback (N8).
+- Layer 1.3.275 does not read a present's fence. A swapchain replaced or dropped while another thread
+  polls or waits can log VUID-vkDestroySemaphore-semaphore-05149, on `euc_rhi.swapchain.done` only. It is
+  false, and the product has no wait to silence it. A newer layer has not been asked.
 - Carried to VER-23: a window on real drivers, on Windows, X11 and Wayland.
 
 ### RHI-12g One device over either backend, and `rhi.backend` live
@@ -1926,6 +1945,10 @@ hazard on split barriers (T6): `DeviceDesc::split_events`, `true` by default; wh
 of a split issues the whole barrier. Engine tests with the layer on set it to `false`; shipping devices
 and this backend's own tests do not. The shortest case is a test with events on, which expects exactly
 that one message on layer 1.3.275 and prints the count on another.
+The layer may also log VUID-vkDestroySemaphore-semaphore-05149 on `euc_rhi.swapchain.done`, falsely, when a
+swapchain goes while another thread polls or waits (RHI-12f's Still open). After a loss, the old device is
+dropped before a swapchain is made on the same window, with a test
+(`reviews/rhi12f-safety-ruling.md`, N6).
 
 **Tests.** The whole conformance suite on both backends, through `euc_rhi`'s own types; the renderer's
 golden images on Vulkan on lavapipe, within the goldens' tolerance, and once more with split barriers
