@@ -4115,6 +4115,8 @@ The 12 players before a merge: 41 hits shown, 40 of them given, none given unsee
 `repl.budget_kbps_avg` and the headers allow, not what the crowd asks for, so the row passes however much is put off; the report
 gives how many updates were (`budget_deferred`), and REPL-48 is to measure what that costs. The older code, with one tree of bodies for each
 remote player, fails the small test's tree count.
+Since REPL-12 `bench_crowd_100` gives the server the workers a dedicated server starts on that machine (`kernel.workers` at 0), so its
+row times a real server: 8.5 ms at the median there, with two workers. `EUC_CROWD_WORKERS` sets them for a run by hand.
 
 **Review.** Budgets and baselines: `reviews/crowd-ruling.md`.
 

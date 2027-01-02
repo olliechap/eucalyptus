@@ -183,6 +183,9 @@ pub struct Setup {
     /// How many clients may join at once (`net.handshake_burst`); `None` is the default. A
     /// scene's clients all share one address, so one with many raises it (TRAN-53).
     pub joins_at_once: Option<u32>,
+    /// The server app's worker threads, as a dedicated server has (REPL-12); `None` gives it
+    /// none, as the clients have.
+    pub server_workers: Option<usize>,
     /// Frames each client draws per server tick (a 240 Hz screen on a 60 Hz tick is 4).
     pub frames_per_tick: u32,
     /// Whether a client stamps its fire presses (NETC-18): the fire button's press takes its
@@ -256,6 +259,7 @@ impl Setup {
             server_netcode: None,
             client_netcode: None,
             joins_at_once: None,
+            server_workers: None,
             frames_per_tick: 1,
             press_views: false,
             press_ignored: false,
@@ -662,8 +666,14 @@ pub fn link(seed: u64, latency_ms: f32, loss: f32) -> NetConditioner {
 }
 
 pub fn app() -> App {
+    app_with(0)
+}
+
+/// [`app`] with a job pool of `workers` threads.
+pub fn app_with(workers: usize) -> App {
     App::new(AppDesc {
         mode: AppMode::Test,
+        workers: Some(workers),
         tick_rate: HZ,
         ..AppDesc::default()
     })
@@ -1059,7 +1069,7 @@ impl ServerPart {
         }
         (setup.server)(&mut world, &reg, &pawns);
         let server_world = Arc::new(Mutex::new(world));
-        let mut server = app();
+        let mut server = app_with(setup.server_workers.unwrap_or(0));
         let transport =
             TransportPlugin::new(Arc::clone(&endpoint), Arc::clone(&events), net.clock());
         server.add_plugin(&transport).unwrap();

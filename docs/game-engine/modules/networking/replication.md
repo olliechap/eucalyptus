@@ -80,8 +80,8 @@
   `MAX_PACKETS_PER_FLUSH` messages are queued. An entity goes as a delta against `acked` when
   that is inside the ring and has the same facts, else as full state; base and target are
   filtered by the facts. An empty delta is skipped and counts as covered when nothing newer is in
-  flight, and is sent otherwise. Bodies are shared between clients through a serialise-once
-  cache keyed by (NetEntity, baseline tick or full, facts), cleared each tick
+  flight, and is sent otherwise. Bodies are shared between the clients of one band (REPL-12)
+  through a serialise-once cache keyed by (NetEntity, baseline tick or full, facts), cleared each tick
   (`cache_hits`). A steady send allocates nothing (`tests/alloc.rs`).
 - **The reliable path.** `Despawn`, `Spawn` and `EventState` stay REPL-03's walk of the whole
   view, as one ordered pass over the view and the table, skipped while neither changed. In delta
@@ -406,7 +406,7 @@ policy, freed on disconnect.
 
 **Done (priorities and the bandwidth budget, REPL-07, done).** No wire change, on the plan
 ruled in `reviews/repl07-plan-review.md` (R1 to R8 and its appendix):
-- **Budget: not met at P3b; carried to REPL-12.** `bench_repl_16x60` 0.59 to 0.64 ms a tick
+- **Budget: not met at P3b; carried to REPL-12, and open in REPL-49.** `bench_repl_16x60` 0.59 to 0.64 ms a tick
   (after option A, measured) against the 0.4 ms hard limit and 0.2 ms target, at the default
   64/128 KB/s and saturated (1,618 deferred a tick). Unbudgeted 0.64 ms: the budget's CPU per
   KB/s is about 0. Profile: `reviews/repl07-gate-profile.md`.
@@ -545,6 +545,8 @@ ruled in `reviews/repl07-plan-review.md` (R1 to R8 and its appendix):
 - **Tests.** `tests/digest.rs`: two clients at 5% loss for 600 ticks, every client digest equals the server's for the same (tick, piece, connection) (over 100 compared); a `test-faults` flip (`faults::set_digest_flip_tick`) changes only that tick's client digest; a golden digest of a fixed snapshot. `src/digest.rs`: FNV-1a's test vector and a pinned entity. `tests/alloc.rs`: the steady send with the sampler on allocates nothing.
 
 **Built (settings in the `Hello`, NETC-59, done).** Wire version 8. The `Hello` ends with up to 16 settings by name and value, which come from the world's `AgreedSettings`. An end that has one otherwise refuses the other with `ReplicationError::SettingMismatch`, which names it, and `ReplicationClient::setting_mismatch` keeps it for the game. A crate or a game adds its own with `AgreedSettings::add_to`; a setting that only one end tells of is not compared. A replay has none. Recordings of wire version 7 are refused.
+
+**Built (sends over the job pool, REPL-12, in review).** `ReplicationServer::set_jobs`, which `ReplicationPlugin` calls with the app's pool: the relevancy pass and each client's send run in bands of at least eight clients, one job each. Every client gets the same bytes at any worker count (`tests/parallel_send.rs`); only `SendReport::cache_hits` changes, since bands do not share encodes. A server with a `RelevancyPolicy` still runs the pass on one thread (REPL-49). With two workers, 100 players in one place take a server's frame from 10.95 to 8.50 ms.
 
 **Still to do.** Everything else in this module: templates as baselines (REPL-19), the event-path rewrite (REPL-20), finishing the replay on shutdown (REPL-30), the paced mass enter (REPL-31), the P6 and P7 work, custom conditions (REPL-17), and stable ids for level-placed entities (REPL-18).
 
@@ -1681,7 +1683,7 @@ Server measured on the dedicated-server reference VM; client on console baseline
 | Server meshing handoff (P7): protocol completion (`Prepare` to `Commit` acked) | ≤ 3 ticks | 8 ticks (else `Abort`) | Mesh test |
 | Server meshing: gateway CPU per client | ≤ 30 µs per send | 60 µs | `bench_gateway` |
 
-Not met at P3b (0.59 to 0.64 ms, REPL-07); gate carried to REPL-12.
+Not met at P3b (0.59 to 0.64 ms, REPL-07); gate carried to REPL-12, and open in REPL-49.
 
 Any relevant entity ≤ 500 ms p99: not met at P3b for far props (58 ticks at p99 in
 `bandwidth_golden`, class `min_hz` 1, saturated); 1 s hard met.

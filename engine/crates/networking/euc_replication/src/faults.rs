@@ -1,7 +1,8 @@
 //! A test-only send-fault hook (REPL-06, closing the REPL-20 review's N1): makes the server's
 //! next sends of one message kind to one connection fail, so tests reach the reliable path's
 //! retries. Compiled only with the `test-faults` feature, which the crate's own tests turn on;
-//! without it `put` has no hook at all.
+//! without it `put` has no hook at all. Faults belong to the test's thread: sends that a job
+//! pool's workers make ([`crate::ReplicationServer::set_jobs`]) never see them.
 
 use std::cell::RefCell;
 

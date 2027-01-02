@@ -1523,6 +1523,7 @@ Roadmap: P1–P2 — · P3 **v1** · P4 ↑ cells · P5 ↑ · P6 v2 interest ma
 - The replay privacy check reads fields, nested types and RPC parameters, and names each personal field (REPL-29, done).
 - The replay playback role plays a file in an app, one recorded tick a kernel tick, with seek and pause (REPL-27, done).
 - Replication tools report the top 20 entities by bytes and the last relevancy policy verdict per client and entity (REPL-37, done).
+- Each tick's sends and relevancy pass run over the server's job pool, with the same bytes at any worker count: 100 players in one place take 8.5 ms a server frame with two workers, 11.0 without (REPL-12, review).
 
 **To do**
 - **P3 (v1):** sending and applying, baselines and deltas, events and RPCs, spatial relevancy, priorities, ownership, replay log, PIE support.

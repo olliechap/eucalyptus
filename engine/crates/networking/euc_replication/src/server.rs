@@ -7,10 +7,11 @@ pub(crate) use record::replay_shutdown_wait;
 pub use record::{ReplayStatus, REPLAY_SHUTDOWN_FLOOR, REPLAY_SHUTDOWN_WAIT};
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use euc_asset_db::AssetId;
 use euc_ecs::{ComponentId, Entity, World};
+use euc_kernel::JobSystem;
 use euc_transport::{
     AckState, BitReader, BitWriter, ChannelId, Connection, ConnectionId, DisconnectReason,
     Endpoint, MessageId, SendError, TransportEvents, MAX_PACKETS_PER_FLUSH,
@@ -23,10 +24,10 @@ use crate::priority::{self, Budget, Candidate};
 use crate::records::{
     Base, ByEntity, Facts, Hot, Reliable, Table, Views, FACTS_VALUES, OWNS, SAME_TEAM, SWEEP_TICKS,
 };
-use crate::relevancy::Link;
 use crate::relevancy::{
     ClientRelevancy, Erased, Relevancy, RelevancyExplanation, RelevancyRequests,
 };
+use crate::relevancy::{Link, PassScratch};
 use crate::rpc::{
     clear_rejected, count_rejected, prune_rejection_totals, push_rejected, Buckets,
     MAX_RECORDED_REJECTIONS,
@@ -458,7 +459,6 @@ struct Scratch {
     cache: Vec<Cached>,
     /// Per entry of the tick's change list, its first cache entry.
     heads: Vec<u32>,
-    nack: Vec<NetEntity>,
     /// Entities whose `Ownership` goes to the client being sent to.
     owned: Vec<NetEntity>,
     /// The view's resent owned entities, during its send.
@@ -481,6 +481,75 @@ struct Scratch {
     facts_bufs: Vec<FactsState>,
     facts_used: usize,
     state_at: Vec<FactsAt>,
+}
+
+impl Scratch {
+    /// Empties the last send's and lays out this one's cache: one head per changed entity, and
+    /// more as other entities are encoded (REPL-07: a waiting entity is encoded once per base
+    /// and facts for every client too).
+    fn begin(&mut self, changes: &[NetEntity], indices: usize, tick: u64) {
+        self.heads.clear();
+        self.heads.resize(changes.len(), NO_ENTRY);
+        if self.change_pos.len() < indices {
+            self.change_pos.resize(indices, ChangePos::default());
+        }
+        for (pos, net) in changes.iter().enumerate() {
+            if let Some(c) = self.change_pos.get_mut(net.index() as usize) {
+                *c = ChangePos {
+                    tick,
+                    net: net.to_bits(),
+                    pos: pos as u32,
+                };
+            }
+        }
+        self.cache.clear();
+        self.arena.clear();
+        self.parts.clear();
+        self.spawn_msgs.clear();
+        self.facts_used = 0;
+        self.timed_out.clear();
+        #[cfg(feature = "tools")]
+        self.digests.clear();
+    }
+}
+
+/// What one job of a send keeps to itself: its serialise-once cache and its counts (REPL-12).
+/// Clients of one band share encodes; two bands that need the same body each encode it.
+#[derive(Debug, Default)]
+struct Band {
+    scratch: Scratch,
+    report: SendReport,
+}
+
+/// A client this send goes to.
+struct ClientSend<'a> {
+    conn: &'a mut Connection,
+    /// `None` while the list is made, for a connection nothing is sent to.
+    view: Option<&'a mut ClientState>,
+}
+
+/// A band and the clients it sends to.
+struct BandWork<'a, 'b> {
+    band: &'a mut Band,
+    sends: &'a mut [ClientSend<'b>],
+}
+
+/// The fewest clients worth a job of their own: a client's send takes tens of microseconds, and
+/// a smaller band shares fewer encodes.
+const CLIENTS_PER_BAND: usize = 8;
+
+/// How many bands `clients` are split into: one for each thread of `jobs` and this one, of at
+/// least [`CLIENTS_PER_BAND`] clients.
+pub(crate) fn bands(jobs: Option<&JobSystem>, clients: usize) -> usize {
+    let threads = jobs.map_or(1, |j| j.worker_count() + 1);
+    threads.min(clients / CLIENTS_PER_BAND).max(1)
+}
+
+/// `v` emptied, as a list of another type with the same layout: std collects in place, so the
+/// room is kept.
+pub(crate) fn recycle<T, U>(mut v: Vec<T>) -> Vec<U> {
+    v.clear();
+    v.into_iter().map(|_| unreachable!()).collect()
 }
 
 /// Per NetEntity index, a tick's cache entries for each value of the facts.
@@ -628,7 +697,16 @@ pub struct ReplicationServer {
     nacks: u32,
     nacks_dropped: u32,
     refused_before: u64,
-    scratch: Scratch,
+    /// The job pool the sends and the relevancy pass are split over (REPL-12).
+    jobs: Option<Arc<JobSystem>>,
+    pass: PassScratch,
+    /// At least one; a send uses [`bands`] of them.
+    bands: Vec<Band>,
+    /// A `SnapshotNack`'s entities, while it is read.
+    nack: Vec<NetEntity>,
+    /// Empty between sends, kept for their room.
+    sends: Vec<ClientSend<'static>>,
+    work: Vec<BandWork<'static, 'static>>,
     // Ownership (REPL-08).
     owner_change: Option<ComponentId>,
     /// `None` until the first `receive`.
@@ -809,7 +887,12 @@ impl ReplicationServer {
             nacks: 0,
             nacks_dropped: 0,
             refused_before: 0,
-            scratch: Scratch::default(),
+            jobs: None,
+            pass: PassScratch::default(),
+            bands: vec![Band::default()],
+            nack: Vec::new(),
+            sends: Vec::new(),
+            work: Vec::new(),
             owner_change: None,
             owner_last: None,
             pending_owner: BTreeMap::new(),
@@ -1095,6 +1178,20 @@ impl ReplicationServer {
         self.tick_rate = hz;
         self.relevancy.set_tick_rate(hz);
         self.set_times();
+    }
+
+    /// Splits each send's per-client work, and the relevancy pass before it, over `jobs` and the
+    /// calling thread (REPL-12). Every client gets the same bytes either way; only what each
+    /// split-off job counts for itself changes: [`SendReport::cache_hits`], and
+    /// [`SendReport::encode_errors`] for a `Spawn` that fails to encode.
+    /// [`crate::ReplicationPlugin`] gives the app's pool; without one, and with a pool of no
+    /// workers, a send runs on the calling thread alone.
+    ///
+    /// While a send waits for its jobs, the calling thread runs other jobs queued on this pool.
+    /// `ReplicationPlugin` holds the server, world and endpoint locks then, so no job on the pool
+    /// may take any of them.
+    pub fn set_jobs(&mut self, jobs: Option<Arc<JobSystem>>) {
+        self.jobs = jobs;
     }
 
     /// How the server picks each client's entities (REPL-06); `Spatial` unless the config said
@@ -1436,7 +1533,7 @@ impl ReplicationServer {
                     && self.mode == SendMode::Delta
                     && m.payload.first() == Some(&KIND_NACK)
                 {
-                    let nack = &mut self.scratch.nack;
+                    let nack = &mut self.nack;
                     match wire::read_nack(&m.payload, nack) {
                         Ok(_) => {
                             for &net in nack.iter() {
@@ -1687,81 +1784,23 @@ impl ReplicationServer {
             Some(current) => Source::Full(current),
             None => Source::History(&self.history),
         };
-        let mut cx = SendCtx {
-            registry: &self.registry,
-            channels: self.channels,
-            meta: &self.meta,
-            table: &self.table,
-            source,
-            history: &self.history,
-            exact: &self.exact,
-            exact_ids: &self.exact_ids,
-            changes: &self.changes,
-            event_changes: &self.gatherer.event_changed,
-            owner_changes: &self.owner_changes,
-            owner_notes: &self.owner_notes_net,
-            pending_owner: &self.pending_owner,
-            resync: self.mode == SendMode::Delta && self.gatherer.changes.resync,
-            retired_now: &self.retired_now,
-            ring: u64::from(self.ring_ticks),
-            logged: &mut self.logged,
-            scratch: &mut self.scratch,
-            tick,
-            id: ConnectionId(0),
-            team: None,
-            tick_rate: self.tick_rate,
-            boost: self.boost,
-            budget_avg: self.budget_avg,
-            budget_peak: self.budget_peak,
-            class_times: &self.class_times,
-            ent_prio: &self.ent_prio,
-            comp_max: self
-                .comp_prio
-                .iter()
-                .map(|c| c.0)
-                .max()
-                .unwrap_or(priority::UNIT),
-            #[cfg(feature = "tools")]
-            digest: self.digest_sampler,
-            min_due: self
-                .class_times
-                .iter()
-                .map(|c| c.0)
-                .min()
-                .unwrap_or(u32::MAX),
-        };
-        // One head per changed entity, and more as other entities are encoded (REPL-07: a
-        // waiting entity is encoded once per base and facts for every client too).
-        cx.scratch.heads.clear();
-        cx.scratch.heads.resize(cx.changes.len(), NO_ENTRY);
-        if cx.scratch.change_pos.len() < self.generations.len() {
-            cx.scratch
-                .change_pos
-                .resize(self.generations.len(), ChangePos::default());
-        }
-        for (pos, net) in cx.changes.iter().enumerate() {
-            if let Some(c) = cx.scratch.change_pos.get_mut(net.index() as usize) {
-                *c = ChangePos {
-                    tick,
-                    net: net.to_bits(),
-                    pos: pos as u32,
-                };
-            }
-        }
-        cx.scratch.cache.clear();
-        cx.scratch.arena.clear();
-        cx.scratch.parts.clear();
-        cx.scratch.spawn_msgs.clear();
-        cx.scratch.facts_used = 0;
+        let logged = Mutex::new(std::mem::take(&mut self.logged));
+        let resync = self.mode == SendMode::Delta && self.gatherer.changes.resync;
         let mut stalled = Vec::new();
-        cx.scratch.timed_out.clear();
-        #[cfg(feature = "tools")]
-        cx.scratch.digests.clear();
+        // Each client with its connection, both in id order. The checks that end a client's send
+        // before it starts are made here; the sends themselves touch only their own pair.
+        let mut sends: Vec<ClientSend<'_>> = recycle(std::mem::take(&mut self.sends));
+        let open = endpoint.connections_mut();
+        sends.extend(open.map(|conn| ClientSend { conn, view: None }));
+        sends.sort_unstable_by_key(|s| s.conn.id());
+        let mut open = sends.iter_mut().peekable();
         for (&id, view) in self.clients.iter_mut() {
-            let Some(conn) = endpoint.connection_mut(id) else {
+            while open.next_if(|s| s.conn.id() < id).is_some() {}
+            let Some(send) = open.next_if(|s| s.conn.id() == id) else {
                 view.walked = false;
                 continue;
             };
+            let conn = &*send.conn;
             if !conn.is_connected() || !view.hello_ok {
                 // This pass's enters and leaves are not sent: the next send walks again.
                 view.walked = false;
@@ -1773,27 +1812,110 @@ impl ReplicationServer {
             {
                 view.hello_acked = true;
             }
-            let delivered_below = conn.delivered_below(cx.channels.events);
-            if stalled_events(delivered_below, view, tick, cx.tick_rate) {
+            let delivered_below = conn.delivered_below(self.channels.events);
+            if stalled_events(delivered_below, view, tick, self.tick_rate) {
                 stalled.push(id);
                 continue;
             }
             resolve_spawns(delivered_below, view, &mut report);
             report.clients += 1;
-            cx.id = id;
-            cx.team = view.rel.team;
-            send_client(&mut cx, conn, view, &mut report);
+            send.view = Some(view);
+        }
+        sends.retain(|s| s.view.is_some());
+        // REPL-12: the clients in bands, one job each. A client's messages depend on nothing
+        // another client's send wrote, so they are the same bytes however many bands there are.
+        let count = bands(self.jobs.as_deref(), sends.len());
+        if self.bands.len() < count {
+            self.bands.resize_with(count, Band::default);
+        }
+        let indices = self.generations.len();
+        let changes = &self.changes;
+        let run = |band: &mut Band, sends: &mut [ClientSend<'_>]| {
+            band.report = SendReport::default();
+            band.scratch.begin(changes, indices, tick);
+            let mut cx = SendCtx {
+                registry: &self.registry,
+                channels: self.channels,
+                meta: &self.meta,
+                table: &self.table,
+                source,
+                history: &self.history,
+                exact: &self.exact,
+                exact_ids: &self.exact_ids,
+                changes: &self.changes,
+                event_changes: &self.gatherer.event_changed,
+                owner_changes: &self.owner_changes,
+                owner_notes: &self.owner_notes_net,
+                pending_owner: &self.pending_owner,
+                resync,
+                retired_now: &self.retired_now,
+                ring: u64::from(self.ring_ticks),
+                logged: &logged,
+                scratch: &mut band.scratch,
+                tick,
+                id: ConnectionId(0),
+                team: None,
+                tick_rate: self.tick_rate,
+                boost: self.boost,
+                budget_avg: self.budget_avg,
+                budget_peak: self.budget_peak,
+                class_times: &self.class_times,
+                ent_prio: &self.ent_prio,
+                comp_max: self
+                    .comp_prio
+                    .iter()
+                    .map(|c| c.0)
+                    .max()
+                    .unwrap_or(priority::UNIT),
+                #[cfg(feature = "tools")]
+                digest: self.digest_sampler,
+                min_due: self
+                    .class_times
+                    .iter()
+                    .map(|c| c.0)
+                    .min()
+                    .unwrap_or(u32::MAX),
+            };
+            for s in sends {
+                let Some(view) = s.view.as_deref_mut() else {
+                    continue;
+                };
+                cx.id = s.conn.id();
+                cx.team = view.rel.team;
+                send_client(&mut cx, s.conn, view, &mut band.report);
+            }
+        };
+        match self.jobs.as_deref() {
+            Some(jobs) if count > 1 => {
+                let each = sends.len().div_ceil(count);
+                let mut work: Vec<BandWork<'_, '_>> = recycle(std::mem::take(&mut self.work));
+                work.extend(
+                    (self.bands.iter_mut().zip(sends.chunks_mut(each)))
+                        .map(|(band, sends)| BandWork { band, sends }),
+                );
+                jobs.parallel_chunks_mut(&mut work, 1, |_, work| {
+                    for w in work {
+                        run(w.band, w.sends);
+                    }
+                });
+                self.work = recycle(work);
+            }
+            _ => run(&mut self.bands[0], &mut sends),
+        }
+        self.sends = recycle(sends);
+        self.logged = logged.into_inner().unwrap_or_else(PoisonError::into_inner);
+        for band in &self.bands[..count] {
+            report.add(&band.report);
         }
         // A join whose batch was never acked ends with the connection (REPL-10).
         #[cfg(feature = "tools")]
-        for d in self.scratch.digests.drain(..) {
+        for d in (self.bands[..count].iter_mut()).flat_map(|b| b.scratch.digests.drain(..)) {
             self.digests
                 .entry(d.connection)
                 .or_insert_with(crate::digest::DigestRing::new)
                 .push(d);
         }
-        for i in 0..self.scratch.timed_out.len() {
-            let id = self.scratch.timed_out[i];
+        for id in (self.bands[..count].iter_mut()).flat_map(|b| b.scratch.timed_out.drain(..)) {
             tracing::warn!(
                 connection = id.0,
                 "replication: a join's catch-up batch was not acked in {JOIN_ACK_TIMEOUT_S} s; \
@@ -1922,9 +2044,14 @@ impl ReplicationServer {
                 }
             }
         }
-        let pass = self
-            .relevancy
-            .pass(tick, world, &mut self.clients, |c| &mut c.rel);
+        let pass = self.relevancy.pass(
+            tick,
+            world,
+            self.jobs.as_deref(),
+            &mut self.pass,
+            &mut self.clients,
+            |c| &mut c.rel,
+        );
         report.relevancy_enters = pass.enters;
         report.relevancy_leaves = pass.leaves;
         report.relevant = pass.relevant;
@@ -1940,9 +2067,14 @@ impl ReplicationServer {
     /// relevant entities, summed over clients.
     #[doc(hidden)]
     pub fn bench_relevancy_pass(&mut self, world: &World, tick: u64) -> (u32, u32) {
-        let pass = self
-            .relevancy
-            .pass(tick, world, &mut self.clients, |c| &mut c.rel);
+        let pass = self.relevancy.pass(
+            tick,
+            world,
+            self.jobs.as_deref(),
+            &mut self.pass,
+            &mut self.clients,
+            |c| &mut c.rel,
+        );
         (pass.visits, pass.relevant)
     }
 
@@ -3039,6 +3171,7 @@ fn passes(condition: ReplicationCondition, facts: Facts) -> bool {
 }
 
 /// Where this send's encodings come from.
+#[derive(Clone, Copy)]
 enum Source<'a> {
     Full(&'a BTreeMap<NetEntity, Gathered>),
     History(&'a StateHistory),
@@ -3094,7 +3227,7 @@ struct SendCtx<'a> {
     /// The NetEntities this send retired, sorted.
     retired_now: &'a [NetEntity],
     ring: u64,
-    logged: &'a mut BTreeSet<u64>,
+    logged: &'a Mutex<BTreeSet<u64>>,
     scratch: &'a mut Scratch,
     tick: u64,
     id: ConnectionId,
@@ -3123,9 +3256,11 @@ impl SendCtx<'_> {
             .map_or(0, |r| facts_of(r.owner, r.team, self.id, self.team))
     }
 
-    fn log_once(&mut self, net: NetEntity, what: &str) {
+    fn log_once(&self, net: NetEntity, what: &str) {
         if let Some(rec) = self.table.get(&net)
-            && self.logged.insert(rec.entity.to_bits())
+            && (self.logged.lock())
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(rec.entity.to_bits())
         {
             tracing::warn!(
                 entity = %rec.entity.agent_id(),

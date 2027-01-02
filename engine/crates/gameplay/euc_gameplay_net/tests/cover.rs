@@ -222,6 +222,7 @@ fn scene(rockets: bool, cover: bool) -> Scene {
             server_netcode: cover.then_some(grace_100 as fn() -> NetcodeConfig),
             client_netcode: Some(late_drawing),
             joins_at_once: None,
+            server_workers: None,
             frames_per_tick: 1,
             press_views: false,
             press_ignored: false,

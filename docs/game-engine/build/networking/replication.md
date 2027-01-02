@@ -2071,7 +2071,7 @@ policy, which keeps its own 150 ms hysteresis.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P6 | L | REPL-07 | todo |
+| P6 | L | REPL-07 | review |
 
 **Scope.** Build packets in parallel, sharing REPL-04's per-tick serialise-once cache across workers. Gate:
 `bench_repl_150x60`, `bench_repl_48x128`.
@@ -2108,6 +2108,69 @@ binary). The replay bench does not time it; the live send's CPU gate does. Start
 
 **From GAME-41.** The critical-path measurement includes `gameplay_net.publish_interest`, which
 writes `NetOrigin` and the views on the server tick before the send.
+
+**Built.** `ReplicationServer::set_jobs(Option<Arc<JobSystem>>)`; `ReplicationPlugin` gives the app's pool
+(`kernel.workers`). `send` pairs each client with its connection, in id order, and makes the checks that end a
+client's send before it starts. Then the clients go out in bands, one job each: as many as the pool has workers and one for the
+calling thread, of at least eight clients. A band keeps its own serialise-once cache and counts, added up in client order.
+`Relevancy::pass` is split the same way. With no pool, or one without workers, there is one band, on the calling thread.
+
+- **The cache is per band, not shared across workers as the scope says.** A shared one needs a lock or a second pass on
+  every encode. Two bands that need the same body each encode it, so `SendReport::cache_hits` falls; no byte changes.
+- **Same bytes.** `tests/parallel_send.rs`: 24 clients at 5% loss, moving views, teams, owners, spawns and despawns, a budget
+  that holds entities back and a late joiner. Every client gets the same messages in the same order with no pool and with 0, 1 and
+  3 workers, and every report is equal but for `cache_hits`. `tests/alloc.rs`: a warm split send allocates nothing.
+- **Measured** on a 4-core 2.3 GHz cloud machine, in release, so with at most two workers:
+
+  | Scene | One thread | Two workers |
+  |---|---|---|
+  | `harness:crowd`, 100 players: the server's whole frame, median (p99) | 10.95 ms (17.3) | 8.50 ms (13.9) |
+  | `bench_repl_150x60` (new), mean | 30.4 ms | 15.4 ms |
+  | `bench_repl_48x128` (new), mean | 5.1 ms | 3.1 ms |
+
+  `bench_repl_16x60` on one thread is unchanged within its noise (0.82 to 1.07 ms in turn, before and after).
+- **Memory.** A band keeps three arrays by NetEntity index (`change_pos`, `spawn_at`, `state_at`), about 80 bytes an index. At
+  60,000 entities that is 4.8 MB a band and 72 MB at 15 bands, more than the module's whole 64 MB.
+- **Not shown, so open in REPL-49:** every gate row. `bench_repl_16x60` still runs on one thread, and bands of eight would split it in
+  two at most. The CPU of `bench_repl_150x60` summed across workers (≤ 16 ms, limit 24) is not measured; one thread takes 30.4 ms here,
+  and separate caches can only add to it. The rest need the reference machine and, for 150 clients, 14 workers. What stays on one thread is the gather, the
+  relevancy bookkeeping before the pass, and each changed entity's priority: over 1 ms at 48 clients, near that row's 1.2 ms
+  limit on this machine. That, coalesced baselines and policies on the pool are REPL-49.
+
+**Review (Decision Maker, delegated; not the owner's).** Accepted at `review`. By reading, not by a run: each client's send writes only
+its own connection, view and band, and every encode is a function of tick, entity, base and facts, so the bytes do not depend on
+the band count. `tests/parallel_send.rs` checks this under loss. Clients and connections are paired by full id; closed, stalled and
+timed-out clients are handled as before.
+
+- **A cache per band is accepted** in place of one shared across workers: it needs no lock, and output does not depend on timing. It
+  costs repeated encodes and the memory above. REPL-49 must bring that inside the row.
+- **Policies keeping the pass on one thread is accepted** until REPL-49, since `&World` cannot be shared between jobs.
+- **No job on the server's pool may take the replication server, world or endpoint lock**, because a waiting send runs other queued
+  jobs while it holds them.
+- **`bench_crowd_100` may use the machine's default workers**, with its limits unchanged. Compare its baselines only at the same
+  worker count.
+- **The gate is not met or shown here.** `bench_repl_16x60`, `bench_repl_150x60` with its summed CPU, and `bench_repl_48x128` stay open
+  in REPL-49 for the reference machine. Nothing here relaxes a limit, and REPL-12 is not to be marked `done` on the cloud figures.
+
+### REPL-49 The rest of the send on the job pool
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | REPL-12 | todo |
+
+**Scope.** What REPL-12 left.
+
+- **Policies.** A `RelevancyPolicy` reads `&World`, which is not `Sync`, so a server with one (anti-cheat's `VisibilityPolicy`)
+  computes the whole pass on one thread. Give policies a view of the world that jobs can share, or run their rays as a batch
+  between two split halves of the pass. Measure `harness:crowd` with visibility on first.
+- **The serial part.** The gather's encodes and each changed entity's priority, over the pool. `Relevancy::quiet_count` walks every entity each
+  send for one number in the report: keep a count.
+- **Coalesced baselines**, if delta encodes still dominate `bench_repl_150x60` (REPL-12's "From REPL-04").
+- **Memory.** Bring the bands inside the module's server row: one shared, read-only table of change positions, and band maps
+  sized by what a band touches.
+- **The gate rows** of REPL-12, on the reference machine: `bench_repl_16x60` (≤ 0.4 ms) over a pool as well, with its one-thread total
+  beside it, which needs a smaller least band; `bench_repl_150x60`, its critical path and its CPU summed across workers; and
+  `bench_repl_48x128`.
 
 ### REPL-13 Fair accumulators, quantisation profiles and JIP at 150
 
