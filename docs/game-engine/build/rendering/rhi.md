@@ -1587,9 +1587,7 @@ Still open:
   GPU.
 - A binding array may be partly filled, and a shader that reads an empty slot is undefined, as on
   `wgpu`.
-- The double-destroy tests that name a timestamp pool wait for RHI-12c; `tests/compute.rs` covers the
-  other kinds.
-- Pass timestamps are RHI-12c's; one named in a pass is reported as an unknown pool.
+- The double-destroy tests that name a timestamp pool, and pass timestamps, came with RHI-12c.
 - From the safety read: S8 (every descriptor pool counts as update-after-bind) is RHI-12e's, S9 (linear
   filtering of a depth format the adapter does not filter) and S10 (the search in `keep_group`)
   RHI-12b's, and `robustImageAccess2` with the T6 ruling RHI-12g's; each is in that package's steps.
@@ -1676,7 +1674,7 @@ Choices:
   is still refused: its memory may be another's by then.
 Still open:
 - Pass timestamps, breadcrumbs and loss reports, and the CTS tests that need them (its new area
-  `timestamps`), are RHI-12c's.
+  `timestamps`), came with RHI-12c.
 - An indirect draw whose arguments go over the adapter's limits, name indices past the index buffer or
   give a first instance without `drawIndirectFirstInstance` is not caught; `wgpu` checks these on the
   GPU. For RHI-12g, as a dispatch's.
@@ -1693,7 +1691,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | RHI-12b | todo |
+| P4 | M | RHI-12b | review |
 
 **Goal.** GPU timings and device-loss reports work on the Vulkan backend as they do on `wgpu`.
 
@@ -1713,6 +1711,44 @@ clean; `cargo run -p xtask -- ci`.
 
 **Review.** `euc_rhi*` is protected (architect): every `unsafe` block and its `SAFETY` comment.
 **Person check:** a real device loss on a real driver, and timings on a discrete GPU.
+
+**Built (review).** `euc_rhi` gives up its backend-neutral halves, as `pipeline_core` was: `timer_core`
+(which passes a frame timed, and the offset to the CPU clock) and `lost_core` (the breadcrumbs of the
+last 64 submits, and what a loss takes of them). `euc_rhi_vulkan` gains `timestamps.rs` (pools, the
+timestamps of passes and of encoders, their reads), `pass_timer.rs` and `breadcrumbs.rs`, with
+`euc_rhi`'s calls. `DeviceDesc::breadcrumbs` turns the GPU's marks off. A report's pass has a
+`progress` (`PassProgress`), and the JSON's `granularity` is `pass` where the GPU marked any.
+On lavapipe with layer 1.3.275 and its synchronisation checks on, clean: the Vulkan CTS target runs 433
+tests (398 before), with every area of the suite, `timestamps.rs`, `euc_rhi`'s canned timed pass and
+its `tests/lost.rs` from their own sources; the unit tests 123, `tests/compute.rs` and
+`tests/vulkan.rs` 21 each, `tests/draws.rs` 11 and `tests/sprites` 8. One unit test holds the GPU inside
+a pass, loses the device and reads that pass's name. `tests/record_alloc.rs` still counts 0 allocations
+with every pass timed and marked.
+Nineteen deliberate breakages of the new code: sixteen each fail a test. Writing a slot twice without
+merging the two only adds a copy. An end mark that does not wait for its pass cannot be seen on
+lavapipe, which runs one command after another. RESULT_PENDING
+Choices:
+- **A pool is queries and a buffer.** A list resets a slot right before it writes it and copies what it
+  wrote into the buffer before it ends; resolving is a copy inside the buffer. No command then reads a
+  query that nothing wrote, which Vulkan leaves undefined: such a slot reads 0, as on `wgpu`.
+- **Two queues never use timestamps at once.** A submit that uses any waits for the last one that did on
+  another queue, as the pass timer's slots come round each frame on whichever queue a pass is on.
+- **A mark is one word where a pass begins and one where it ends**, with `vkCmdFillBuffer`, which every
+  driver has. The first waits for nothing. The second waits for everything before it, or it would
+  say nothing; that keeps a pass from overlapping the one before.
+- **A list past 4,096 marked passes in flight goes on without marks**; such a pass is reported as its
+  submit is.
+- **The words are read at the loss**, before the serial the GPU had reached, and kept.
+- **`rhi.breadcrumbs` stays without `live: true`**: the backend reads it from its `DeviceDesc`, and
+  nothing makes one of these devices from settings before RHI-12g.
+Still open:
+- What the wait at a pass's end costs on a real GPU, against the 0.02 ms of the setting's help.
+  `VK_AMD_buffer_marker` writes the same words without it, and lavapipe does not have it, so it could
+  not be run here. For VER-23 to measure.
+- The report names its queue `graphics` whichever it was. For RHI-11b.
+- The CPU clock's offset is taken from a timestamp and the clock at its submit, as on `wgpu`, so it is
+  off by what the submit takes to start; `VK_EXT_calibrated_timestamps` would read both at once.
+- Carried to VER-23: a real device loss on a real driver, and timings on a discrete GPU.
 
 ### RHI-12d The Vulkan driver pipeline cache on disk
 

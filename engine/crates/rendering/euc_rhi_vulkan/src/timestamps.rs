@@ -630,6 +630,10 @@ mod tests {
             .queries(TimestampPool::from_raw(buffer.raw()))
             .is_none());
         assert_eq!(device.take_validation_errors(), []);
+        // Nothing is left when the device goes, or the layer says so.
+        let log = std::sync::Arc::clone(&device.shared.errors);
+        drop(device);
+        assert_eq!(log.recent(), []);
     }
 
     /// Timestamps a pass cannot have are reported and the pass goes on without them.

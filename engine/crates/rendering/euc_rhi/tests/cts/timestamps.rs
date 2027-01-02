@@ -232,6 +232,7 @@ fn timed_compute_passes_resolve_in_recording_order() {
     });
     device.end_frame(9);
     device.wait_idle().unwrap();
+    let after = device.cpu_clock_ns();
     let mut passes = Vec::new();
     until_landed(&device, "the resolved passes", || {
         passes.extend(device.take_resolved_passes());
@@ -241,6 +242,12 @@ fn timed_compute_passes_resolve_in_recording_order() {
     assert_eq!(got, [("cts.a", 9), ("cts.b", 9), ("cts.c", 9)]);
     for pass in &passes {
         assert!(pass.begin_ns <= pass.end_ns, "{pass:?}");
+        // On the CPU clock, whose offset was measured at the frame's end: it is off by no more than
+        // the submit took to reach the GPU.
+        assert!(
+            pass.end_ns <= after && after - pass.end_ns < 5_000_000_000,
+            "{pass:?} at {after}"
+        );
     }
     assert!(
         device.take_resolved_passes().is_empty(),

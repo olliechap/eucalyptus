@@ -15,9 +15,10 @@
 //! writes of `DeviceUpload` buffers where the adapter has ReBAR, and the copy commands; RHI-10d
 //! the readback ring ([`Readback`]) and in-place reads; RHI-11a image states and the render graph's
 //! barriers; RHI-12a views, samplers, bind groups, WGSL as SPIR-V and compute pipelines and passes;
-//! RHI-12b render pipelines, passes, draws, and names and markers for frame captures. Ownership
-//! between queue families (RHI-11b), timestamps, bindless and the swapchain (RHI-12c to RHI-12g)
-//! come later; until `euc_rhi::Device` forwards to a native backend, nothing in the engine
+//! RHI-12b render pipelines, passes, draws, and names and markers for frame captures; RHI-12c
+//! timestamps, pass timings, and the breadcrumbs and reports of a lost device. Ownership between
+//! queue families (RHI-11b), the driver's cache on disk, bindless and the swapchain (RHI-12d to
+//! RHI-12g) come later; until `euc_rhi::Device` forwards to a native backend, nothing in the engine
 //! uses this crate, and `wgpu` stays the backend every game runs on.
 //!
 //! The device needs Vulkan 1.3 with timeline semaphores, `synchronization2` and dynamic

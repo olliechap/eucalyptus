@@ -459,6 +459,43 @@ mod tests {
         assert_eq!(device.take_validation_errors(), []);
     }
 
+    /// The mark of a render pass is over where the pass ends, not where the next one begins.
+    #[test]
+    fn a_render_pass_ends_its_mark() {
+        let Some(device) = device() else { return };
+        let target = device
+            .create_texture(&euc_rhi::TextureDesc::d2(
+                "t",
+                4,
+                4,
+                euc_rhi::Format::Rgba8Unorm,
+                euc_rhi::TextureUsage::COLOR_TARGET,
+            ))
+            .unwrap();
+        let mut encoder = device.encoder(QueueKind::Graphics);
+        // With nothing to draw into, a pass is reported and skipped, and its mark ends too.
+        for color in [
+            vec![euc_rhi::ColorAttachment::clear(target, [0.0; 4])],
+            Vec::new(),
+        ] {
+            encoder.begin_render_pass(&euc_rhi::RenderPassDesc {
+                label: "draw".into(),
+                color,
+                ..euc_rhi::RenderPassDesc::default()
+            });
+            assert!(encoder.open_place.is_some());
+            encoder.end_render_pass();
+            assert_eq!(encoder.open_place, None);
+        }
+        submit(&device, encoder).unwrap();
+        device.wait_idle().unwrap();
+        let errors = device.take_validation_errors();
+        assert!(
+            !errors.iter().any(|e| e.message.contains("VUID")),
+            "{errors:?}"
+        );
+    }
+
     /// A breadcrumb of a list that only copies is marked until the next; one named inside a pass
     /// leaves the pass's own mark open.
     #[test]
@@ -507,15 +544,19 @@ mod tests {
             submit(&device, encoder)
         };
         let order = std::sync::atomic::Ordering::Relaxed;
-        timeline.refuse_next_submit.store(true, order);
-        assert!(one("refused").is_err());
         one("ran").unwrap();
         device.wait_idle().unwrap();
+        timeline.refuse_next_submit.store(true, order);
+        assert!(one("refused").is_err());
         timeline.lose_next_submit.store(true, order);
         assert!(matches!(one("fatal"), Err(RhiError::DeviceLost(_))));
         let info = device.lost_info().unwrap();
-        assert_eq!(progress(&info), [("fatal", PassProgress::Queued)]);
-        assert_eq!(info.last_finished_pass.as_deref(), Some("ran"));
+        // The test's fault lets the GPU have the submit, which may have got anywhere with it.
+        let [fatal] = &info.in_flight_passes[..] else {
+            panic!("{info:?}")
+        };
+        assert_eq!(fatal.name, "fatal");
+        assert_ne!(fatal.progress, PassProgress::Unknown);
         assert_eq!((info.completed_serial, info.submitted_serial), (1, 2));
         assert!(info.reason.contains("VK_ERROR_DEVICE_LOST"));
     }
