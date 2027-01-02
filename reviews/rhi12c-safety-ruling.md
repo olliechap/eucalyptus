@@ -223,3 +223,28 @@ real loss do. **Accept.**
 - Measure the marks' cost, R2's barrier included, against the 0.02 ms of the setting.
 - Time passes on graphics and async compute in one frame, and compare them on the CPU clock (N3).
 - Mark the work package `done`. Take this review back.
+
+## Addendum: the code-pin inventory, `engine/ci/code-pins/allow.ron`
+
+Decision Maker, 2027-01-02, under the standing instruction; read by Opus 5.6 (`claude-opus-5-6`), delegated.
+Read as the uncommitted change on `93f741f49`. By reading only: `xtask check-code-pins` was not run, so the
+gate must still show that no item lacks a row and no row is stale.
+
+**Accepted as it stands.** Each class fits its definition at the top of the file:
+
+| Row | Class | Why it fits |
+|---|---|---|
+| `lost_core.rs`, `BreadcrumbRing::snapshot` | call-only | `of` is mapped over the places into a list that is complete when the call returns |
+| `timer_core.rs`, `PassTimes::land` | call-only | `take` runs in the loop; what it returns is plain numbers, and the closure is not kept |
+| `command.rs` (Vulkan), `PoolEntry::place` | call-only | `clear` runs at most once, before the block is noted |
+| `timer_core.rs`, `PassTimes.clock` and `PassTimes::set_clock` | host-only | The only two holders are the two devices' private `PassTimer`s, and only `Device::set_cpu_clock` sets it |
+| `timer_core.rs`, `OpenFrame.clock` | host-only | A clone of that clock. Both backends take it apart in `end_frame`'s own call and drop it there |
+| `pass_timer.rs` (Vulkan), `Device::set_cpu_clock` | host-only | The same call as `euc_rhi`'s, which has this class. Outside the tests only `use_profiler_clock` calls it, with the profiler's clock |
+
+- The host-only rows rest on a plugin getting nothing but the World, as the file says. I found no world that
+  holds an RHI device or a pass timer.
+- **The removed row is right.** `PassTimer` in `euc_rhi/src/pass_timer.rs` has no `clock` any more. The field
+  is `PassTimes.clock`, with the same class. No protection is lost.
+- No row is `pending`, so the count stays at 200, the cap. No other row changed, and none is there twice.
+- By reading, nothing else RHI-12c adds needs a row: `submit_timer_read` is private, and a `&'static str` is
+  not counted.

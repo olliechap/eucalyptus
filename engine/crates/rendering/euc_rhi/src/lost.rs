@@ -130,7 +130,7 @@ pub const GPU_CRASH_ATTACHMENT: &str = "rhi.gpu_crash";
 pub struct LostPass {
     pub name: String,
     pub pipelines: Vec<String>,
-    /// Pipelines the pass bound that its breadcrumb's cap dropped ([`PassMark::dropped`]).
+    /// Pipelines the pass bound that its breadcrumb's cap dropped ([`crate::PassMark::dropped`]).
     pub dropped_pipelines: u32,
     /// How far the GPU had got with it.
     pub progress: PassProgress,

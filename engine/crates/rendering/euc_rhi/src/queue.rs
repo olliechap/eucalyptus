@@ -71,7 +71,7 @@ pub(crate) struct Timeline {
     pub(crate) placed: Mutex<crate::AliasTracker>,
     /// Placed resources alive: while 0, encoders note nothing for the check.
     pub(crate) placed_count: std::sync::atomic::AtomicUsize,
-    /// The passes of the last [`BREADCRUMB_SUBMITS`] submits, by serial (RHI-08).
+    /// The passes of the last [`crate::BREADCRUMB_SUBMITS`] submits, by serial (RHI-08).
     breadcrumbs: Mutex<BreadcrumbRing>,
     /// Encoder lists handed back by submitted command lists, for the next encoders (RHI-32).
     scratch: Mutex<Vec<EncoderScratch>>,
