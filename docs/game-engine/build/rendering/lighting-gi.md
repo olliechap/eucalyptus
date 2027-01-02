@@ -9054,7 +9054,7 @@ the folder's colour first.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | LGT-68 | todo |
+| P5 | M | LGT-68 | review |
 
 **Goal.** A static mesh whose source asks for it has lightmap UVs after its own cook, under its own asset id. The two
 commands `world hlod` and `light bake --list` then give it a lightmap, and the running world draws it, with no other
@@ -9206,6 +9206,74 @@ setting drawn once, to see that it has its lightmap or is told as a limit; `doc_
 the merge check.
 
 **Review.** The figures, the pictures, and what step 4's look at other importers found.
+
+**Built, and what differs.** As written, in `euc_asset_pipeline/src/lightmap_uvs.rs` and the files named above.
+
+- **Who reads the setting.** The scene cook and a loose content folder (`Content::scene`), by one function; `euc_client`
+  draws worlds from a package or through `Content`, so it has the UVs. `SourceLoader::load_mesh`, which the agent
+  tools' previews use, reads no `.meta` and lays out none. Cluster meshes have no second UV set in their format, and
+  nothing draws them at run time yet.
+- **Dark lines where two wall pieces meet,** found in the doorway's picture and older than this package (LGT-21). The
+  end of a piece stands against the next one, so its texels are black, and at the piece's edges the depth bias let that
+  end through. `lighting.lightmap` now draws the faces turned away first and the faces seen over them: two pipelines,
+  the same shader, no measurable cost. `the_ends_of_a_wall_piece_draw_no_line_at_its_edges` reads 0 of 1,257 without
+  it and 728 at the least with it. An instance that its
+  scale turns inside out has the two the other way round, and the test draws one. The same line stood along the foot of
+  the table at 8 and 16 texels a metre, where the underside's texels are black, and is gone. The gate's room has 4,
+  where they are filled from lit neighbours, so the gate did not see it.
+- **The bake warns of buried texels in the gate's room,** about 580 of them: its slabs stand inside each other at the
+  ends. So the gate does not ask for a bake without that warning.
+- **"Under the lamp" compares the lamp's own light,** lamp on less lamp out. The gate's probes trace 64 rays, and their
+  noise alone is more than 5 % of the total.
+
+The gate, 64 rays a probe: 100 % of the floor's and the far wall's pixels read a lightmap; the dark room at 0.0000 nits
+under `cascaded` and `baked`; bounced light 12.60 nits by lightmaps and 12.78 by probes; the lamp's own light under it
+3.77 and 3.78; under `baked` 12.35 in the table's shadow and 13.89 beside it.
+
+How even the far wall is with the lamp out: 64 patches against a bake of 16 texels a metre with 1,024 samples a texel.
+A wall made of a stretched cube has about half the texels it asks for.
+
+| | Mean difference, % | Largest, % | The wall as a whole |
+|---|---|---|---|
+| Probes, 1,024 rays (the default) | 3.18 | 9.63 | 0.998 |
+| 4 texels a metre, 256 samples (the default) | 3.47 | 10.02 | 1.004 |
+| 8 texels a metre, 256 samples | 2.74 | 8.47 | 0.987 |
+| Probes, 4,096 rays (`high`) | 1.93 | 4.69 | 0.992 |
+| 4 texels a metre, 1,024 samples (`high`) | 2.23 | 6.30 | 1.000 |
+| 8 texels a metre, 1,024 samples (`high`) | 1.84 | 6.10 | 0.993 |
+
+So the lightmaps do not halve the probes' difference here, as the plan expected, and the Decision Maker withdrew that as
+a condition (`reviews/lgt71-review.md`). These patches are the middle of an evenly lit wall, without its corners, and
+most of what is left there is the bake's noise, which falls with the samples for probes and lightmaps alike. Elsewhere
+it is not only noise. From the pictures, `cascaded`, the mean difference from the truth in %, for each pixel (8 bits,
+after tonemapping, so compare columns; drawn before the dark lines were fixed):
+
+| | Whole view | The right wall with its corners | The table's sides and the floor at its foot |
+|---|---|---|---|
+| Probes | 3.20 | 2.40 | 6.79 |
+| 4 texels a metre | 3.05 | 3.04 | 4.28 |
+| 8 texels a metre | 2.48 | 2.41 | 2.09 |
+| Probes, `high` | 2.62 | 2.09 | 5.78 |
+| 4 texels a metre, `high` | 2.57 | 2.94 | 3.93 |
+| 8 texels a metre, `high` | 1.75 | 1.41 | 1.33 |
+
+At the table the light changes within a probe's spacing, and there lightmaps win whatever the rays. In the corners 4
+texels a metre are too coarse, and more samples do not help. The truth is itself a lightmap with noise of its own, which
+favours the lightmaps a little.
+
+| Release, lavapipe, the lit room at 640 x 480 | Probes | 4 texels a metre |
+|---|---|---|
+| Bake, s | 15.2 | 17.0 |
+| World folder, bytes | 598,010 | 795,426 |
+| `lighting.resolve`, ms, `cascaded` and `baked` | 62.1, 61.8 | 64.5, 72.3 |
+| `lighting.lightmap`, ms | none | 101 |
+
+| Cook of one mesh, release, without and with the setting | Vertices | Bytes | ms |
+|---|---|---|---|
+| The paper cube, 12 triangles | 8, 24 | 553, 1,357 | 0.1, 0.1 |
+| A tube, 5,000 | 5,000, 5,018 | 160,896, 201,432 | 3.1, 46.6 |
+| A bumpy sheet, 5,000 | 2,601, 3,436 | 108,727, 153,825 | 4.6, 11.3 |
+| A bumpy sheet, 100,352 | 50,625, 54,705 | 2,150,459, 2,672,519 | 104, 258 |
 
 ### LGT-72 A world's lamps light it at run time
 
@@ -9595,3 +9663,16 @@ next door, with a shadow map or without. Both read the probe pages already for t
 light has its place. To settle when expanding: whether they ask for the place alone or for the channels too; what a
 lamp with a map does there, since its map is not bound; a fog cell that reaches through a wall; the cost for each
 froxel; and which goldens move.
+
+### LGT-76 What the lightmap pass costs
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | LGT-71 | todo |
+
+**Scope.** Outline, filed by `reviews/lgt71-review.md`. `lighting.lightmap` takes 101 ms on lavapipe at 640 x 480 in a
+room where every pixel has a lightmap, and the resolve 62. It draws every receiver in view again, at every LOD it may
+have and with both faces, and drops what the G-buffer does not hold. To settle when expanding: first a figure on a real
+GPU, and where the time goes (the vertices, the dropped pixels, the texture reads, the four-word target); whether the
+draw can take only the LOD that the cull chose; whether the mask's words are needed when no lamp is `baked`. If a real
+GPU shows a small share of the frame, close it with that figure.

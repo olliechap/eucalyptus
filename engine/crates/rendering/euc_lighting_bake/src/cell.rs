@@ -358,7 +358,7 @@ impl Loader<'_> {
                 |e: &dyn std::fmt::Display| BakeError::BadMesh(format!("mesh {:x}: {e}", id.0));
             let bytes = self.content.cooked_mesh(id).map_err(|e| bad(&e))?;
             let ir = decode_cooked_mesh(&bytes).map_err(|e| bad(&e))?;
-            let mesh = LightmapMesh::from_mesh(&ir, 0);
+            let mesh = LightmapMesh::from_mesh(&ir);
             let lit = mesh.uvs.is_some();
             let mesh = if lit {
                 mesh

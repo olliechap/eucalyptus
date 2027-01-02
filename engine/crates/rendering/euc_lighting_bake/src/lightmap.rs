@@ -962,6 +962,8 @@ pub struct LightmapCook {
     pub key: CacheKey,
     pub cache_hit: bool,
     pub verified: Option<bool>,
+    /// What the bake warned of: rects held to the largest size, texels buried in geometry.
+    pub warnings: Vec<String>,
 }
 
 /// Lays out lightmap UVs and bakes lightmaps through the derived-data cache.
@@ -1038,6 +1040,7 @@ impl LightmapBaker<'_> {
             key: out.key,
             cache_hit: out.cache_hit,
             verified: out.verified,
+            warnings: out.warnings,
         })
     }
 

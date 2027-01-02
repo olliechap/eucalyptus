@@ -392,7 +392,22 @@ its texture's mean in linear light, weighted by alpha under a mask, and the emis
   cast no sharp shadow in its light. Where GI comes from `sdf` its light is missing near the camera (LGT-74).
 - A listed lamp shines in every time key: a street lamp that goes on at dusk also lights the noon key.
 - An HDR texture's texels count as 1 at most, so an emissive one lights too little: give its colour in the bake file.
-- Only meshes with a second UV set in their source get lightmaps (LGT-71).
+- A mesh gets a lightmap when its source has a second UV set or asks for one with `lightmap_uvs` (LGT-71, below).
+
+A source's importer setting `lightmap_uvs` (LGT-71, review) lays lightmap UVs out in the mesh's own cook, under its own
+asset id ([asset-pipeline](../assets/asset-pipeline.md)). `world hlod` and `light bake --list`, in that order, then give
+each object of it a rect, and `light bake` says for each cell and room how many objects have a lightmap, how many texels
+they take, the atlas side and what its bake warned of. The limits:
+
+- A mesh that the world scales unevenly has uneven texels: a wall made of a stretched cube is coarser on its large side
+  than the density says. Model walls in their own size where it shows.
+- The bake makes no rect smaller than half its layout, so a dense layout in a coarse bake wastes room.
+- Under `r.shadow.method` `baked` a lamp that the lightmap's mask holds throws static shadows as coarse as its texels.
+  `cascaded` keeps the shadow map.
+- A mesh with lightmap UVs may get fewer LODs than it asks for.
+- A curved or many-sided mesh is cut into many charts, and each has more vertices at its edge.
+- A cell whose lightmaps do not fit `r.gi.lightmap_max_size` fails its bake, as before.
+- After the setting is changed the world is cooked and baked again, in that order.
 
 A point lamp is baked without the light that falls straight from it. At run time `euc_world_render::WorldLamps`
 (LGT-72, review) sets that from the same `static_lighting` payloads: a lamp shines while its cell is active, and its

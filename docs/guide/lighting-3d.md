@@ -182,6 +182,31 @@ answer.
 - Baked by an older engine, a room takes the light of the outdoor probes round it, and daylight shows along its
   walls. Bake again.
 
+### Give walls and floors a lightmap
+
+Probes stand half a metre or more apart, so they miss light that changes over a shorter distance: the floor and the
+wall close to a piece of furniture, and its own sides. A lightmap holds baked light on the surface itself. In the
+middle of a small, evenly lit room it looks no better than the probes, and it costs a longer bake, a larger world and
+one more pass for each view. Ask for one in the source's `.meta`, among its importer's settings:
+
+```ron
+importer: (name: "gltf", version: 4, settings: { "lightmap_uvs": true })
+```
+
+`true` is for 4 texels a metre; a number from 0.25 to 64 is for that many. Then run `world hlod --out` and
+`light bake --list`, in that order, as after any change of the setting. `light bake` says how many objects of each cell
+and room have a lightmap and how large it is.
+
+- Ask for it on walls, floors, ceilings and large things that stand still. Leave small, thin and many-leaved things to
+  the probes: cut into many pieces they cost vertices and room in the lightmap, and look no better.
+- Model a wall in its own size. A cube that the world stretches into a wall has coarser light on its large side.
+- A mesh with a second UV set of its own keeps it, and that is its lightmap's.
+- Under `r.shadow.method` `baked` a lamp's shadows on such a surface are as coarse as its lightmap. `cascaded` keeps
+  them sharp.
+- Spots that look cloudy are the bake's noise, in lightmaps and probes alike. The `light_bake` tool's `quality` `high`
+  lowers it. For probes alone, raise `r.gi.bake_rays_per_probe`.
+- Corners that look too dark or too wide are texels that are too large. Ask for more texels a metre there.
+
 ## Leaves and other thin things
 
 A leaf card is one flat surface seen from both sides. By default its back takes the light of its own side, so a

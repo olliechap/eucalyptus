@@ -60,6 +60,7 @@ use crate::cell::{
 use crate::cell_payloads::{
     baked_cell_payloads, baked_interior_payloads, CellPayload, InteriorPayload,
 };
+use crate::lightmap::LightmapCook;
 use crate::{BakeMaterial, BakeSun, STATIC_LIGHTING_KIND};
 
 /// The manifest's name before LGT-66, which is no longer read.
@@ -242,7 +243,51 @@ pub struct LightBakeReport {
     pub listed: Option<ListedPayloads>,
 }
 
+/// What a cell's or a room's lightmap holds and what its bake warned of, once whatever its time
+/// keys: every key's atlas has the same rects.
+fn lightmap_lines(lightmaps: &[LightmapCook]) -> Vec<String> {
+    let Some(map) = lightmaps.first().map(|l| &l.lightmap) else {
+        return Vec::new();
+    };
+    let texels: u64 = map
+        .rects
+        .iter()
+        .map(|[_, _, side]| u64::from(*side) * u64::from(*side))
+        .sum();
+    let mut out = vec![format!(
+        "  lightmap: {} objects, {texels} texels, atlas {} x {}",
+        map.rects.len(),
+        map.width,
+        map.height
+    )];
+    // Each key's warnings once: the same rects give the same ones.
+    let mut told = BTreeSet::new();
+    for warning in lightmaps.iter().flat_map(|l| &l.warnings) {
+        if told.insert(warning) {
+            out.push(format!("  lightmap: {warning}"));
+        }
+    }
+    out
+}
+
 impl LightBakeReport {
+    /// Whether there were objects to light and none of them has lightmap UVs (LGT-71).
+    fn without_lightmap_uvs(&self) -> bool {
+        let receivers = self
+            .cells
+            .iter()
+            .map(|c| c.receiver_instances.len())
+            .chain(self.interiors.iter().map(|r| r.receiver_instances.len()))
+            .sum::<usize>();
+        let casters = self
+            .cells
+            .iter()
+            .map(|c| c.caster_instances.len())
+            .chain(self.interiors.iter().map(|r| r.caster_instances.len()))
+            .sum::<usize>();
+        receivers == 0 && casters > 0
+    }
+
     /// Short lines for a terminal: one a cell, one an interior that baked anything, one for what was
     /// listed, then the totals.
     pub fn lines(&self) -> Vec<String> {
@@ -261,6 +306,7 @@ impl LightBakeReport {
                 cell.cache_hits(),
                 cell.steps()
             ));
+            out.extend(lightmap_lines(&cell.lightmaps));
         }
         let mut rooms = 0;
         for room in self.interiors.iter().filter(|r| r.steps() > 0) {
@@ -276,6 +322,14 @@ impl LightBakeReport {
                 room.cache_hits(),
                 room.steps()
             ));
+            out.extend(lightmap_lines(&room.lightmaps));
+        }
+        if self.without_lightmap_uvs() {
+            out.push(
+                "no object baked has lightmap UVs, so there is no lightmap: a mesh gets them with \
+                 `lightmap_uvs: true` among its source's importer settings, then cook again"
+                    .into(),
+            );
         }
         if let Some(ListedPayloads { listed, removed }) = self.listed {
             out.push(format!(

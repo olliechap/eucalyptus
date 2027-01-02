@@ -342,12 +342,17 @@ struct Assets {
     cube: GeometryId,
     slab: GeometryId,
     slab_mesh: AssetId,
+    /// The world folder's own meshes, drawn instead of the cube (LGT-71); empty in most rigs.
+    files: BTreeMap<AssetId, GeometryId>,
     /// A mesh with none of these is drawn with the default material.
     materials: BTreeMap<AssetId, MaterialId>,
 }
 
 impl StaticAssets for Assets {
     fn geometry(&mut self, mesh: AssetId) -> Option<GeometryId> {
+        if let Some(own) = self.files.get(&mesh) {
+            return Some(*own);
+        }
         Some(if mesh == self.slab_mesh {
             self.slab
         } else {
@@ -437,6 +442,7 @@ impl Rig {
                 cube,
                 slab,
                 slab_mesh: cooked.slab,
+                files: BTreeMap::new(),
                 materials: BTreeMap::new(),
             },
             tick: 0,
@@ -1685,6 +1691,19 @@ enum Paper {
 /// commands from a world file, with a lamp of each of `lumens` in the first ones, and no light set.
 /// Streamed in as `how` says.
 fn paper_rig(name: &str, rooms: u16, lumens: &[f32], rays: u32, how: Paper) -> Option<Rig> {
+    paper_rig_with(name, rooms, lumens, rays, how, None)
+}
+
+/// [`paper_rig`]; with `texels_per_m` its two sources ask for lightmap UVs, the bake makes lightmaps
+/// of that density, and each object is drawn from the world folder's own mesh (LGT-71).
+fn paper_rig_with(
+    name: &str,
+    rooms: u16,
+    lumens: &[f32],
+    rays: u32,
+    how: Paper,
+    texels_per_m: Option<f32>,
+) -> Option<Rig> {
     let root = euc_verify_harness::scratch_dir(&format!("euc-paper-{name}"));
     let content = root.join("content");
     std::fs::create_dir_all(&content).unwrap();
@@ -1706,12 +1725,27 @@ fn paper_rig(name: &str, rooms: u16, lumens: &[f32], rays: u32, how: Paper) -> O
         write(&format!("content/{name}.obj"), &obj);
         let mtl = format!("newmtl {name}\nKd {r} {g} {b}\n");
         write(&format!("content/{name}.mtl"), &mtl);
+        if texels_per_m.is_some() {
+            let (_, kind, version) = euc_asset_pipeline::importer_for("a.obj").unwrap();
+            let id = AssetId(0x0190_0000_0000_7000_8000_0000_0000_0000 + name.len() as u128);
+            let mut importer = euc_asset_db::ImporterMeta {
+                name: kind.into(),
+                version,
+                ..Default::default()
+            };
+            let on = euc_reflect::settings::SettingValue::Bool(true);
+            importer.settings.insert("lightmap_uvs".into(), on);
+            euc_asset_db::MetaFile::new(id, euc_asset_db::types::SCENE, importer)
+                .write(&content.join(format!("{name}.obj.meta")))
+                .unwrap();
+        }
     }
     write(
         "config/lighting-gi.ron",
         &format!(
             "{{ \"r.gi.bake_rays_per_probe\": {rays}, \"r.gi.bake_margin_m\": 4.0, \
-             \"r.gi.bake_probe_min_spacing_m\": 0.5 }}"
+             \"r.gi.bake_probe_min_spacing_m\": 0.5, \"r.gi.lightmap_texels_per_m\": {:?} }}",
+            texels_per_m.unwrap_or(4.0)
         ),
     );
     let night = write(
@@ -1789,7 +1823,14 @@ fn paper_rig(name: &str, rooms: u16, lumens: &[f32], rays: u32, how: Paper) -> O
     )
     .unwrap();
     println!("measure: {name}: {}", report.lines()[1]);
-    let bake = euc_lighting_bake::cook_light_bake(
+    let started = std::time::Instant::now();
+    // A fine lightmap is the truth that the others are held to.
+    let quality = match texels_per_m {
+        _ if name.ends_with("high") => euc_lighting_bake::BakeQuality::High,
+        Some(n) if n >= 16.0 => euc_lighting_bake::BakeQuality::High,
+        _ => euc_lighting_bake::BakeQuality::Project,
+    };
+    let bake = euc_lighting_bake::cook_light_bake_at(
         &root,
         &content,
         &out,
@@ -1797,8 +1838,15 @@ fn paper_rig(name: &str, rooms: u16, lumens: &[f32], rays: u32, how: Paper) -> O
         &[],
         None,
         euc_lighting_bake::BakePayloads::World,
+        quality,
     )
     .unwrap();
+    println!("measure: {name}: baked in {:.1?}", started.elapsed());
+    if texels_per_m.is_some() {
+        for line in bake.lines() {
+            println!("measure: {name}: {line}");
+        }
+    }
     let (manifest, payloads) = read_folder(&out);
     // The two materials, as the folder names them.
     let mut paints = Vec::new();
@@ -1828,6 +1876,24 @@ fn paper_rig(name: &str, rooms: u16, lumens: &[f32], rays: u32, how: Paper) -> O
     rig.partition = rig.partition.with_interiors(near);
     if how != Paper::ByHand {
         rig = rig.with_lamps();
+    }
+    if texels_per_m.is_some() {
+        for (id, bytes) in &rig.cooked.payloads {
+            if !bytes.starts_with(b"MSH2") {
+                continue;
+            }
+            let ir = euc_asset_pipeline::decode_cooked_mesh(bytes).unwrap();
+            let mut mesh = MeshData::new(ir.positions, ir.indices);
+            mesh.normals = ir.normals;
+            mesh.uvs = ir.uv0;
+            mesh.uv1 = ir.uv1;
+            let device = rig.renderer.device().clone();
+            let meshes = rig.renderer.scene_mut().meshes_mut();
+            let drawn = meshes.upload(&device, &mesh).unwrap();
+            let drawn = meshes.single(drawn).unwrap();
+            rig.assets.files.insert(*id, drawn);
+        }
+        assert!(rig.assets.files.len() >= 2);
     }
     for (id, [r, g, b]) in paints {
         let material = rig.renderer.scene_mut().add_material(MaterialParams {
@@ -2326,5 +2392,204 @@ fn flat_ground_in_the_shade_has_no_bright_rows() {
                 rows[y]
             );
         }
+    }
+}
+
+impl Rig {
+    /// The share of a view's pixels that read a lightmap.
+    fn lightmapped(&mut self, eye: [f32; 3], to: [f32; 3], fov: f32) -> f32 {
+        self.lighting
+            .request_capture(&[euc_lighting::LIGHTMAP_TARGET]);
+        let at = |[x, y, z]: [f32; 3]| in_sealed(x, y, z);
+        self.look(at(eye), at(to), fov);
+        let id = ViewId(100 + self.tick as u32);
+        let device = self.renderer.device();
+        let read = self
+            .lighting
+            .read_capture(device, id, euc_lighting::LIGHTMAP_TARGET)
+            .expect("the lightmap target");
+        let texels = read.bytes.as_chunks::<16>().0;
+        assert_eq!(texels.len(), (SHOT[0] * SHOT[1]) as usize);
+        let lit = texels
+            .iter()
+            .filter(|t| {
+                let word = |k: usize| u32::from_le_bytes(std::array::from_fn(|b| t[4 * k + b]));
+                let words = [0, 1, 2, 3].map(word);
+                euc_lighting::lightmap::LightmapTexel::from_words(words)
+                    .lightmap
+                    .is_some()
+            })
+            .count();
+        lit as f32 / texels.len() as f32
+    }
+
+    /// The light of the lit room's far wall, floor and ceiling, a mean over the three.
+    fn bounced(&mut self) -> f32 {
+        let wall = self.far_wall(0);
+        let floor = self.mean([0.8, 2.4, 3.2], [0.8, 0.2, 3.0], 0.5);
+        let ceiling = self.mean([1.0, 0.6, 3.0], [1.0, 2.8, 2.9], 0.6);
+        let brightest = |c: [f32; 3]| c.into_iter().fold(0.0, f32::max);
+        (wall + brightest(floor) + brightest(ceiling)) / 3.0
+    }
+}
+
+/// LGT-71, the gate: two closed rooms whose meshes ask for lightmap UVs, cooked and baked by the two
+/// commands and drawn from the world folder's own mesh files. Every object has a lightmap, the dark
+/// room stays dark, and the light is what the probes give and counted once.
+#[test]
+fn a_listed_room_has_a_lightmap() {
+    let lit = |name, uvs| paper_rig_with(name, 2, &[800.0], 64, Paper::Streamed, uvs);
+    let Some(mut rig) = lit("lightmapped", Some(4.0)) else {
+        return;
+    };
+    for room in &rig.cooked.rooms {
+        assert_eq!(room.receiver_instances.len(), 7, "{:?}", room.interior);
+        assert!(room.caster_instances.is_empty(), "{:?}", room.interior);
+    }
+    rig.with_maps(ShadowMethod::Cascaded, 4);
+    for (what, eye, to) in [
+        ("floor", [0.8, 2.4, 3.2], [0.8, 0.2, 3.0]),
+        ("far wall", [0.6, 1.5, 2.0], [3.8, 1.5, 2.0]),
+    ] {
+        let share = rig.lightmapped(eye, to, 0.6);
+        println!("measure: {what}: {share:.4} of its pixels read a lightmap");
+        assert!(share >= 0.99, "{what}: {share}");
+    }
+    let lamps = rig.lamps.clone().unwrap();
+    let id = lamps.nearest(paper_lamp(), 0.1).expect("the lamp");
+    let (under, dark) = (rig.under_the_lamp(), rig.far_wall(1));
+    let shadow = |rig: &mut Rig| [1.9, 3.3].map(|z| rig.mean([1.0, 1.9, z], [1.0, 0.2, z], 0.1)[0]);
+    rig.with_maps(ShadowMethod::Baked, 4);
+    let (baked_dark, [shade, open]) = (rig.far_wall(1), shadow(&mut rig));
+    rig.with_maps(ShadowMethod::Cascaded, 4);
+    assert!(lamps.set_scale(id, 0.0));
+    rig.run(AT_ROOM, 1);
+    let bounced = rig.bounced();
+    let direct = under - rig.under_the_lamp();
+
+    let mut probes = lit("probed", None).unwrap();
+    probes.with_maps(ShadowMethod::Cascaded, 4);
+    assert_eq!(probes.cooked.rooms[0].receiver_instances.len(), 0);
+    let probed_under = probes.under_the_lamp();
+    let lamps = probes.lamps.clone().unwrap();
+    let id = lamps.nearest(paper_lamp(), 0.1).expect("the lamp");
+    assert!(lamps.set_scale(id, 0.0));
+    probes.run(AT_ROOM, 1);
+    let probed = probes.bounced();
+    let probed_direct = probed_under - probes.under_the_lamp();
+    println!(
+        "measure: the dark room's wall {dark:.4} nits ({baked_dark:.4} baked); bounced light \
+         {bounced:.4}, {probed:.4} by probes; under the lamp {direct:.4} of its own, \
+         {probed_direct:.4} with probes; baked, {shade:.4} in the table's shadow, {open:.4} beside it"
+    );
+    assert!(dark <= 0.01 && baked_dark <= 0.01, "{dark} {baked_dark}");
+    assert!((bounced / probed - 1.0).abs() < 0.1, "{bounced} {probed}");
+    // Its own light, without what the walls send back: a lightmap does not hold it, so it is there
+    // once.
+    assert!((direct / probed_direct - 1.0).abs() < 0.05, "{direct}");
+    assert!(shade < open, "{shade} against {open}");
+}
+
+/// LGT-71's pictures and figures: [`paper_room`]s lit by probes and by lightmaps of two densities. How
+/// even the bounced light of the far wall is, against a fine lightmap; what the bake and the frame
+/// cost. With `EUC_ROOM_SHOTS=<dir>` it writes the pictures.
+#[test]
+#[ignore = "a measurement"]
+fn measure_a_room_with_lightmaps() {
+    let _alone = euc_verify_harness::bench::exclusive();
+    let size = [640, 480];
+    let mut walls: Vec<(&str, Vec<f32>)> = Vec::new();
+    for (name, uvs) in [
+        ("truth", Some(16.0)),
+        ("probes", None),
+        ("lightmaps-4", Some(4.0)),
+        ("lightmaps-8", Some(8.0)),
+        ("probes-high", None),
+        ("lightmaps-4-high", Some(4.0)),
+        ("lightmaps-8-high", Some(8.0)),
+    ] {
+        let lumens = [800.0];
+        let rig = paper_rig_with(name, 1, &lumens, 1024, Paper::Streamed, uvs);
+        let Some(mut rig) = rig else {
+            return;
+        };
+        let bytes: usize = rig.cooked.payloads.values().map(Vec::len).sum();
+        println!("measure: {name}: {bytes} bytes in the world's folder");
+        for method in [ShadowMethod::Cascaded, ShadowMethod::Baked] {
+            rig.with_maps(method, 4);
+            let (eye, to) = (in_sealed(3.6, 1.9, 3.6), in_sealed(0.9, 0.8, 0.9));
+            let texels = rig.look_at_size(size, eye, to, 1.3);
+            save(&format!("{name}-{method:?}"), &texels, size, 0.04);
+            let view = [View::perspective(ViewId(7), eye, 1.3, 640, 480).looking_at(to)];
+            let mut times: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+            for frame in 0..24 {
+                let input = FrameInput {
+                    views: &view,
+                    time: 0.0,
+                };
+                rig.renderer.render(&input).unwrap();
+                rig.renderer.device().wait_idle().unwrap();
+                let passes = rig.lighting.pass_timings(rig.renderer.device());
+                for (pass, ms) in passes.iter().filter(|_| frame >= 4) {
+                    times.entry(pass.to_string()).or_default().push(*ms);
+                }
+            }
+            for pass in ["lighting.resolve", "lighting.lightmap"] {
+                for ms in times
+                    .iter_mut()
+                    .filter(|(n, _)| n.ends_with(pass))
+                    .map(|t| t.1)
+                {
+                    ms.sort_by(f64::total_cmp);
+                    println!(
+                        "measure: {name}, {method:?}: {pass} {:.3} ms",
+                        ms[ms.len() / 2]
+                    );
+                }
+            }
+        }
+        rig.with_maps(ShadowMethod::Cascaded, 4);
+        let lamps = rig.lamps.clone().unwrap();
+        let id = lamps.nearest(paper_lamp(), 0.1).expect("the lamp");
+        assert!(lamps.set_scale(id, 0.0));
+        rig.run(AT_ROOM, 1);
+        let (eye, to) = (in_sealed(0.6, 1.5, 2.0), in_sealed(3.8, 1.5, 2.0));
+        let texels = rig.look_at_size([128, 128], eye, to, 0.7);
+        let patch = |n: usize| {
+            let (px, py) = (n % 8 * 16, n / 8 * 16);
+            let block = (0..256).map(|i| luminance(&texels[(py + i / 16) * 128 + px + i % 16]));
+            block.sum::<f32>() / 256.0
+        };
+        walls.push((name, (0..64).map(patch).collect()));
+    }
+    let truth = walls.remove(0).1;
+    for (name, wall) in walls {
+        let off: Vec<f32> = wall
+            .iter()
+            .zip(&truth)
+            .map(|(a, b)| 100.0 * (a / b - 1.0).abs())
+            .collect();
+        let mean = off.iter().sum::<f32>() / 64.0;
+        let most = off.iter().fold(0.0f32, |a, b| a.max(*b));
+        let both = wall.iter().sum::<f32>() / truth.iter().sum::<f32>();
+        println!("measure: {name}: the far wall as a whole {both:.4} of the truth's");
+        println!("measure: {name}: the far wall {mean:.2} % off in the mean, {most:.2} % at most");
+    }
+}
+
+/// LGT-71's look at a doorway: the joints of the wall's pieces show no lines.
+#[test]
+#[ignore = "a picture"]
+fn draw_a_doorway_with_lightmaps() {
+    let size = [640, 480];
+    for (name, uvs) in [("probes", None), ("lightmaps-4", Some(4.0))] {
+        let name = format!("doorway-{name}");
+        let Some(mut rig) = paper_rig_with(&name, 2, &[800.0], 1024, Paper::Doorways, uvs) else {
+            return;
+        };
+        rig.with_maps(ShadowMethod::Cascaded, 4);
+        let (eye, to) = (in_sealed(0.8, 1.9, 2.6), in_sealed(5.5, 0.6, 0.9));
+        let texels = rig.look_at_size(size, eye, to, 1.2);
+        save(&name, &texels, size, 0.04);
     }
 }

@@ -38,6 +38,8 @@ mod image_import;
 #[cfg(mesh)]
 pub mod impostor_cook;
 pub mod ir;
+#[cfg(mesh)]
+mod lightmap_uvs;
 mod mesh;
 pub mod mesh_lod;
 pub mod mesh_processor;
@@ -103,6 +105,11 @@ pub use image_import::{
 pub use ir::{
     AnimationIr, MaterialIr, MeshIr, MorphTargetIr, Pixels, SceneIr, SkeletonIr, TextureIr,
     TextureUsage,
+};
+#[cfg(mesh)]
+pub use lightmap_uvs::{
+    with_lightmap_uvs, LightmapUvSettings, DEFAULT_LIGHTMAP_TEXELS_PER_M, LIGHTMAP_UVS_SETTING,
+    LIGHTMAP_UVS_VERSION,
 };
 #[cfg(mesh)]
 pub use mesh::{acmr, build_meshlets, encode_cooked_mesh, optimize_mesh, simplify_mesh};
@@ -431,6 +438,8 @@ impl SourceLoader {
     ///
     /// glTF buffer URIs may be base64 `data:` URIs or paths relative to the glTF file. FBX
     /// files import in the `eucalyptus-cook` worker process.
+    /// It reads no `.meta`, so it lays out no lightmap UVs (`lightmap_uvs`); [`Content::scene`]
+    /// does.
     /// The mesh is stored in [`DerivedCache`] under the [`euc_asset_db::ContentHash`] of the
     /// source bytes followed by the buffers it read.
     /// A plugin mounts the engine content directory and calls this with `meshes/box.gltf`.
