@@ -6,7 +6,8 @@
 //!     [--store sideload|steam|first-party] --out <dir> --key <file>
 //!     [--binary <file>] [--bin <name>] [--features <list>] [--content <dir>]
 //!     [--runtime <dir>] [--pso <dir>] [--content-licences <file>] [--licence-texts <dir>]
-//!     [--product <name>] [--version <text>] [--bundle-id <id>] [--shipping]
+//!     [--product <name>] [--version <text>] [--bundle-id <id>]
+//!     [--microphone-use <text>] [--shipping]
 //!     [--store-config <file>] [--upload] [--engine <dir>]
 //!     [--symbols <store dir> [--debuginfo] | --no-symbols]
 //! euc-package package --target linux-server[-x86_64|-arm64] --game <crate> --binary <file>
@@ -93,6 +94,7 @@ package options:
   --product <name>                 product name (default: the crate name)
   --version <text>                 version (default: the crate version)
   --bundle-id <id>                 macOS bundle identifier
+  --microphone-use <text>          why the game uses the microphone, shown by macOS
   --shipping                       a shipping package: a release key is required
   --store-config <file>            store ids for --store steam
   --upload                         hand the build to the store tool when it is configured
@@ -413,6 +415,7 @@ fn package(args: &Args) -> Result<(), String> {
         "product",
         "version",
         "bundle-id",
+        "microphone-use",
         "shipping",
         "store-config",
         "upload",
@@ -485,6 +488,7 @@ fn package(args: &Args) -> Result<(), String> {
         pso_dir: args.path("pso"),
         notices,
         bundle_id: args.get("bundle-id").map(str::to_string),
+        microphone_use: args.get("microphone-use").map(str::to_string),
         symbols,
     };
     std::fs::create_dir_all(&out).map_err(|err| format!("{}: {err}", out.display()))?;

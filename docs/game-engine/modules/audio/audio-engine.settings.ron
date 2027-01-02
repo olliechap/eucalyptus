@@ -118,6 +118,7 @@
             player: Profile,
             phase: 6,
             spec: "Data formats and schemas",
+            live: true,
         ),
         (
             // The row is described in player-settings.md ("Audio" under "Practice"), which gives
@@ -144,6 +145,19 @@
             scope: Game,
             player: Machine,
             phase: 2,
+            live: true,
+            spec: "Data formats and schemas",
+        ),
+        (
+            key: "snd.input_device",
+            name: "Microphone",
+            help: "Which microphone voice chat uses. Empty follows the system default. It is opened only while the game uses it.",
+            section: "Output",
+            kind: Text,
+            default: "",
+            scope: Game,
+            player: Machine,
+            phase: 6,
             live: true,
             spec: "Data formats and schemas",
         ),

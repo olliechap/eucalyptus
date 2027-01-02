@@ -39,7 +39,7 @@ use euc_replication::{
     ReplicationRegistry, ReplicationServer,
 };
 use euc_transport::{
-    Endpoint, EndpointDesc, NetClock, TransportError, TransportEvents, TransportPlugin,
+    Endpoint, EndpointDesc, NetClock, NetInstant, TransportError, TransportEvents, TransportPlugin,
 };
 
 use euc_telemetry::{
@@ -158,6 +158,7 @@ pub struct DedicatedServerHost {
     app: App,
     endpoint: Arc<Mutex<Endpoint>>,
     events: Arc<Mutex<TransportEvents>>,
+    poll_time: Arc<Mutex<NetInstant>>,
     world: Arc<Mutex<World>>,
     replication: Arc<Mutex<ReplicationServer>>,
     netcode: NetcodeServer,
@@ -287,6 +288,7 @@ impl DedicatedServerHost {
             app,
             endpoint,
             events,
+            poll_time: transport.poll_time(),
             world,
             replication: replication_server,
             netcode: netcode.handle(),
@@ -332,6 +334,12 @@ impl DedicatedServerHost {
     /// What the newest poll produced, which the game reads in its tick.
     pub fn events(&self) -> &Arc<Mutex<TransportEvents>> {
         &self.events
+    }
+
+    /// When that poll was, on the endpoint's clock: for a plugin that reads [`Self::events`],
+    /// such as voice chat's.
+    pub fn poll_time(&self) -> &Arc<Mutex<NetInstant>> {
+        &self.poll_time
     }
 
     pub fn world(&self) -> &Arc<Mutex<World>> {

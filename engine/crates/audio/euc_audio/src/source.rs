@@ -34,6 +34,13 @@ pub trait SoundSource: Send + 'static {
         false
     }
 
+    /// How far ahead of what is heard the source is read, in milliseconds, when that must be less
+    /// than [`crate::AudioConfig::stream_buffer_ms`]: a live voice, which would otherwise be
+    /// asked for what nobody has said yet. At least 20; asked once, when a voice starts.
+    fn lead_ms(&self) -> Option<u32> {
+        None
+    }
+
     euc_kernel::code_pin_method!();
 }
 
@@ -144,6 +151,10 @@ impl StreamDecoder for SourceDecoder {
 
     fn waiting(&self) -> bool {
         self.source.waiting()
+    }
+
+    fn lead_ms(&self) -> Option<u32> {
+        self.source.lead_ms()
     }
 }
 

@@ -180,6 +180,8 @@ euc_replication = { workspace = true }
 # and reads the hosts' kept events as JSON. A client's tests may start a server; the client
 # itself never links euc_server.
 euc_server = { workspace = true }
+# And puts voice beside them (ONLN-33).
+euc_voice = { workspace = true }
 serde_json = { workspace = true }
 # look.rs compares a masked card with a PNG golden by FLIP (KERN-28).
 euc_verify = { workspace = true }

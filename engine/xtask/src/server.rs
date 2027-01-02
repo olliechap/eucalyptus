@@ -135,6 +135,11 @@ pub const WEB_BUILDS: &[(&str, &[&str])] = &[
 /// the pipeline only under `tools`, so its own row keeps the cook out of its normal build, and
 /// the format crate's row keeps it free of cook and importer code (APIPE-21).
 pub const LEAN: &[(&str, &[&str])] = &[
+    // A server passes voice on and never decodes it (ONLN-33).
+    (
+        "euc_voice",
+        &["opus", "opusic-sys", "euc_audio", "euc_voice_client"],
+    ),
     (
         "euc_client",
         &[

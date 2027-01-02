@@ -741,6 +741,7 @@ fn pack_pc(dir: &Path, signer: &SigningKey, shipping: bool) -> (PathBuf, PathBuf
         pso_dir: None,
         notices: notices(),
         bundle_id: None,
+        microphone_use: None,
         symbols: Default::default(),
     };
     let packed = Packager::new(&PackageSettings::default())

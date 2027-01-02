@@ -76,6 +76,7 @@ members = [
     "crates/audio/euc_audio_codec",
     "crates/audio/euc_audio_types",
     "crates/audio/euc_audio_world",
+    "crates/audio/euc_voice_client",
     "crates/gameplay/euc_input",
     "crates/networking/euc_transport",
     "crates/networking/euc_transport_macros",
@@ -86,6 +87,7 @@ members = [
     "crates/networking/euc_replication_macros",
     "crates/networking/euc_replication_attrs",
     "crates/networking/euc_online",
+    "crates/networking/euc_voice",
     "crates/networking/euc_online_svc",
     "crates/networking/euc_webtransport_gw",
     "crates/networking/euc_tls",
@@ -217,6 +219,8 @@ euc_replication = { path = "crates/networking/euc_replication" }
 euc_replication_macros = { path = "crates/networking/euc_replication_macros" }
 euc_replication_attrs = { path = "crates/networking/euc_replication_attrs" }
 euc_online = { path = "crates/networking/euc_online" }
+euc_voice = { path = "crates/networking/euc_voice" }
+euc_voice_client = { path = "crates/audio/euc_voice_client" }
 euc_tls = { path = "crates/networking/euc_tls", default-features = false }
 euc_anticheat = { path = "crates/networking/euc_anticheat" }
 euc_anticheat_integrity = { path = "crates/networking/euc_anticheat_integrity" }

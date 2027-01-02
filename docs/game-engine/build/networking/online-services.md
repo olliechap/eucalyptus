@@ -580,7 +580,11 @@ ONLN-03's polling before the 10k CCU test; split it into its own WP if ONLN-08 w
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P6 | L | ONLN-08, ACHT-08, AUD-09 | todo |
+| P6 | L | ONLN-08, ACHT-08, AUD-09, ONLN-33 | todo |
+
+**Since built.** Voice in a match, relayed by the game server (ONLN-33), with the block between two players as
+`VoiceRelay::set_blocked`. Left here: a party's voice outside a match, choosing the nearest speakers, and calling the block
+from the services' lists.
 
 **Scope.** Voice SFU and PCM handoff, ledger and match results (idempotent), enforcement consumer,
 load tests, agent surface. On account deletion, append the ledger's `Deleted` entry; account export
@@ -1564,3 +1568,44 @@ out of `Wiped` as it lands (`ci-logs/p4m/onln32/mutation-c4.txt`; reviewed in
 **Spec.** [online-services.md](../../modules/networking/online-services.md).
 
 **Done.** Marked done on the owner's instruction (2026-12-22): `reviews/done-sweep/sweep10.md`. Built in #1092. Base: main `5221c13d9` passed the full `xtask ci` (tree `324a411d`; recorded on #1132; `ci ok`, Miri and cargo-deny run). Every dependency is `done`.
+
+### ONLN-33 Live voice in a match, relayed by the game server
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | AUD-09 | review |
+
+**Goal.** In a match with a hundred players, one of them, picked by the server, speaks to everyone for a limited time. Each listener can mute them and turn them down, and the server can cut them off at once. Teams and parties
+should need nothing else.
+
+**Design.** The spec has voice on an SFU connection of its own. Everyone in a match already has an encrypted,
+authenticated connection to the game server, which also decides who may speak, so voice in a match goes there: two more
+channels, no second handshake, address or token, and nothing to run beside the server. The SFU stays for
+voice without a match (ONLN-09), and can carry the same packets.
+
+**Built (review).** `euc_voice`: `voice_channels`, `VoiceRelay`, `VoiceServerPlugin`, `VoiceClient`, as the spec's
+Implementation status says. `DedicatedServerHost::poll_time` and `NetClientLoop::poll_time` let a game add it to the
+engine's hosts.
+- A server links no codec: a packet's shape is checked (`euc_audio_codec::is_voice_packet`), and it is passed on as it came.
+- What a client sends is bounded: 50 packets a second and a little, a quarter more bytes than
+  `online.voice_bitrate`, few control messages, at most
+  256 mutes, and only to rooms it may speak in. A packet of a floor that is over is dropped by its number.
+- A client is told what each room is to it, and sends nothing the server would drop. What it said of its microphone and
+  mutes is kept by connection, whenever the game adds the player.
+- A listener is never told an account: the game gives each player a `SpeakerId`.
+- Nothing is recorded or logged but counts, and each floor's start, end and length.
+
+**Measured.** One voice to 99 others: 3,450 bytes a second to each (packets of 60 bytes, the size the default
+bitrate gives), and about 5 µs of the relay's time a packet (cloud
+machine), not counting the endpoint's own sending.
+
+**Tests.** `euc_voice` `tests/relay.rs`; `euc_client` `net_hosts.rs`,
+`a_game_on_the_hosts_gives_a_player_the_floor`; `euc_voice_client` `tests/chat.rs`.
+
+**Settings.** `online.voice_speakers`, `online.voice_bitrate`, `online.voice_activation` and
+`online.voice_threshold_db` are live. When more than eight speak, whoever was heard first stays; choosing party
+members and the nearest is ONLN-09's.
+
+**Decided (the Decision Maker).** `reviews/voice-ruling.md`.
+
+**Spec.** [online-services.md](../../modules/networking/online-services.md).

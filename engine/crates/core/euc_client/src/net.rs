@@ -271,6 +271,15 @@ impl NetClientLoop {
         &self.events
     }
 
+    /// When that poll was, on the endpoint's clock: for the game's own code that reads
+    /// [`Self::events`], such as voice chat.
+    pub fn poll_time(&self) -> NetInstant {
+        *self
+            .poll_time
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub fn world(&self) -> &Arc<Mutex<World>> {
         &self.world
     }

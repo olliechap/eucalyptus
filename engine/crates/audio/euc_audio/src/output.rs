@@ -69,18 +69,22 @@ pub(crate) fn open_stream(
     Ok((Pinned::new(stream, pin), link))
 }
 
-/// Tells the engine that a stream's device has gone away. The engine then opens the next one
-/// from [`crate::AudioEngine::update`].
+/// Tells the engine that a stream's device has gone away. The engine then opens the next output
+/// from [`crate::AudioEngine::update`]; a microphone's says so ([`crate::MicStream::is_lost`]).
 #[derive(Clone)]
 pub struct OutputLost(Arc<AtomicBool>);
 
 impl OutputLost {
+    pub(crate) fn new() -> Self {
+        Self(Arc::default())
+    }
+
     /// Safe on the device's thread: no lock and no allocation.
     pub fn set(&self) {
         self.0.store(true, Ordering::Release);
     }
 
-    fn get(&self) -> bool {
+    pub(crate) fn get(&self) -> bool {
         self.0.load(Ordering::Acquire)
     }
 }
@@ -162,7 +166,7 @@ impl Convert {
 }
 
 /// The Catmull-Rom curve through `a, b, c, d`, at `t` from `b` to `c`.
-fn cubic(a: f32, b: f32, c: f32, d: f32, t: f32) -> f32 {
+pub(crate) fn cubic(a: f32, b: f32, c: f32, d: f32, t: f32) -> f32 {
     let k1 = 0.5 * (c - a);
     let k2 = a - 2.5 * b + 2.0 * c - 0.5 * d;
     let k3 = 0.5 * (d - a) + 1.5 * (b - c);
@@ -239,7 +243,7 @@ impl FeedLink {
     ) -> (Self, OutputFeed) {
         let (tx, rx) = channel(1);
         let home = Home::default();
-        let lost = OutputLost(Arc::default());
+        let lost = OutputLost::new();
         let out_channels = usize::from(info.channels).max(1);
         let same = out_channels == in_channels && info.sample_rate == in_rate;
         let feed = OutputFeed {

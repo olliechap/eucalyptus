@@ -26,6 +26,10 @@ use euc_transport::{
     ChannelLayout, ClientId, ConnectToken, Endpoint, EndpointDesc, Key, LoopbackNet, NetClock,
     NetInstant, TokenMinter, TokenParams, USER_DATA_BYTES,
 };
+use euc_voice::{
+    voice_channels, RoomId, RoomKind, RoomPart, SpeakerId, VoiceChannels, VoiceClient,
+    VoiceRelayConfig, VoiceServerPlugin,
+};
 
 const PROTOCOL: u64 = 0x4555_435f_4b33_3500;
 const START: NetInstant = NetInstant::from_secs(1_000);
@@ -46,9 +50,8 @@ fn schema() -> InputSchema {
 }
 
 fn layout() -> ChannelLayout {
-    replication_channels(netcode_channels(ChannelLayout::builder(), &schema()))
-        .build()
-        .unwrap()
+    let game = replication_channels(netcode_channels(ChannelLayout::builder(), &schema()));
+    voice_channels(game).build().unwrap()
 }
 
 fn key() -> Key {
@@ -503,4 +506,65 @@ fn deterministic_hosts_run_on_the_pool_their_worlds_share() {
     }
     assert!(connected);
     assert!(one_pool(client.app(), client.world(), &client_pool));
+}
+
+/// ONLN-33: the voice relay in the dedicated server's frame, and a client's voice beside its
+/// net loop, as a game puts them together.
+#[test]
+fn a_game_on_the_hosts_gives_a_player_the_floor() {
+    const FLOOR: RoomId = RoomId(0);
+    let net = LoopbackNet::new();
+    let mut server = server(&net, TelemetrySettings::default());
+    let plugin = VoiceServerPlugin::new(
+        server.endpoint().clone(),
+        server.events().clone(),
+        server.poll_time().clone(),
+        VoiceRelayConfig::default(),
+    )
+    .unwrap();
+    server.app_mut().add_plugin(&plugin).unwrap();
+    let voice_server = plugin.handle();
+    voice_server.relay().add_room(FLOOR, RoomKind::Floor);
+
+    let mut client = client(&net);
+    let mut voice = VoiceClient::new(VoiceChannels::from_layout(&layout()).unwrap());
+    voice.set_microphone(true);
+    let telemetry = TelemetryClient::new(
+        EventRegistry::engine().unwrap(),
+        TelemetrySettings::default(),
+        BuildId(0xb1),
+        SessionId(351),
+    );
+    let mut sent = 0;
+    for _ in 0..180 {
+        server.step_ticks(1);
+        {
+            let mut relay = voice_server.relay();
+            for player in &server.events().lock().unwrap().connected {
+                relay.add_player(*player, SpeakerId(7));
+                relay.join(FLOOR, *player, RoomPart::BOTH).unwrap();
+            }
+            if relay.floor(FLOOR).is_none()
+                && let Some(next) = relay.ready(FLOOR).first()
+            {
+                let time = std::time::Duration::from_secs(10);
+                relay.give_floor(FLOOR, *next, time).unwrap();
+            }
+        }
+        client.frame(DT, &telemetry);
+        let now = client.poll_time();
+        let mut endpoint = client.endpoint().lock().unwrap();
+        voice.receive(&mut endpoint, &client.events().lock().unwrap(), now);
+        if voice
+            .floor(FLOOR)
+            .is_some_and(|f| f.speaker == SpeakerId(7))
+        {
+            voice.send(&mut endpoint, FLOOR, sent, &[0x48, 1, 2]);
+            sent += 1;
+        }
+    }
+    let counts = voice_server.relay().counts();
+    assert!(sent > 60, "{sent} sent");
+    assert!(counts.frames_in >= 50, "{counts:?}");
+    assert_eq!(counts.refused, 0, "{counts:?}");
 }

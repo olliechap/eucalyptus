@@ -139,7 +139,7 @@ Final (P7, v3) targets unless a row says otherwise. Tick rate and server CPU are
 | Server CPU per tick | See phase table above (≤ 6 ms at 128 Hz leaves headroom on a 7.8 ms tick) |
 | Downstream per client | ≤ 64 KB/s average, ≤ 128 KB/s peak |
 | Upstream per client | ≤ 16 KB/s of game traffic: inputs and hit claims ≤ 11, replication ≤ 5 (hard limits) |
-| Voice per client | Outside the game budgets, on its own SFU connection: ≤ 4 KB/s up, ≤ 24 KB/s down (Opus 24 kbps, at most 8 speakers) |
+| Voice per client | Outside the game budgets: ≤ 4 KB/s up, ≤ 32 KB/s down (Opus 24 kbps and its headers, without transport's: at most 8 speakers and one with a floor). In a match it is relayed by the game server on the game's own connection, whose send budget it shares (ONLN-33); a party's voice outside a match is on its own SFU connection |
 | Lag compensation window | ≤ 250 ms rewind |
 | Hit registration | Server verdict agrees with the client claim for ≥ 99% of shots at ≤ 150 ms RTT |
 | Misprediction correction | Imperceptible for ≥ 99% of corrections (< 5 cm visual snap) |
