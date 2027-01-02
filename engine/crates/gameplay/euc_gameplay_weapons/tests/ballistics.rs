@@ -287,6 +287,36 @@ fn melee_hits_once_inside_its_window() {
     assert!(swing_damage_ticks(&mut h, far, |_| Vec::new(), false).is_empty());
 }
 
+/// A window that falls between two ticks still hits, at the tick after it opens: also one inside the
+/// swing's last tick, and one that an animation opens and closes in the same tick.
+#[test]
+fn a_window_between_ticks_still_hits() {
+    fn flash(d: &mut WeaponDef, window: (f32, f32)) {
+        sword(d);
+        if let Delivery::Melee { window_s, .. } = &mut d.delivery {
+            *window_s = window;
+        }
+    }
+    let none = |_| Vec::new();
+    let (mut h, _) = shooter(|d| flash(d, (0.205, 0.212)));
+    let (body, _) = target(&mut h.world, 1.2);
+    assert_eq!(swing_damage_ticks(&mut h, body, none, false), vec![13]);
+    let (mut h, _) = shooter(|d| flash(d, (0.59, 0.6)));
+    let (body, _) = target(&mut h.world, 1.2);
+    assert_eq!(swing_damage_ticks(&mut h, body, none, false), vec![36]);
+
+    let cue = |name| AnimNotify::Generic {
+        id: AnimNotify::cue_id(name),
+    };
+    let both = |t| match t {
+        4 => vec![cue(MELEE_OPEN), cue(MELEE_CLOSE)],
+        _ => Vec::new(),
+    };
+    let (mut h, _) = shooter(sword);
+    let (body, _) = target(&mut h.world, 1.2);
+    assert_eq!(swing_damage_ticks(&mut h, body, both, true), vec![4]);
+}
+
 #[test]
 fn melee_hit_window_from_notifies() {
     let open = AnimNotify::Generic {

@@ -186,6 +186,11 @@ pub struct Setup {
     /// The server app's worker threads, as a dedicated server has (REPL-12); `None` gives it
     /// none, as the clients have.
     pub server_workers: Option<usize>,
+    /// The server's tick rate, and the clients' (NETC-64).
+    pub tick_hz: u32,
+    /// Clients that run at another rate than the server, for which they are refused; `None` is the
+    /// server's.
+    pub client_tick_hz: Option<u32>,
     /// Frames each client draws per server tick (a 240 Hz screen on a 60 Hz tick is 4).
     pub frames_per_tick: u32,
     /// Whether a client stamps its fire presses (NETC-18): the fire button's press takes its
@@ -260,6 +265,8 @@ impl Setup {
             client_netcode: None,
             joins_at_once: None,
             server_workers: None,
+            tick_hz: HZ,
+            client_tick_hz: None,
             frames_per_tick: 1,
             press_views: false,
             press_ignored: false,
@@ -428,9 +435,13 @@ fn anim_prediction(mut p: Prediction, anim: bool, side: NetSide, setup: &Setup) 
 }
 
 pub fn physics_desc() -> PhysicsWorldDesc {
+    physics_desc_at(HZ)
+}
+
+fn physics_desc_at(tick_hz: u32) -> PhysicsWorldDesc {
     PhysicsWorldDesc {
         deterministic: true,
-        tick_hz: HZ,
+        tick_hz,
         ..PhysicsWorldDesc::default()
     }
 }
@@ -666,15 +677,15 @@ pub fn link(seed: u64, latency_ms: f32, loss: f32) -> NetConditioner {
 }
 
 pub fn app() -> App {
-    app_with(0)
+    app_with(0, HZ)
 }
 
-/// [`app`] with a job pool of `workers` threads.
-pub fn app_with(workers: usize) -> App {
+/// [`app`] with a job pool of `workers` threads, at `tick_rate`.
+pub fn app_with(workers: usize, tick_rate: u32) -> App {
     App::new(AppDesc {
         mode: AppMode::Test,
         workers: Some(workers),
-        tick_rate: HZ,
+        tick_rate,
         ..AppDesc::default()
     })
     .unwrap()
@@ -1023,7 +1034,8 @@ impl ServerPart {
             Net::Loopback(_) => Key::derive("cookie", b"fixed"),
             Net::Udp { key, .. } => Key::derive("euc harness udp cookie", &key.0),
         });
-        desc.server_info = 60;
+        desc.server_info = u64::from(setup.tick_hz);
+        desc.config.server_tick_hz = setup.tick_hz;
         if let Some(burst) = setup.joins_at_once {
             desc.config.handshake_burst = burst;
         }
@@ -1032,7 +1044,7 @@ impl ServerPart {
         }
         let endpoint = Arc::new(Mutex::new(net.bind(desc, SERVER_PORT)?));
         let events = Arc::new(Mutex::new(TransportEvents::default()));
-        let (mut world, course) = game_world(None);
+        let (mut world, course) = game_world_of(physics_desc_at(setup.tick_hz), None);
         plugin(NetSide::Server).install(&mut world);
         if setup.anim {
             install_anim(&mut world, crate::NetAnimSide::Server);
@@ -1069,7 +1081,7 @@ impl ServerPart {
         }
         (setup.server)(&mut world, &reg, &pawns);
         let server_world = Arc::new(Mutex::new(world));
-        let mut server = app_with(setup.server_workers.unwrap_or(0));
+        let mut server = app_with(setup.server_workers.unwrap_or(0), setup.tick_hz);
         let transport =
             TransportPlugin::new(Arc::clone(&endpoint), Arc::clone(&events), net.clock());
         server.add_plugin(&transport).unwrap();
@@ -1097,7 +1109,8 @@ impl ServerPart {
             transport.poll_time(),
             setup
                 .server_netcode
-                .map_or_else(NetcodeConfig::default, |f| f()),
+                .map_or_else(NetcodeConfig::default, |f| f())
+                .with_tick_hz(setup.tick_hz),
         )
         .unwrap();
         let netcode = match setup.host_script {
@@ -1190,7 +1203,8 @@ impl ClientPart {
         endpoint.connect(now, token)?;
         let endpoint = Arc::new(Mutex::new(endpoint));
         let events = Arc::new(Mutex::new(TransportEvents::default()));
-        let mut desc = physics_desc();
+        let tick_hz = setup.client_tick_hz.unwrap_or(setup.tick_hz);
+        let mut desc = physics_desc_at(tick_hz);
         if setup.client_on_other_step {
             desc.in_house_step = !desc.in_house_step;
             desc.in_house_detection = desc.in_house_step;
@@ -1222,7 +1236,7 @@ impl ClientPart {
         }
         let reg = registry_of(&mut world, anim, setup.vehicles);
         let world = Arc::new(Mutex::new(world));
-        let mut app = app();
+        let mut app = app_with(0, tick_hz);
         let transport = TransportPlugin::new(Arc::clone(&endpoint), Arc::clone(&events), clock);
         app.add_plugin(&transport).unwrap();
         let host =
@@ -1342,7 +1356,8 @@ impl ClientPart {
         let records = Records::default();
         let mut config = setup
             .client_netcode
-            .map_or_else(NetcodeConfig::default, |f| f());
+            .map_or_else(NetcodeConfig::default, |f| f())
+            .with_tick_hz(tick_hz);
         if setup.press_views && !setup.press_ignored {
             config.view_press_buttons = intent().press_buttons();
         }
@@ -1396,6 +1411,8 @@ pub struct Scene {
     pub frames_per_tick: u32,
     /// Frames run since the scene was built; [`now`] is the simulated time they add up to.
     pub frames_run: u64,
+    /// The server's tick rate.
+    pub tick_hz: u32,
     /// The server's replication core, for relevancy checks.
     pub replication: Arc<Mutex<euc_replication::ReplicationServer>>,
     /// The server's netcode, for its per-connection status (NETC-32's confirm counts).
@@ -1462,17 +1479,19 @@ impl Scene {
             pawns: server.pawns,
             frames_per_tick: setup.frames_per_tick,
             frames_run: 0,
+            tick_hz: setup.tick_hz,
             replication: server.replication,
             server_netcode: server.netcode,
         }
     }
 
     pub fn frame(&mut self) {
-        self.server.step_frames(1, DT);
+        let dt = 1.0 / f64::from(self.tick_hz);
+        self.server.step_frames(1, dt);
         let n = self.frames_per_tick.max(1);
         for c in &mut self.clients {
             for _ in 0..n {
-                c.app.step_frames(1, DT / f64::from(n));
+                c.app.step_frames(1, dt / f64::from(n));
             }
         }
         self.frames_run += 1;
@@ -1653,7 +1672,7 @@ pub fn run_script(scene: &mut Scene) {
 
 /// The scene's simulated time: [`START`] and a tick for every frame run.
 pub fn now(scene: &Scene) -> NetInstant {
-    START.add_micros(scene.frames_run * 1_000_000 / u64::from(HZ))
+    START.add_micros(scene.frames_run * 1_000_000 / u64::from(scene.tick_hz))
 }
 
 /// The server's newest simulated tick.

@@ -560,7 +560,7 @@ pub use packet_log::{
 };
 pub use plugin::{NetClock, TransportPlugin, TRANSPORT_PLUGIN};
 #[cfg(not(target_arch = "wasm32"))]
-pub use server_io::{io_slots, ServerUdpIo, IO_DRAIN_HZ, IO_SLOTS, MAX_IO_SLOTS};
+pub use server_io::{io_slots, ServerUdpIo, IO_SLOTS, MAX_IO_SLOTS};
 pub use sim::{
     JitterModel, LinkModel, LinkSim, LinkStats, LossModel, NetConditioner, Outage, PROFILES,
 };

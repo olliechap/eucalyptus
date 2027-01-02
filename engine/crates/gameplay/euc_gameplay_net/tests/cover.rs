@@ -223,6 +223,8 @@ fn scene(rockets: bool, cover: bool) -> Scene {
             client_netcode: Some(late_drawing),
             joins_at_once: None,
             server_workers: None,
+            tick_hz: 60,
+            client_tick_hz: None,
             frames_per_tick: 1,
             press_views: false,
             press_ignored: false,

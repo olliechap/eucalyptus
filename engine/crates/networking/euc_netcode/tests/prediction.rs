@@ -1296,6 +1296,12 @@ fn ring_matches_the_rewind_window() {
         ..PredictionConfig::default()
     };
     assert_eq!(c.ring_ticks(), 7);
+    // NETC-64: three ticks more at 30 Hz, for what is counted in ticks and lasts longer there.
+    let at = |tick_hz| PredictionConfig {
+        tick_hz,
+        ..PredictionConfig::default()
+    };
+    assert_eq!((at(30).ring_ticks(), at(128).ring_ticks()), (11, 33));
 }
 
 /// A scheduled vehicle entry and exit start and stop prediction at the change's tick on the

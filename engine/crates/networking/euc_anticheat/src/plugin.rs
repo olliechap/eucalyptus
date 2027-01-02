@@ -132,6 +132,9 @@ pub enum AntiCheatPluginError {
     /// would be disconnected.
     #[error("integrity is required and no build manifest is accepted")]
     NoManifests,
+    /// The validators would measure speeds and windows over the wrong time, and report honest players.
+    #[error("the server ticks at {kernel} Hz and AntiCheatServerConfig::tick_rate is {config}; set it to {kernel}")]
+    TickRate { kernel: u32, config: u32 },
     #[error("the {0} lock is poisoned")]
     Poisoned(&'static str),
     #[error("{0}")]
@@ -144,7 +147,8 @@ pub enum AntiCheatPluginError {
 pub struct AntiCheatServerConfig {
     /// The host's match: cases are filed under it. Never invented here.
     pub match_id: MatchId,
-    /// The server's tick rate, for the validators' per-second windows.
+    /// The server's tick rate, for the validators' per-second windows. It must be the kernel's:
+    /// [`AntiCheatServerPlugin::install`] refuses another.
     pub tick_rate: u32,
     /// The module's settings, read once: see [`LIVE_SETTING_KEYS`].
     pub settings: AntiCheatSettings,
@@ -319,6 +323,8 @@ struct ServerState {
 /// The server's anti-cheat plugin; see the module docs. Add it after replication (and netcode,
 /// whose `ServerInputs` the input validator reads).
 pub struct AntiCheatServerPlugin {
+    /// [`AntiCheatServerConfig::tick_rate`], held to the kernel\'s by [`Self::install`].
+    tick_rate: u32,
     host: ReplicationHost,
     core: Arc<Mutex<ReplicationServer>>,
     state: Arc<Mutex<ServerState>>,
@@ -421,6 +427,7 @@ impl AntiCheatServerPlugin {
         Ok(Self {
             host,
             core,
+            tick_rate: config.tick_rate,
             state: Arc::new(Mutex::new(state)),
             errors: Arc::new(AtomicU64::new(0)),
         })
@@ -456,8 +463,15 @@ impl AntiCheatServerPlugin {
         Ok(checks)
     }
 
-    /// Adds the plugin.
+    /// Adds the plugin. Refuses a [`AntiCheatServerConfig::tick_rate`] that is not the kernel's.
     pub fn install(&self, app: &mut App) -> Result<(), AntiCheatPluginError> {
+        let kernel = app.clock().tick_rate();
+        if self.tick_rate != kernel {
+            return Err(AntiCheatPluginError::TickRate {
+                kernel,
+                config: self.tick_rate,
+            });
+        }
         app.add_plugin(self)
             .map_err(|e| AntiCheatPluginError::Kernel(e.to_string()))
     }

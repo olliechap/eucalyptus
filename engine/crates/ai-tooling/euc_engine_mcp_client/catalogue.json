@@ -7884,7 +7884,7 @@
                 "type": "string"
               },
               "tick_hz": {
-                "description": "60 (default) or 128.",
+                "description": "30, 60 (default) or 128.",
                 "maximum": 1000,
                 "minimum": 1,
                 "type": "integer"

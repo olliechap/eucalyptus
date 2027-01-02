@@ -367,8 +367,8 @@ pub enum NetcodeError {
     /// A server timing report that is truncated, out of range or badly padded.
     #[error("malformed server timing report: {0}")]
     MalformedTimingReport(&'static str),
-    /// Only 60 Hz is supported until the tick-rate handshake exists (128 Hz is P6).
-    #[error("unsupported tick rate {0} Hz: netcode runs at 60 Hz")]
+    /// A rate outside [`TICK_RATES`] (128 Hz is P6).
+    #[error("unsupported tick rate {0} Hz: netcode runs at 30 or 60 Hz")]
     UnsupportedTickRate(u32),
     /// An input message that is truncated, malformed or badly padded.
     #[error("malformed input message: {0}")]
@@ -404,6 +404,32 @@ pub enum NetcodeError {
     /// refused and the shot traces the live world (ACHT-17).
     #[error("view time at tick {view_tick} misses a static dropped from the rewind window")]
     DegradedView { view_tick: u64 },
+}
+
+/// The server tick rates netcode runs at (`netcode.tick_hz`, NETC-64). Anything tuned in ticks is
+/// either right at each of them or worked out from the rate.
+pub const TICK_RATES: [u32; 2] = [30, 60];
+
+/// Refuses a rate outside [`TICK_RATES`].
+pub fn check_tick_rate(hz: u32) -> Result<(), NetcodeError> {
+    if TICK_RATES.contains(&hz) {
+        Ok(())
+    } else {
+        Err(NetcodeError::UnsupportedTickRate(hz))
+    }
+}
+
+/// The ticks of a state's or a view's age that are no part of the round trip: the input buffer's
+/// target, the interpolation interval, and what whole ticks round up at each end. They last
+/// twice as long at 30 Hz as at 60.
+const AGE_TICKS: u32 = 6;
+
+/// A window of `ms`, set for 60 Hz or more, in whole ticks at `hz`. Below 60 it is longer by what
+/// [`AGE_TICKS`] take longer, so it covers the same round trips at every rate: 250 ms is 15 ticks at 60 Hz
+/// and 10 at 30 (NETC-64).
+pub(crate) fn window_ticks(ms: u32, hz: u32) -> u32 {
+    let slower = AGE_TICKS - AGE_TICKS * hz.min(60) / 60;
+    (u64::from(ms) * u64::from(hz) / 1000) as u32 + slower
 }
 
 /// The furthest ahead of the server a client's input may be, in whole ticks:

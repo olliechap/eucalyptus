@@ -1178,7 +1178,8 @@ ruling).
   once a tick, at least `IO_DRAIN_HZ` (60, public) times a second. Transport cannot read a
   netcode setting, so `euc_netcode`'s
   `every_tick_rate_choice_drains_the_io_inboxes_often_enough` fails if any `netcode.tick_hz`
-  choice is below it (today 60 and 128).
+  choice is below it (today 60 and 128). Since TRAN-54 the rate is `TransportConfig::server_tick_hz` and
+  `IO_DRAIN_HZ` and that test are gone.
 - **The cap warns (review F2).** When `MAX_IO_SLOTS` cuts a thread's inbox, `bind` logs one
   warning naming the connections a thread was asked to hold and how many fit: 232 at the default
   `net.recv_datagrams_per_s`, 464 sending once a frame at 1,000 fps.
@@ -2791,6 +2792,34 @@ and then 20 a second for answers too, and using up either leaves the other full.
 answer is back.
 
 **Review.** A handshake change: `reviews/crowd-ruling.md`.
+
+### TRAN-54 IO inboxes sized for the server's tick
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | S | TRAN-19 | review |
+
+**Goal.** A server at 30 Hz holds as many connections on an IO thread as one at 60.
+
+**Found** with NETC-64. The endpoint takes each IO thread's inbox once a tick, and `io_slots` sized them for 60 ticks a
+second. At 30 they would have held half the connections, and shown it only as dropped datagrams.
+
+**Change.** `TransportConfig::server_tick_hz` (60) replaces `IO_DRAIN_HZ`. Only the room for connected peers grows; the flood
+budgets stay fractions of `BASE_INBOX`. It is no `net.*` setting, because the kernel's rate decides it. Netcode's
+server plugin, which knows the real rate, refuses an endpoint whose threads were sized for a faster one. At 30 Hz and the
+default rate `MAX_IO_SLOTS` cuts an inbox past 117 connections a thread (232 that send once a frame at 1,000 fps), with the
+warning as before.
+
+**Tests.** `server_io.rs`, `a_slower_server_has_room_for_a_longer_tick`; `euc_netcode`,
+`a_server_with_inboxes_for_a_faster_tick_is_refused`.
+
+**Settings.** None.
+
+**Done when.** The tests pass and the spec says what sizes an inbox.
+
+**Built.** As above. 100 connections on one thread at 30 Hz: 7,004 slots, 10.5 MB, where 60 Hz takes 3,704.
+
+**Review.** `reviews/tick-rate-ruling.md`.
 
 ## Module rules for implementers
 
