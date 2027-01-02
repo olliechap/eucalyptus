@@ -181,6 +181,7 @@ euc_replication = { workspace = true }
 # itself never links euc_server.
 euc_server = { workspace = true }
 # And puts voice beside them (ONLN-33).
+euc_direct_join = { workspace = true }
 euc_voice = { workspace = true }
 serde_json = { workspace = true }
 # look.rs compares a masked card with a PNG golden by FLIP (KERN-28).

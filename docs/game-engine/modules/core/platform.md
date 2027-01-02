@@ -103,7 +103,7 @@
 
 **Built (a phone's vibration, INPUT-23, review).** `RawInput::vibrate(pattern_ms)` calls the page's `navigator.vibrate` where there is one and keeps the last 64 patterns in `sent_vibrations`; natively it only keeps them.
 
-**Built (stores while the game runs, PLAT-46, review).** `PlatformServices` with `LocalStore` on every platform, and `steam::SteamStore` behind the `steam` feature: achievements, cloud files, scores and the overlay. Tested against a fake library only; never run against Steam. Token, entitlement and presence are PLAT-47. **`PadMake`** (PLAT-45, review) says who made a pad.
+**Built (stores while the game runs, PLAT-46, review).** `PlatformServices` with `LocalStore` on every platform, and `steam::SteamStore` behind the `steam` feature: achievements, cloud files, scores and the overlay. Tested against a fake library only; never run against Steam. **`PadMake`** (PLAT-45, review) says who made a pad.
 
 **Built (a log file, PLAT-49, and stop signals, PLAT-48, review).** `report!` sends what the engine reports to stderr, to `<program>.log` in the logs folder and to `ClientDesc::log_hook`. SDL no longer catches SIGTERM and SIGINT, so both end a Linux game that has gamepads.
 
@@ -112,6 +112,8 @@
 **Built (scores inside Steam's limit, PLAT-51, review).** Steam takes 10 scores in 10 minutes, so `SteamStore` keeps the rest and sends them when it may; `scores_waiting()` says how many wait and how long. The calls were compared with published bindings of the SDK, and never run against Steam.
 
 **Built (held buttons after a page, PLAT-52, and input on time in Wine, PLAT-53, review).** When the raw input owns the mouse again it presses each button that is still down, except one that came with the click that gave the window focus. `fetch_input` asks Windows for waiting input once a frame, because Wine otherwise holds it back while frames follow each other at once.
+
+**Built (finding and joining through a store, PLAT-47, PLAT-54 and PLAT-55, review).** `PlatformServices` gains tickets, add-on checks, presence, lobbies, invites and a search for servers, with their types in `euc_platform::joining`; `steam::SteamServer` (the `steam-server` feature) is Steam for a dedicated server: sign-in, listing, messages and ticket checks; `LocalTown` stands in for the store in one process. `euc_direct_join` (ONLN-34) joins players with them. Tested against a fake library only; never run against Steam. Ruling: `reviews/steam-joining-ruling.md`. Guide: [Find and join a game](../../../guide/joining.md).
 
 ## Purpose and scope
 
@@ -481,10 +483,16 @@ pub trait PlatformServices {
     fn delete_cloud_file(&mut self, name: &str) -> Result<bool, ServiceError>;
     fn post_score(&mut self, board: &str, score: i32) -> Result<ServiceRequest, ServiceError>;
     fn read_scores(&mut self, board: &str, page: ScorePage) -> Result<ServiceRequest, ServiceError>;
-    // `Unsupported` everywhere until PLAT-47.
-    fn sign_in_token(&mut self) -> Result<Vec<u8>, ServiceError>;          // opaque; online-services verifies it
+    fn sign_in_token(&mut self, service: &str) -> Result<ServiceRequest, ServiceError>;   // for an online service
+    fn session_ticket(&mut self, server: StoreId) -> Result<ServiceRequest, ServiceError>; // for one game server
+    fn take_back_ticket(&mut self, request: ServiceRequest);
+    fn player_id(&self) -> Result<StoreId, ServiceError>;
     fn check_entitlement(&mut self, id: &str) -> Result<bool, ServiceError>;
     fn set_presence(&mut self, text: &str) -> Result<(), ServiceError>;
+    fn set_joinable(&mut self, server: Option<JoinTarget>) -> Result<(), ServiceError>;
+    fn find_servers(&mut self, query: &ServerQuery) -> Result<ServiceRequest, ServiceError>;
+    fn messages(&mut self) -> Option<&mut dyn StoreMessages>;
+    // and lobbies: make, join, leave, find, members, data, open, server, invite (PLAT-47)
 }
 
 pub struct ReadOp { pub file: FileId, pub offset: u64, pub len: u32, pub buf: IoBuffer, pub user: u64 }

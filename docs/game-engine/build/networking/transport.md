@@ -2821,6 +2821,24 @@ warning as before.
 
 **Review.** `reviews/tick-rate-ruling.md`.
 
+### TRAN-55 The game's traffic through a store's relay
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | L | ONLN-34 | todo |
+
+**Goal.** A player joins a server that has no open port, and neither sees the other's address.
+
+**Scope.** Outline; expand before starting. Filed by `reviews/steam-joining-ruling.md`. A `DatagramIo` that carries MNP's packets
+in a store's messages (Steam's relay first).
+- Peers get stand-in IPv6 addresses whose first 64 bits differ for each player, so the per-source limits hold: `fd`, three fixed bytes and
+  the 32-bit account number, then the full id. Real packets from that range are dropped.
+- The MTU stays at its floor until someone has measured what the relay does with 1,200-byte packets.
+- The store is on one thread and the endpoint may not be: bounded queues between them, pumped before the poll and after the flush.
+- Direct and relayed players on one server.
+
+**Spec.** [transport.md](../../modules/networking/transport.md), NAT traversal and relays.
+
 ## Module rules for implementers
 
 1. The core stays sans-IO with an injected clock; tests are deterministic.

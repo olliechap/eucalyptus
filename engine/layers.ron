@@ -221,6 +221,10 @@
         // client's messages. No codec library, so a server links none (online services spec,
         // Crate(s); ONLN-33).
         "euc_voice": 3,
+        // Joining a server through a store with no online services: the messages, the rules and
+        // the minting of connect tokens, over a store's message channel and ticket check
+        // (online services spec, Crate(s); ONLN-34, reviews/steam-joining-ruling.md).
+        "euc_direct_join": 3,
         "euc_ui": 4,
         "euc_ui_core": 4,
         // The build's side of localisation: string tables read from a game's folders and cooked to

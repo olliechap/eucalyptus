@@ -75,9 +75,11 @@ mod reads;
 ))]
 mod reads_uring;
 // The store a game runs under (PLAT-46): the interface, the local stand-in, and Steam.
+pub mod joining;
+mod local_town;
 mod services;
 #[cfg(all(
-    feature = "steam",
+    any(feature = "steam", feature = "steam-server"),
     target_pointer_width = "64",
     any(windows, target_os = "linux", target_os = "macos")
 ))]
@@ -118,6 +120,7 @@ pub use input::{
     INPUT_RING_KEY, MOUSE_RAW_KEY, RING_GROWTH,
 };
 pub use keys::KeyCode;
+pub use local_town::{LocalServer, LocalTown};
 pub use locale::preferred_locales;
 #[cfg(not(target_arch = "wasm32"))]
 pub use net::reuse_port_balances;

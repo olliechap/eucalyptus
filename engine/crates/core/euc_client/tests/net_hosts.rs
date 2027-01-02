@@ -12,11 +12,14 @@ use std::collections::BTreeSet;
 use std::net::SocketAddr;
 
 use euc_client::{NetClientDesc, NetClientLoop};
+use euc_direct_join::{DeskDesc, DeskNews, DirectJoin, DirectJoinPlugin, JoinDesk, JoinStep, Left};
 use euc_ecs::{World, WorldDesc};
 use euc_input::{InputFrame, InputSchema};
 use euc_kernel::{AppDesc, AppMode, JobMode, JobSystem};
 use euc_netcode::{netcode_channels, InputRequest, NetcodeConfig, Prediction};
 use euc_physics::{PhysicsPlugin, PhysicsWorldDesc, StepMode};
+use euc_platform::joining::{JoinTarget, StoreId};
+use euc_platform::{LocalStore, LocalTown, PlatformServices, ServiceEvent, StoreKind};
 use euc_replication::{replication_channels, NetClassDesc, ReplicationConfig, ReplicationRegistry};
 use euc_server::{DedicatedServerDesc, DedicatedServerHost, ServerTelemetryDesc};
 use euc_telemetry::{
@@ -24,7 +27,7 @@ use euc_telemetry::{
 };
 use euc_transport::{
     ChannelLayout, ClientId, ConnectToken, Endpoint, EndpointDesc, Key, LoopbackNet, NetClock,
-    NetInstant, TokenMinter, TokenParams, USER_DATA_BYTES,
+    NetInstant, PlayerIdentity, TokenMinter, TokenParams, USER_DATA_BYTES,
 };
 use euc_voice::{
     voice_channels, RoomId, RoomKind, RoomPart, SpeakerId, VoiceChannels, VoiceClient,
@@ -150,6 +153,15 @@ fn server_on(
 ) -> DedicatedServerHost {
     let mut desc = EndpointDesc::server(PROTOCOL, layout(), key());
     desc.crypto.cookie_key = Some(Key::derive("cookie", b"kern-35"));
+    server_at(net, settings, jobs, desc)
+}
+
+fn server_at(
+    net: &LoopbackNet,
+    settings: TelemetrySettings,
+    jobs: Option<&std::sync::Arc<JobSystem>>,
+    desc: EndpointDesc,
+) -> DedicatedServerHost {
     let (world, registry) = world(StepMode::Full, jobs);
     DedicatedServerHost::new(DedicatedServerDesc {
         app: app(jobs),
@@ -178,6 +190,14 @@ fn client(net: &LoopbackNet) -> NetClientLoop {
 
 /// [`client`], its app and its world's physics on `jobs` when given (KERN-43).
 fn client_on(net: &LoopbackNet, jobs: Option<&std::sync::Arc<JobSystem>>) -> NetClientLoop {
+    client_with(net, jobs, token())
+}
+
+fn client_with(
+    net: &LoopbackNet,
+    jobs: Option<&std::sync::Arc<JobSystem>>,
+    token: ConnectToken,
+) -> NetClientLoop {
     let desc = EndpointDesc::client(PROTOCOL, layout());
     let (world, registry) = world(StepMode::External, jobs);
     NetClientLoop::connect(
@@ -185,7 +205,7 @@ fn client_on(net: &LoopbackNet, jobs: Option<&std::sync::Arc<JobSystem>>) -> Net
             app: app(jobs),
             jobs: jobs.cloned(),
             endpoint: Endpoint::loopback(desc, net, addr(CLIENT_PORT)).unwrap(),
-            token: token(),
+            token,
             clock: NetClock::Simulated { start: START },
             world,
             registry,
@@ -567,4 +587,77 @@ fn a_game_on_the_hosts_gives_a_player_the_floor() {
     assert!(sent > 60, "{sent} sent");
     assert!(counts.frames_in >= 50, "{counts:?}");
     assert_eq!(counts.refused, 0, "{counts:?}");
+}
+
+/// ONLN-34: a server with no online services lets a store's player in by itself, and sends them
+/// away again.
+#[test]
+fn a_player_joins_a_server_on_the_hosts_through_a_store() {
+    let town = LocalTown::default();
+    let target: JoinTarget = format!("euc1/9/127.0.0.1:{SERVER_PORT}").parse().unwrap();
+    let mut place = town.open_server(target);
+    let net = LoopbackNet::new();
+    let desk = JoinDesk::new(DeskDesc {
+        protocol_id: PROTOCOL,
+        store: StoreKind::Local,
+        max_players: 100,
+        password: String::new(),
+        token_s: 30,
+        timeout_s: 10,
+    })
+    .unwrap();
+    let mut desc = EndpointDesc::server(PROTOCOL, layout(), desk.endpoint_key());
+    desc.public_addrs = vec![JoinDesk::public_address()];
+    let mut server = server_at(&net, TelemetrySettings::default(), None, desc);
+    let plugin = DirectJoinPlugin::new(
+        server.endpoint().clone(),
+        server.events().clone(),
+        server.poll_time().clone(),
+        desk,
+    );
+    server.app_mut().add_plugin(&plugin).unwrap();
+    let desk = plugin.handle();
+
+    let player = StoreId(5);
+    let mut store = LocalStore::at("nothing is written here").in_town(&town, player);
+    let mut join = DirectJoin::start(&mut store, target, PROTOCOL, "", START).unwrap();
+    let telemetry = TelemetryClient::new(
+        EventRegistry::engine().unwrap(),
+        TelemetrySettings::default(),
+        BuildId(0xb1),
+        SessionId(352),
+    );
+    let mut client: Option<NetClientLoop> = None;
+    let mut news = Vec::new();
+    let mut who = None;
+    for tick in 0..240 {
+        server.step_ticks(1);
+        desk.pump(&mut place, &mut news);
+        for c in &server.events().lock().unwrap().connected {
+            who = desk.desk().player(*c);
+        }
+        if let Some(client) = &mut client {
+            client.frame(DT, &telemetry);
+        } else {
+            let mut said = Vec::new();
+            store.pump(&mut said);
+            for event in said {
+                if let ServiceEvent::Join(news) = event {
+                    join.news(&mut store, &news);
+                }
+            }
+            if let JoinStep::ComeIn(token) = join.poll(&mut store, START) {
+                client = Some(client_with(&net, None, *token));
+            }
+        }
+        if tick == 180 {
+            assert!(client.as_ref().unwrap().is_connected());
+            assert_eq!(who, Some(PlayerIdentity::Local(5)));
+            desk.desk().ban(PlayerIdentity::Local(5));
+        }
+    }
+    assert!(!client.unwrap().is_connected());
+    assert_eq!(server.endpoint().lock().unwrap().connected_count(), 0);
+    assert_eq!(news.first(), Some(&DeskNews::LetIn));
+    assert_eq!(news.last(), Some(&DeskNews::SentAway(Left::Banned)));
 }

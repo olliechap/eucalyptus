@@ -62,6 +62,7 @@
 
 #![forbid(unsafe_code)]
 
+mod admission;
 #[cfg(feature = "tools")]
 mod agent_surface;
 mod channel;
@@ -94,6 +95,7 @@ mod web;
 mod web_tests;
 pub mod wire;
 
+pub use admission::{Admission, Admitted, BadPlayerIdentity, PlayerIdentity};
 #[cfg(feature = "tools")]
 pub use agent_surface::NetSurface;
 pub use channel::{

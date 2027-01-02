@@ -1609,3 +1609,53 @@ members and the nearest is ONLN-09's.
 **Decided (the Decision Maker).** `reviews/voice-ruling.md`.
 
 **Spec.** [online-services.md](../../modules/networking/online-services.md).
+
+### ONLN-34 Joining a server through a store, with no online services
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | L | PLAT-54 | review |
+
+**Goal.** A server that a player runs, with nothing of the studio's beside it, lets in the players a store vouches for.
+
+**Design.** The game server is the one that mints. A player's game sends its store ticket over the store's own messages,
+the server has the store check it, and answers with an ordinary connect token sealed with a key only that process
+knows. So transport has one way in, as with the services, and no new handshake. Joining with neither a store nor services stays
+TRAN-47.
+
+**Built (review).** `euc_direct_join` (L3, shared), which knows no particular store.
+- `JoinDesk` (server): looks at a request's size, version, build, ban, place and password in that order before it asks the
+  store; waits for the store's last word; keeps a place meanwhile; then mints. Limits for each player and for all, one
+  check at a time each, passwords compared in constant time with guesses limited apart. Bans hold for a lent game's owner
+  too. A rejoin replaces the old connection. When the store is away, players stay and new ones are refused.
+- `DirectJoinPlugin` runs it in the server's frame, before anything reads who connected.
+- `DirectJoin` (client): the ticket, the request, the answer with the server's time, a named error for a wrong clock, and
+  the ticket back when the player leaves.
+- `euc_transport::Admission`, taken out of `JoinGate`, which now uses it: one place that says which connection is
+  which player, on both ways in. `PlayerIdentity` is an account, a Steam id or a local one; a Steam id is never an account.
+- A token names a fixed address (`JoinDesk::public_address`), since a server at home does not know its own; the key is the process's, so
+  it opens no other server.
+
+**Tests.** `tests/join.rs`; `euc_client` `net_hosts.rs`, `a_player_joins_a_server_on_the_hosts_through_a_store`;
+`euc_transport` `admission.rs`; `euc_online` `join_gate.rs`.
+
+**Settings.** None yet: the hosted server's settings file (ONLN-35) has them.
+
+**Decided (the Decision Maker).** `reviews/steam-joining-ruling.md`.
+
+**Before `done`.** A person reviews the join code (networking and security), and joins a real server with real Steam.
+
+**Spec.** [online-services.md](../../modules/networking/online-services.md).
+
+### ONLN-35 A server that players can host
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | ONLN-34 | todo |
+
+**Goal.** A player downloads a small server for Windows or Linux, edits a settings file and has a server in the list.
+
+**Scope.** Outline; expand before starting. A settings file (name, password, places, map, ports, listed or not), a ban file
+kept by the operator, the app id handed to the store's library without writing `steam_appid.txt`, and a package with no client files.
+
+**Spec.** [online-services.md](../../modules/networking/online-services.md).

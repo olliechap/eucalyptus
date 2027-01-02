@@ -25,14 +25,13 @@
 //!
 //! [`JoinGate::admit_events`] runs the check on a poll's events, before the game sees them.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::Path;
 
 use zeroize::Zeroize;
 
 use euc_transport::{
-    ClientId, ConnectionId, DisconnectReason, Endpoint, TransportEvents, USER_DATA_BYTES,
+    Admission, ClientId, ConnectionId, Endpoint, PlayerIdentity, TransportEvents, USER_DATA_BYTES,
 };
 
 use crate::{AccountId, SessionId};
@@ -387,16 +386,13 @@ impl AdmitReport {
 pub struct JoinGate {
     session: SessionId,
     key: SessionJoinKey,
-    admitted: BTreeMap<ConnectionId, AccountId>,
-    by_account: BTreeMap<AccountId, ConnectionId>,
-    /// Admitted connections the gate closed, whose disconnect the game still sees.
-    closing: BTreeSet<ConnectionId>,
+    admission: Admission,
 }
 
 impl std::fmt::Debug for JoinGate {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("JoinGate")
-            .field("admitted", &self.admitted.len())
+            .field("admitted", &self.admission.len())
             .finish_non_exhaustive()
     }
 }
@@ -407,102 +403,56 @@ impl JoinGate {
         JoinGate {
             session,
             key,
-            admitted: BTreeMap::new(),
-            by_account: BTreeMap::new(),
-            closing: BTreeSet::new(),
+            admission: Admission::default(),
         }
     }
 
     /// Runs the gate on the events of one `endpoint.poll`, at `now_s` (Unix seconds), before the
-    /// game reads them:
-    ///
-    /// - each new connection is opened with [`JoinToken::open`] against its `user_data` and
-    ///   client id; one that is refused is disconnected (`Closed`) and removed from
-    ///   `events.connected`;
-    /// - an account that connects again keeps only the newest connection: the older one is
-    ///   disconnected;
-    /// - every message, ack and loss of a connection the gate has not admitted is removed;
-    /// - disconnects are passed on only for connections the game saw connect, and forgotten.
+    /// game reads them. Each new connection is opened with [`JoinToken::open`] against its
+    /// `user_data` and client id; what happens then is [`Admission::admit`]'s.
     pub fn admit_events(
         &mut self,
         endpoint: &mut Endpoint,
         events: &mut TransportEvents,
         now_s: u64,
     ) -> AdmitReport {
-        let mut report = AdmitReport::default();
-        let mut connected = Vec::with_capacity(events.connected.len());
-        for &id in &events.connected {
-            let opened = match endpoint.connection(id) {
-                Some(conn) => JoinToken::open(&self.key, conn.user_data(), conn.client_id(), now_s)
-                    .and_then(|claims| {
-                        if claims.session == self.session {
-                            Ok(claims)
-                        } else {
-                            Err(JoinError::Session)
-                        }
-                    }),
-                None => continue,
-            };
-            match opened {
-                Ok(claims) => {
-                    if let Some(old) = self.by_account.insert(claims.account, id)
-                        && old != id
-                    {
-                        self.admitted.remove(&old);
-                        // The game hears of `old`'s disconnect only if it saw `old` connect:
-                        // one admitted earlier in this poll never reaches it (ONLN-23).
-                        let seen_now = connected.contains(&old);
-                        if !seen_now {
-                            self.closing.insert(old);
-                        }
-                        endpoint.disconnect(old, DisconnectReason::Closed);
-                        connected.retain(|c| *c != old);
-                        report.replaced += 1;
-                    }
-                    self.admitted.insert(id, claims.account);
-                    connected.push(id);
-                    report.admitted += 1;
-                }
-                Err(reason) => {
-                    endpoint.disconnect(id, DisconnectReason::Closed);
-                    report.refused[reason.index()] += 1;
-                }
-            }
-        }
-        events.connected = connected;
-
-        let before = events.messages.len();
-        events
-            .messages
-            .retain(|m| self.admitted.contains_key(&m.connection));
-        report.dropped_messages = (before - events.messages.len()) as u32;
-        events.acked.retain(|(c, _)| self.admitted.contains_key(c));
-        events.lost.retain(|(c, _)| self.admitted.contains_key(c));
-
-        let admitted = &mut self.admitted;
-        let by_account = &mut self.by_account;
-        let closing = &mut self.closing;
-        events.disconnected.retain(|(id, _)| {
-            if let Some(account) = admitted.remove(id) {
-                if by_account.get(&account) == Some(id) {
-                    by_account.remove(&account);
-                }
-                true
+        let (key, session) = (&self.key, self.session);
+        let did = self.admission.admit(endpoint, events, |conn| {
+            let claims = JoinToken::open(key, conn.user_data(), conn.client_id(), now_s)?;
+            if claims.session == session {
+                Ok(PlayerIdentity::Account(claims.account.0))
             } else {
-                closing.remove(id)
+                Err(JoinError::Session)
             }
         });
+        let mut report = AdmitReport {
+            admitted: did.admitted,
+            replaced: did.replaced,
+            dropped_messages: did.dropped_messages,
+            ..AdmitReport::default()
+        };
+        for reason in did.refused {
+            report.refused[reason.index()] += 1;
+        }
         report
     }
 
     /// The account an admitted connection is.
     pub fn account(&self, connection: ConnectionId) -> Option<AccountId> {
-        self.admitted.get(&connection).copied()
+        match self.admission.player(connection) {
+            Some(PlayerIdentity::Account(id)) => Some(AccountId(id)),
+            _ => None,
+        }
+    }
+
+    /// Who an admitted connection is, in the form a server without services gives too.
+    pub fn player(&self, connection: ConnectionId) -> Option<PlayerIdentity> {
+        self.admission.player(connection)
     }
 
     /// Connections admitted and still live.
     pub fn admitted(&self) -> usize {
-        self.admitted.len()
+        self.admission.len()
     }
 }
 

@@ -185,6 +185,8 @@ Start from [Start a 3D game](guide/start-3d.md) and its example,
 | Playing on a sound device of your own, or a stand-in for a test | `OutputHost` with `AudioEngine::open_host` |
 | Checking what a run sounds like | `--hear FILE.wav@SECONDS` |
 | Players talking to each other: a team, or one speaker to everyone | `euc_voice::VoiceServerPlugin` on the server, `euc_voice_client::VoiceChat` on the client (guide: [Live voice](guide/voice.md)) |
+| A server browser, lobbies, invites and "Join game" | `PlatformServices::find_servers`, `make_lobby`, `set_joinable` (guide: [Find and join a game](guide/joining.md)) |
+| Players on a server with no online services, known by their store account | `euc_direct_join::{DirectJoin, DirectJoinPlugin}` with `steam::SteamServer` |
 | Sound from a microphone | `euc_audio::MicStream` |
 | Chip-tune music built in code | `euc_audio_chip::ChipSong` and `load_song` (looping media) |
 | Sound effects made on the chip at start, no files | `ChipSynth::render_frames` (a closure writes the registers each frame) and `euc_audio_chip::load_effect` |

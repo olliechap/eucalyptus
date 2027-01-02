@@ -57,6 +57,7 @@ write it yourself, and file the gap (see [Engine feedback](engine-feedback.md)).
 | Draw hundreds of background people in 3D: looks, shadows, animation blends; textures on a modelled character | [Draw a crowd](draw-a-crowd.md) |
 | Play music and sound effects | [Audio](audio.md) |
 | Let players talk to each other, or one player to the whole server | [Live voice](voice.md) |
+| Let players find a server, join friends, and get in with their Steam account alone | [Find and join a game](joining.md) |
 | Draw a lake, a pool, a river or the sea, colour it, raise or drain it, put lamps in it, and ask where the water is for boats and swimming | [Water and waves](water.md) |
 | Unlock achievements, save to the cloud, post scores, on Steam or without it | [Stores](stores.md) |
 | Build for the browser and package a release | [Web build](web.md) |
