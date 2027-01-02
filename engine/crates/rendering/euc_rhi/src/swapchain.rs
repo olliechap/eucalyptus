@@ -1,5 +1,8 @@
 //! Window surfaces, swapchains and present modes.
 
+use crate::swapchain_core::{
+    asked_format, clamp_surface_extent, frame_latency, pick_format, BackendPresentMode,
+};
 use crate::types::{Format, TextureDesc, TextureUsage};
 use crate::validation::ValidationKind;
 use crate::{Device, RhiError, Texture};
@@ -52,22 +55,14 @@ impl PresentMode {
 
     /// The `wgpu` mode to use given what the surface supports.
     fn pick(self, supported: &[wgpu::PresentMode]) -> wgpu::PresentMode {
-        let has = |mode| supported.contains(&mode);
-        let order: &[wgpu::PresentMode] = match self {
-            PresentMode::Fifo => &[wgpu::PresentMode::Fifo],
-            PresentMode::Mailbox | PresentMode::Vrr | PresentMode::LowLatency => {
-                &[wgpu::PresentMode::Mailbox, wgpu::PresentMode::Fifo]
-            }
-            PresentMode::Immediate => &[
-                wgpu::PresentMode::Immediate,
-                wgpu::PresentMode::Mailbox,
-                wgpu::PresentMode::Fifo,
-            ],
-        };
-        order
+        self.candidates()
             .iter()
-            .copied()
-            .find(|mode| has(*mode))
+            .map(|mode| match mode {
+                BackendPresentMode::Fifo => wgpu::PresentMode::Fifo,
+                BackendPresentMode::Mailbox => wgpu::PresentMode::Mailbox,
+                BackendPresentMode::Immediate => wgpu::PresentMode::Immediate,
+            })
+            .find(|mode| supported.contains(mode))
             .or_else(|| supported.first().copied())
             .unwrap_or(wgpu::PresentMode::Fifo)
     }
@@ -118,13 +113,6 @@ impl SwapchainImage {
     }
 }
 
-/// Fit a swapchain size to the device limit. Each side is at least 1 and at
-/// most `max_texture_dimension_2d`.
-pub(crate) fn clamp_surface_extent(size: (u32, u32), max_texture_dimension_2d: u32) -> (u32, u32) {
-    let max_dim = max_texture_dimension_2d.max(1);
-    (size.0.clamp(1, max_dim), size.1.clamp(1, max_dim))
-}
-
 pub(crate) fn surface_config(
     caps: &wgpu::SurfaceCapabilities,
     format: wgpu::TextureFormat,
@@ -158,15 +146,6 @@ pub struct Swapchain {
     latency: u8,
 }
 
-/// The first 8-bit format of `formats` that stores what is written as it is.
-fn plain_format(formats: &[wgpu::TextureFormat]) -> Option<wgpu::TextureFormat> {
-    use wgpu::TextureFormat as F;
-    formats
-        .iter()
-        .copied()
-        .find(|f| matches!(f, F::Bgra8Unorm | F::Rgba8Unorm) && Format::from_wgpu(*f).is_some())
-}
-
 /// The sRGB view format to draw `raw` through, when `wants_srgb`, `raw` is linear and no sRGB
 /// format is among the surface's `formats` (a browser's WebGPU canvas offers only linear ones,
 /// and takes their sRGB forms as view formats).
@@ -191,14 +170,6 @@ fn can_copy_from(caps: &wgpu::SurfaceCapabilities, backend: crate::BackendKind) 
     caps.usages.contains(wgpu::TextureUsages::COPY_SRC) || backend == crate::BackendKind::WebGpu
 }
 
-/// Frames queued for present under `mode`, given the latency asked for.
-fn frame_latency(mode: PresentMode, requested: u8) -> u32 {
-    u32::from(match mode {
-        PresentMode::LowLatency => 1,
-        _ => requested.clamp(1, 3),
-    })
-}
-
 impl Swapchain {
     pub(crate) fn new(
         device: &Device,
@@ -211,26 +182,14 @@ impl Swapchain {
                 "the adapter cannot present to this surface".into(),
             ));
         }
-        let wanted = match desc.format {
-            Some(format) => Some(format.to_wgpu()),
-            None if desc.plain => plain_format(&caps.formats),
-            None => None,
-        };
-        let raw_format = wanted
-            .filter(|f| caps.formats.contains(f))
-            .or_else(|| {
-                caps.formats
-                    .iter()
-                    .copied()
-                    .find(|f| f.has_srgb_suffix() && Format::from_wgpu(*f).is_some())
-            })
-            .or_else(|| {
-                caps.formats
-                    .iter()
-                    .copied()
-                    .find(|f| Format::from_wgpu(*f).is_some())
-            })
-            .unwrap_or(caps.formats[0]);
+        let nameable: Vec<Format> = caps
+            .formats
+            .iter()
+            .filter_map(|f| Format::from_wgpu(*f))
+            .collect();
+        let wanted = asked_format(desc.format, desc.plain, &nameable);
+        let raw_format = pick_format(desc.format, desc.plain, &nameable)
+            .map_or(caps.formats[0], Format::to_wgpu);
         // A surface with no sRGB format (a browser's WebGPU canvas) is drawn through an sRGB
         // view of its linear one when no format was asked for, so it shows what an sRGB
         // surface shows (VER-40 found a WebGPU page drawn too dark).
@@ -431,10 +390,11 @@ mod tests {
 
     #[test]
     fn a_plain_swapchain_skips_the_srgb_formats() {
-        use wgpu::TextureFormat as F;
+        use Format as F;
         let desktop = [F::Bgra8UnormSrgb, F::Bgra8Unorm, F::Rgba16Float];
-        assert_eq!(plain_format(&desktop), Some(F::Bgra8Unorm));
-        assert_eq!(plain_format(&[F::Rgba8UnormSrgb, F::Rgba16Float]), None);
+        assert_eq!(asked_format(None, true, &desktop), Some(F::Bgra8Unorm));
+        let others = [F::Rgba8UnormSrgb, F::Rgba16Float];
+        assert_eq!(asked_format(None, true, &others), None);
     }
 
     #[test]

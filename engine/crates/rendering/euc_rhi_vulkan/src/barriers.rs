@@ -34,6 +34,7 @@ use vk::{AccessFlags2 as Access, ImageLayout as Layout, PipelineStageFlags2 as S
 use crate::command::{CommandEncoder, CommandList, PoolEntry};
 use crate::copy::whole_image;
 use crate::device::Device;
+use crate::swapchain::Presentable;
 
 // ---------- The mapping table ----------
 
@@ -285,9 +286,9 @@ pub(crate) fn state_row(state: TextureState) -> (Scope, Layout, TextureUsage) {
             Layout::TRANSFER_DST_OPTIMAL,
             TextureUsage::COPY_DST,
         ),
-        // The presentation engine reads outside any stage: the semaphore orders it. No image here
-        // is a swapchain's until RHI-12f, which gives those `PRESENT_SRC_KHR`; that layout needs
-        // the swapchain extension on the device.
+        // The presentation engine reads outside any stage: the semaphore orders it. A swapchain's
+        // image is in `PRESENT_SRC_KHR` instead (`ImageStates::layout`); that layout needs the
+        // swapchain extension on the device, and no other image has a use for it.
         TextureState::Present => (
             row(Stage::ALL_COMMANDS, Access::NONE),
             Layout::GENERAL,
@@ -366,11 +367,30 @@ pub(crate) struct ImageStates {
     volume: bool,
     /// Every layer of mip 0, then of mip 1, and so on. Written only under the submit lock.
     rest: Mutex<Vec<TextureState>>,
+    /// A swapchain's image: what its submits wait for (RHI-12f).
+    pub presentable: Option<Arc<Presentable>>,
 }
 
 impl ImageStates {
     /// A new image, in `UNDEFINED`.
     pub(crate) fn new(image: vk::Image, desc: &TextureDesc) -> Arc<Self> {
+        Self::of(image, desc, None)
+    }
+
+    /// A swapchain's image, in `UNDEFINED`.
+    pub(crate) fn presentable(
+        image: vk::Image,
+        desc: &TextureDesc,
+        presentable: Arc<Presentable>,
+    ) -> Arc<Self> {
+        Self::of(image, desc, Some(presentable))
+    }
+
+    fn of(
+        image: vk::Image,
+        desc: &TextureDesc,
+        presentable: Option<Arc<Presentable>>,
+    ) -> Arc<Self> {
         let whole = whole_image(desc);
         let count = (whole.level_count * whole.layer_count) as usize;
         let volume = desc.dimension == TextureDimension::D3;
@@ -383,7 +403,21 @@ impl ImageStates {
             counted_layers: u32::from(desc.array_layers.max(1)) * slices,
             volume,
             rest: Mutex::new(vec![TextureState::Undefined; count]),
+            presentable,
         })
+    }
+
+    /// The layout the image has in `state`.
+    fn layout(&self, state: TextureState) -> Layout {
+        if state == TextureState::Present && self.presentable.is_some() {
+            return Layout::PRESENT_SRC_KHR;
+        }
+        layout(state, self.usage)
+    }
+
+    /// The image was acquired, so its contents are gone. Under the submit lock.
+    pub(crate) fn forget_contents(&self) {
+        self.rest().fill(TextureState::Undefined);
     }
 
     fn rest(&self) -> MutexGuard<'_, Vec<TextureState>> {
@@ -526,8 +560,8 @@ impl Move {
             image: states.image,
             aspects: states.whole.aspect_mask,
             area,
-            old: layout(old, states.usage),
-            new: layout(new, states.usage),
+            old: states.layout(old),
+            new: states.layout(new),
             src,
             dst,
         }
@@ -1627,6 +1661,16 @@ impl CommandEncoder {
         self.tracking.batch = batch;
     }
 
+    /// Notes the whole of an image as used by the list, in `state` where it is given: the submit moves
+    /// it there, and waits for its acquire (RHI-12f). The list records nothing.
+    pub(crate) fn note_image(&mut self, states: &Arc<ImageStates>, state: Option<TextureState>) {
+        let image = self.tracking.image(states);
+        image.subs.fill(Sub {
+            first: state,
+            now: state,
+        });
+    }
+
     /// Before the list ends: ends the splits left open (each logged), and orders the copies no
     /// barrier of the caller's covers ahead of whatever follows the list.
     pub(crate) fn close_barriers(&mut self) {
@@ -1721,6 +1765,23 @@ impl LayoutMoves {
             list.retire(serial);
         }
     }
+}
+
+/// The swapchain images the lists of `batch` that run use, each once.
+pub(crate) fn presentables<'a>(
+    batch: impl Iterator<Item = &'a CommandList>,
+) -> Vec<Arc<Presentable>> {
+    let mut out: Vec<Arc<Presentable>> = Vec::new();
+    for list in batch.filter(|list| list.raw().is_some()) {
+        for used in &list.tracking.images {
+            if let Some(image) = &used.states.presentable
+                && !out.iter().any(|known| Arc::ptr_eq(known, image))
+            {
+                out.push(Arc::clone(image));
+            }
+        }
+    }
+    out
 }
 
 /// Compares the states each list of `batch` needs its images in with the ones they will be in when

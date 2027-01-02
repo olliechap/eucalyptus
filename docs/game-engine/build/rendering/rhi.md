@@ -1466,7 +1466,7 @@ by the render graph's barriers and each submit waiting only for the work it shar
 carry uploads or reads, and its Still open.
 
 **Change.** `euc_rhi_vulkan`: release and acquire halves from `queue_transfer`; the family that owns
-each exclusive resource, tracked as layouts are; uploads, reads and texture copies on any queue; a
+each exclusive resource, a swapchain's images too, tracked as layouts are; uploads, reads and texture copies on any queue; a
 submit lock per queue where serials allow it.
 
 **Steps.**
@@ -1477,6 +1477,10 @@ submit lock per queue where serials allow it.
 3. `queue_waits` narrowed: a carrier waits only for the newest use of what it copies, by queue. And
    widened: a submit that uses an image waits for the newest submit on another queue that used it,
    reads included, since either may move its layout (RHI-11a's T4).
+   A submit that uses timestamps another queue used last waits for that submit, kept as
+   `(queue, serial)` like `carried_at`, and not for every queue (RHI-12c's N2).
+   A swapchain's pacing waits for its present's own queue: it waits for the device's serial, so a compute
+   job of over a second makes each acquire skip its frame (RHI-12f's N5).
 4. Texture copies on compute and copy families, within `minImageTransferGranularity`.
 5. RHI-37's rule for a fence signalled from two queues kept; its text says what waits lift it.
 6. Decide whether submits on different queues may run at once, or record why the one lock stays.
@@ -1587,9 +1591,7 @@ Still open:
   GPU.
 - A binding array may be partly filled, and a shader that reads an empty slot is undefined, as on
   `wgpu`.
-- The double-destroy tests that name a timestamp pool wait for RHI-12c; `tests/compute.rs` covers the
-  other kinds.
-- Pass timestamps are RHI-12c's; one named in a pass is reported as an unknown pool.
+- The double-destroy tests that name a timestamp pool, and pass timestamps, came with RHI-12c.
 - From the safety read: S8 (every descriptor pool counts as update-after-bind) is RHI-12e's, S9 (linear
   filtering of a depth format the adapter does not filter) and S10 (the search in `keep_group`)
   RHI-12b's, and `robustImageAccess2` with the T6 ruling RHI-12g's; each is in that package's steps.
@@ -1676,7 +1678,7 @@ Choices:
   is still refused: its memory may be another's by then.
 Still open:
 - Pass timestamps, breadcrumbs and loss reports, and the CTS tests that need them (its new area
-  `timestamps`), are RHI-12c's.
+  `timestamps`), came with RHI-12c.
 - An indirect draw whose arguments go over the adapter's limits, name indices past the index buffer or
   give a first instance without `drawIndirectFirstInstance` is not caught; `wgpu` checks these on the
   GPU. For RHI-12g, as a dispatch's.
@@ -1693,7 +1695,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | RHI-12b | todo |
+| P4 | M | RHI-12b | review |
 
 **Goal.** GPU timings and device-loss reports work on the Vulkan backend as they do on `wgpu`.
 
@@ -1713,6 +1715,65 @@ clean; `cargo run -p xtask -- ci`.
 
 **Review.** `euc_rhi*` is protected (architect): every `unsafe` block and its `SAFETY` comment.
 **Person check:** a real device loss on a real driver, and timings on a discrete GPU.
+
+**Built (review).** `euc_rhi` gives up its backend-neutral halves, as `pipeline_core` was: `timer_core`
+(which passes a frame timed, and the offset to the CPU clock) and `lost_core` (the breadcrumbs of the
+last 64 submits, and what a loss takes of them). `euc_rhi_vulkan` gains `timestamps.rs` (pools, the
+timestamps of passes and of encoders, their reads), `pass_timer.rs` and `breadcrumbs.rs`, with
+`euc_rhi`'s calls. `DeviceDesc::breadcrumbs` turns the GPU's marks off. A report's pass has a
+`progress` (`PassProgress`), and the JSON's `granularity` is `pass` where the GPU marked any.
+On lavapipe with layer 1.3.275 and its synchronisation checks on, clean: the Vulkan CTS target runs 433
+tests (398 before), with every area of the suite, `timestamps.rs`, `euc_rhi`'s canned timed pass and
+its `tests/lost.rs` from their own sources; the unit tests 126, `tests/compute.rs` and
+`tests/vulkan.rs` 21 each, `tests/draws.rs` 11 and `tests/sprites` 8. One unit test holds the GPU inside
+a pass, loses the device and reads that pass's name. `tests/record_alloc.rs` still counts 0 allocations
+with every pass timed and marked.
+Nineteen deliberate breakages of the new code: sixteen each fail a test. Writing a slot twice without
+merging the two only adds a copy. An end mark that does not wait for its pass cannot be seen on
+lavapipe, which runs one command after another.
+Safety read: the Decision Maker (Opus 5.6, delegated, 2027-01-02), `reviews/rhi12c-safety-ruling.md`.
+Signed off once R1 to R6 were fixed as written, on condition that the gate passes at the merged head with
+the layer clean. They are: the marks' buffer is shared by every queue family; each mark is shown to the
+CPU as it is written, not at the list's end, which a hung list never reaches; a list that could not be
+recorded gives up its marks; the CPU reads and clears the marks as atomics; a breadcrumb inside a pass is
+as far as its pass; and the report blames a pass that started before one still queued on another queue.
+The first two cannot be seen on lavapipe, which has one family and keeps no write in a cache; the choice
+of sharing is tested on made-up families, and R3, R5 and R6 each have a test.
+Choices:
+- **A pool is queries and a buffer.** A list resets a slot right before it writes it and copies what it
+  wrote into the buffer before it ends; resolving is a copy inside the buffer. No command then reads a
+  query that nothing wrote, which Vulkan leaves undefined: such a slot reads 0, as on `wgpu`.
+- **Two queues never use timestamps at once**, as the pass timer's slots come round each frame on
+  whichever queue a pass is on. A submit that uses any, when the last one that did was on another queue,
+  waits for the newest work of every other queue.
+- **A mark is one word where a pass begins and one where it ends**, with `vkCmdFillBuffer`, which every
+  driver has, each shown to the CPU by a barrier of its own. The second waits for everything before it, or
+  it would say nothing. A list's first begin mark waits for nothing; a later one waits behind the end mark
+  before it. Passes themselves may still overlap, so one may run while its begin mark is held back: the
+  report then names the earlier one, which had not finished either.
+- **Marks run out at 256 blocks of 16 in flight**, a block being one list's: 256 lists of one pass use them
+  up. A pass past that has no mark and is reported as its submit is.
+- **The marks are read at the loss**, before the serial the GPU had reached, and kept.
+- **`rhi.breadcrumbs` stays without `live: true`**: the backend reads it from its `DeviceDesc`, and
+  nothing makes one of these devices from settings before RHI-12g.
+Still open:
+- What the marks' barriers cost on a real GPU, against the 0.02 ms of the setting's help.
+  `VK_AMD_buffer_marker` writes the same words without the wait, and lavapipe does not have it, so it could
+  not be run here. For VER-23 to measure.
+- The report names its queue `graphics` whichever it was. For RHI-11b.
+- The CPU clock's offset is taken from a timestamp and the clock at its submit, as on `wgpu`, so it is
+  off by what the submit takes to start; `VK_EXT_calibrated_timestamps` would read both at once.
+- A timed submit that changes queue waits for queues that timed nothing, a long copy included (N2 of the
+  ruling). For RHI-11b.
+- Times taken on two queues may not be comparable, and the offset is measured on the graphics queue (N3).
+  For VER-23.
+- A pass that names one slot for its begin and its end runs here, and the slot holds the end; `wgpu`
+  refuses it (N4).
+- A report's `frames` list passes marked as finished before the one that hung; the attachment says which is
+  which (N5).
+- The 64 submits kept can leave out the oldest in flight, which is the one that hung (N6). That is RHI-08's
+  limit, and the pass timer adds a submit a frame.
+- Carried to VER-23: a real device loss on a real driver, and timings on a discrete GPU.
 
 ### RHI-12d The Vulkan driver pipeline cache on disk
 
@@ -1773,7 +1834,7 @@ public API (new in `euc_rhi`), which D3D12 and Metal must also be able to serve.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | RHI-12b | todo |
+| P4 | L | RHI-12b | review |
 
 **Goal.** The Vulkan backend presents to a window, with the present modes and latency providers the
 `wgpu` path has.
@@ -1796,6 +1857,65 @@ clean; `cargo run -p xtask -- ci`.
 **Review.** `euc_rhi*` is protected (architect): every `unsafe` block and its `SAFETY` comment, and
 the semaphores' reuse. **Person check:** a window on Windows and Linux, each present mode, resizing,
 alt-tab and a second monitor.
+
+**Built (review).** `euc_rhi` gives up the swapchain's backend-neutral half as `swapchain_core` (which
+modes stand in for which, the frame latency, the choice of format). `euc_rhi_vulkan` gains `surface.rs`
+(`Instance::create_surface`, `adapter_for_surface`, `adapters_for_surface`) and `swapchain.rs`
+(`Device::create_swapchain`, `Swapchain`, `SwapchainImage`), with `euc_rhi`'s calls, and its `Device` is
+a `GpuProgress`, so `FallbackLatency` paces it. A submit finds the swapchain images its lists use and
+waits for their acquires; a present is a submit of its own.
+In `euc_rhi_vulkan` 156 unit tests (28 of them the swapchain's, on headless surfaces), 433 of the
+conformance suite, 21 compute, 11 draws, 8 sprites, 21 Vulkan and the allocation count pass, with the
+layer clean; `euc_rhi`'s pass as before.
+In an X11 window under Xvfb, by hand with a program that is not kept: four modes, 24 real resizes (each
+outdated the swapchain and cost the one frame `wgpu` skips too), a pixel read back from the screen, and
+the window destroyed under the swapchain, which ends in an error and no message of the layer's.
+Twenty-one deliberate breakages of the new code: nineteen each fail a test. Leaving the old swapchain out
+of the new one's description is allowed on a surface with no window, and keeping an image's old state over
+a present only keeps contents nobody reads.
+Safety read: the Decision Maker (Opus 5.6, delegated, 2027-01-02), `reviews/rhi12f-safety-ruling.md`.
+Signed off once R1 and R2 were fixed as written, on condition that the gate passes at the merged head
+with the layer clean. They are, each with tests: an old swapchain is destroyed with no lock held, as the
+window's own drop may call the device, and never on a lost device; and a present ends its image's handle
+before it takes the pending reads, so that a read asked for on another thread goes before it or is
+refused. Undoing either fails a test or hangs it. On Windows, destroying a swapchain may also send the
+window a message and wait for its thread, which cannot be shown here.
+Choices:
+- **The image's state says what to wait for.** An acquire leaves its semaphore with the image
+  (`Presentable`), and the first submit to use the image takes it, under the submit lock. The caller
+  orders nothing, as on `wgpu`, and work that does not touch the image is not held back by the display.
+- **A present is one small submit.** It moves the image to `PRESENT_SRC_KHR`, signals the image's own
+  semaphore, waits for the other queues if one of them drew the image, and ends the handle, all in one
+  step. Signalling from the caller's last submit would need to know which that is.
+- **A new handle each acquire, over one table entry.** The views are kept, and a list recorded for an
+  earlier frame is refused, where Vulkan would draw into an image on the screen.
+- **When an old swapchain can go.** `VK_EXT_swapchain_maintenance1` puts a fence on each present. Without
+  it nothing in Vulkan says so, and the queue is waited for at each rebuild, as `wgpu` does.
+- **Frames ahead.** With `VK_KHR_present_wait` at most the latency are queued and not yet shown, and a
+  window that shows nothing falls back to what is drawn after 100 ms. Without it, at most that many are
+  undrawn when an acquire returns. Mailbox has at least three images, or it would wait as FIFO does.
+- **One image at a time**, and one dropped without a present costs a rebuild: Vulkan has no way to give
+  it back without the same extension.
+- **Suboptimal replaces the swapchain once**, and is then taken for an answer until a frame goes by
+  without it or the window changes size, so a driver that always says it does not make one a frame.
+- **HDR is scRGB only**, as `wgpu`'s `Auto` is: the description names a format and no colour space, and a
+  ten-bit image would have to be encoded for HDR10 by a caller who cannot know. Such formats are not
+  offered.
+- **The graphics queue presents.** An adapter whose graphics family cannot is not listed for the surface.
+Still open:
+- `VK_KHR_present_wait` and its ids: lavapipe lacks them, so that path is read and not run. For VER-23.
+- HDR10 with its metadata (the module spec's `set_hdr`) needs a colour space in `SwapchainDesc`.
+- A surface for macOS (`VK_EXT_metal_surface`) is not made; the Metal backend is the plan there.
+- Each present is a submit, so the 64 kept for a loss report (RHI-08) hold half as many frames.
+- From the safety read: a retired image whose acquire nothing could wait for, as the small submit for it
+  was refused, keeps its swapchain until the device ends, and a lost surface is then not made again (N3).
+  After a present fails with an error Vulkan does not describe, its fence is taken for unused; only the
+  two out-of-memory errors promise that (N4). On `wgpu`, asking for a format the surface offers and the
+  RHI cannot name was refused, and now gets the usual fallback (N8).
+- Layer 1.3.275 does not read a present's fence. A swapchain replaced or dropped while another thread
+  polls or waits can log VUID-vkDestroySemaphore-semaphore-05149, on `euc_rhi.swapchain.done` only. It is
+  false, and the product has no wait to silence it. A newer layer has not been asked.
+- Carried to VER-23: a window on real drivers, on Windows, X11 and Wayland.
 
 ### RHI-12g One device over either backend, and `rhi.backend` live
 
@@ -1825,6 +1945,10 @@ hazard on split barriers (T6): `DeviceDesc::split_events`, `true` by default; wh
 of a split issues the whole barrier. Engine tests with the layer on set it to `false`; shipping devices
 and this backend's own tests do not. The shortest case is a test with events on, which expects exactly
 that one message on layer 1.3.275 and prints the count on another.
+The layer may also log VUID-vkDestroySemaphore-semaphore-05149 on `euc_rhi.swapchain.done`, falsely, when a
+swapchain goes while another thread polls or waits (RHI-12f's Still open). After a loss, the old device is
+dropped before a swapchain is made on the same window, with a test
+(`reviews/rhi12f-safety-ruling.md`, N6).
 
 **Tests.** The whole conformance suite on both backends, through `euc_rhi`'s own types; the renderer's
 golden images on Vulkan on lavapipe, within the goldens' tolerance, and once more with split barriers

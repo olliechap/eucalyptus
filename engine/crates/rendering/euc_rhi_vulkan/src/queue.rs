@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use ash::vk;
-use euc_rhi::{QueueKind, RhiError, RhiValidationError, ValidationKind};
+use euc_rhi::{QueueKind, RawHandle, RhiError, RhiValidationError, ValidationKind};
 
 use crate::command::CommandList;
 use crate::device::{Device, Shared};
@@ -35,6 +35,17 @@ fn timeline_semaphore(raw: &ash::Device, initial: u64) -> Result<vk::Semaphore, 
     // SAFETY: the device has the `timelineSemaphore` feature on (Device::create), which a
     // timeline semaphore needs (VUID-VkSemaphoreTypeCreateInfo-timelineSemaphore-03252).
     unsafe { raw.create_semaphore(&info, None) }
+}
+
+/// Each of `families` once, in the order they come.
+fn distinct(families: impl Iterator<Item = u32>) -> Vec<u32> {
+    let mut out = Vec::new();
+    for family in families {
+        if !out.contains(&family) {
+            out.push(family);
+        }
+    }
+    out
 }
 
 /// One Vulkan queue: the handle (externally synchronised, so behind a lock), its timeline
@@ -128,6 +139,11 @@ impl PhysQueue {
         })
     }
 
+    /// Runs `f` with the Vulkan queue, which nothing else uses meanwhile.
+    pub(crate) fn with_raw<R>(&self, f: impl FnOnce(vk::Queue) -> R) -> R {
+        f(*self.raw.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
     fn state(&self) -> std::sync::MutexGuard<'_, QueueState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -189,15 +205,20 @@ impl Timeline {
         }
     }
 
+    /// The distinct families of the device's queues.
+    pub(crate) fn families(&self) -> Vec<u32> {
+        distinct(self.queues.iter().map(|queue| queue.family))
+    }
+
     /// The other queues, each with the value on its semaphore, that a submit on queue `index`
     /// waits for, so uploads and device-path reads land as if there were one queue. A submit that
-    /// carries them waits for the newest work of every other queue, which was all given to it
-    /// before; any other waits for the newest submit that carried some (`carried_at`), while that
-    /// runs. Called under the submit lock.
+    /// carries them (`after_all`), or takes timestamps over from another queue, waits for the newest
+    /// work of every other queue, which was all given to it before; any other waits for the newest
+    /// submit that carried some (`carried_at`), while that runs. Called under the submit lock.
     fn queue_waits(
         &self,
         index: usize,
-        carries_work: bool,
+        after_all: bool,
         carried_at: Option<(usize, u64)>,
     ) -> Vec<(usize, u64)> {
         let others = self
@@ -205,7 +226,7 @@ impl Timeline {
             .iter()
             .enumerate()
             .filter(|(at, _)| *at != index);
-        if carries_work {
+        if after_all {
             return others
                 .filter_map(|(at, queue)| Some((at, *queue.state().pending.back()?)))
                 .collect();
@@ -325,12 +346,13 @@ impl Shared {
         queue.family == self.timeline.queues[self.plan.graphics].family
     }
 
-    fn lose(&self, what: &str) -> RhiError {
+    pub(crate) fn lose(&self, what: &str) -> RhiError {
         let reason = format!("{what}: VK_ERROR_DEVICE_LOST");
         if self
             .timeline
             .mark_lost(&reason, self.timeline.completed.load(Ordering::Acquire))
         {
+            self.loss();
             self.errors
                 .report(ValidationKind::Backend, format!("device lost: {reason}"));
             // Reads awaited as futures now give `DeviceLost`.
@@ -778,6 +800,15 @@ impl Fence {
     }
 }
 
+/// What a present adds to the submit that ends its frame (RHI-12f).
+#[derive(Clone, Copy)]
+pub(crate) struct PresentSubmit {
+    /// The image's handle, which stops resolving with this submit, made or refused.
+    pub image: RawHandle,
+    /// Signalled when the submit, and everything before it on its queue, is done.
+    pub done: vk::Semaphore,
+}
+
 /// A queue to submit command lists to.
 #[derive(Clone)]
 pub struct Queue {
@@ -805,9 +836,20 @@ impl Queue {
     /// this submit. A refused submit changes no fence and takes no serial.
     pub fn submit(
         &self,
+        lists: Vec<CommandList>,
+        waits: &[(Fence, u64)],
+        signals: &[(Fence, u64)],
+    ) -> Result<u64, RhiError> {
+        self.submit_for(lists, waits, signals, None)
+    }
+
+    /// [`Queue::submit`], and for a present: the last submit to use its image.
+    pub(crate) fn submit_for(
+        &self,
         mut lists: Vec<CommandList>,
         waits: &[(Fence, u64)],
         signals: &[(Fence, u64)],
+        present: Option<PresentSubmit>,
     ) -> Result<u64, RhiError> {
         let shared = &self.device.shared;
         let refuse = |kind: ValidationKind, message: String| {
@@ -920,6 +962,15 @@ impl Queue {
                     ),
                 );
             }
+            if let Some(gone) = uses.presented {
+                return refuse(
+                    ValidationKind::InvalidHandle,
+                    format!(
+                        "submit of a command list that uses {gone:?}, a swapchain image presented \
+                         since it was recorded"
+                    ),
+                );
+            }
             destroyed |= uses.any;
         }
         // A list recorded before an in-place read of a buffer it writes is refused, alone: the read
@@ -1018,7 +1069,17 @@ impl Queue {
         // readback ring's pending reads follow them (RHI-10d), and are taken first: an upload
         // queued before a read is then in this submit if the read is.
         let carries = shared.on_graphics_family(index);
+        if let Some(present) = &present {
+            // Before the reads are taken: one of this image asked for on another thread is among them,
+            // and runs before the image is moved, or finds the handle gone. Under the submit lock, so
+            // no later submit uses the image either.
+            shared.resources.hide_image(present.image);
+        }
         let reads = shared.readback.before_submit(carries);
+        #[cfg(test)]
+        if let Some(present) = &present {
+            assert!(!shared.resources.texture_live(present.image));
+        }
         let closing = if carries {
             shared.staging.before_submit()
         } else {
@@ -1044,19 +1105,34 @@ impl Queue {
             .iter()
             .map(|(fence, value)| (fence.inner.semaphore, *value))
             .collect();
+        // The swapchain images it uses: the first submit after an acquire waits for the acquire
+        // (RHI-12f).
+        let images = crate::barriers::presentables(
+            uploads.iter().chain(read_list.iter()).chain(lists.iter()),
+        );
         // Waits on other queues' semaphores, noted on them once the submit is made.
         let carries_work = uploads.is_some() || reads.is_some();
         let carried_at = *shared
             .carried_at
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let queue_waits = shared.timeline.queue_waits(index, carries_work, carried_at);
+        // Timestamps move to another queue only once it has finished with them.
+        let timed = lists.iter().any(|list| list.timed);
+        let mut timed_on = shared
+            .timed_on
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let after_all = carries_work
+            || (timed && timed_on.is_some_and(|last| last != index))
+            // A present comes after whatever drew its image, on any queue.
+            || (present.is_some() && images.iter().any(|image| image.elsewhere()));
+        let queue_waits = shared.timeline.queue_waits(index, after_all, carried_at);
         wait_pairs.extend(
             queue_waits
                 .iter()
                 .map(|&(at, value)| (shared.timeline.queues[at].semaphore, value)),
         );
-        let wait_infos: Vec<vk::SemaphoreSubmitInfo> = wait_pairs
+        let mut wait_infos: Vec<vk::SemaphoreSubmitInfo> = wait_pairs
             .iter()
             .map(|&(semaphore, value)| {
                 vk::SemaphoreSubmitInfo::default()
@@ -1070,24 +1146,41 @@ impl Queue {
             .into_iter()
             .map(|buffer| vk::CommandBufferSubmitInfo::default().command_buffer(buffer))
             .collect();
-        let signal_infos: Vec<vk::SemaphoreSubmitInfo> = std::iter::once((queue.semaphore, serial))
-            .chain(signals.iter().map(|(f, v)| (f.inner.semaphore, *v)))
-            .map(|(semaphore, value)| {
-                vk::SemaphoreSubmitInfo::default()
-                    .semaphore(semaphore)
-                    .value(value)
-                    .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
-            })
-            .collect();
-        let submit = vk::SubmitInfo2::default()
-            .wait_semaphore_infos(&wait_infos)
-            .command_buffer_infos(&buffer_infos)
-            .signal_semaphore_infos(&signal_infos);
+        let mut signal_infos: Vec<vk::SemaphoreSubmitInfo> =
+            std::iter::once((queue.semaphore, serial))
+                .chain(signals.iter().map(|(f, v)| (f.inner.semaphore, *v)))
+                .map(|(semaphore, value)| {
+                    vk::SemaphoreSubmitInfo::default()
+                        .semaphore(semaphore)
+                        .value(value)
+                        .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
+                })
+                .collect();
         #[cfg(test)]
         {
             shared.assert_in_range(&wait_infos);
             shared.assert_in_range(&signal_infos);
         }
+        // Binary semaphores, whose value Vulkan ignores.
+        let binary = |semaphore| {
+            vk::SemaphoreSubmitInfo::default()
+                .semaphore(semaphore)
+                .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
+        };
+        wait_infos.extend(
+            images
+                .iter()
+                .filter_map(|image| image.acquire())
+                .map(binary),
+        );
+        signal_infos.extend(present.map(|present| binary(present.done)));
+        let submit = vk::SubmitInfo2::default()
+            .wait_semaphore_infos(&wait_infos)
+            .command_buffer_infos(&buffer_infos)
+            .signal_semaphore_infos(&signal_infos);
+        // Before the GPU can begin any of it, so a loss in the call below names its passes.
+        let passes = lists.iter().flat_map(CommandList::breadcrumbs);
+        shared.breadcrumbs.submitting(serial, passes);
         let submit_now = || {
             let raw_queue = queue.raw.lock().unwrap_or_else(PoisonError::into_inner);
             // SAFETY: the queue is externally synchronised by its lock
@@ -1097,8 +1190,9 @@ impl Queue {
             // or texture it uses that was destroyed before this submit is still there, as the list
             // pins it, and then waits for this submit's serial (`used_after_destroy`), as one
             // destroyed later does; no placed one was destroyed before it (checked above). The
-            // staging ring's pending list, then the readback ring's, come first in the batch: both were just recorded from pools of this queue's family,
-            // and every chunk the uploads read was closed with no fill still writing it. A list of
+            // staging ring's pending list, then the readback ring's, come first in the batch: both
+            // were just recorded from pools of this queue's family, and every chunk the uploads read
+            // was closed with no fill still writing it. A list of
             // layout moves, recorded just now likewise, runs before each list that needs its
             // images in other states, so each image is in the layout every barrier and copy names
             // when it runs (VUID-VkImageMemoryBarrier2-oldLayout-01197,
@@ -1124,6 +1218,16 @@ impl Queue {
             // `make_room` kept this queue's semaphore near enough to `serial`; and a wait on
             // another queue is on its newest signal, or was moved up to within the difference of
             // it.
+            //
+            // A swapchain image's acquire semaphore is waited for once, by the first submit after
+            // the acquire (`Presentable`), whose signal the acquire made pending
+            // (VUID-vkQueueSubmit2-semaphore-03873, -03871); the wait covers every stage, so the
+            // image's first layout move comes after it. A present's semaphore is unsignalled, with
+            // nothing pending on it, when this signals it (VUID-vkQueueSubmit2-semaphore-03868):
+            // the present before, if any, waited for it, and this signal comes after the wait for
+            // the image's newest acquire, which the presentation engine signals once it is done with
+            // that present. That wait is in this batch, earlier on this queue, or behind the wait for
+            // the queue that used the image.
             unsafe {
                 shared
                     .raw
@@ -1131,8 +1235,11 @@ impl Queue {
             }
         };
         // A batch goes without its pending uploads or its layout moves only if there are none.
-        let unrecorded =
-            moves.unrecorded || uploads.as_ref().is_some_and(|list| list.raw().is_none());
+        // A present's own list is the one that moves its image.
+        let unmoved = present.is_some() && lists.iter().any(|list| list.raw().is_none());
+        let unrecorded = unmoved
+            || moves.unrecorded
+            || uploads.as_ref().is_some_and(|list| list.raw().is_none());
         #[cfg(test)]
         let unrecorded = {
             if shared.timeline.lose_while_recording.load(Ordering::Relaxed) {
@@ -1188,6 +1295,7 @@ impl Queue {
                 }
                 return Err(lost);
             }
+            shared.breadcrumbs.refused();
             // Nothing ran: the closed chunks take the newest serial before this one, the pending
             // uploads are dropped (and said so), and every image rests in the state it did. Their
             // own list goes first, as it names the chunks and holds no pin.
@@ -1209,7 +1317,7 @@ impl Queue {
                 );
             }
             let what = if unrecorded {
-                "no command buffer for the pending uploads or layout moves, so the submit was not \
+                "no command buffer for the uploads, layout moves or present, so the submit was not \
                  made"
             } else {
                 "vkQueueSubmit2"
@@ -1219,6 +1327,9 @@ impl Queue {
         *submitted = serial;
         if destroyed {
             shared.resources.used_after_destroy(serial);
+        }
+        for image in &images {
+            image.used(serial, index != shared.plan.graphics);
         }
         moves.commit();
         moves.retire(serial);
@@ -1249,6 +1360,9 @@ impl Queue {
                 .carried_at
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner) = Some((index, serial));
+        }
+        if timed {
+            *timed_on = Some(index);
         }
         if let Some(list) = &mut uploads {
             list.retire(serial);
@@ -1345,6 +1459,55 @@ mod tests {
         }
     }
 
+    /// A present comes after whatever drew its image, so it waits for the other queues when one of them
+    /// did, and only then. The draw there is the one that waits for the acquire.
+    #[test]
+    fn a_present_waits_for_the_queue_that_used_its_image() {
+        use euc_rhi::{Barrier, SplitPhase, SubresourceRange, SwapchainDesc, TextureState};
+        let instance = Instance::new(&InstanceDesc {
+            api_validation: true,
+            ..InstanceDesc::default()
+        })
+        .unwrap();
+        let Some(device) = instance.create_edited(three_timelines) else {
+            assert!(!euc_rhi::gpu_required());
+            return;
+        };
+        let surface = instance.create_headless_surface().unwrap();
+        let mut swapchain = device
+            .create_swapchain(surface, &SwapchainDesc::new([8, 8]))
+            .unwrap();
+        let waits = |device: &Device| {
+            let queues = &device.shared.timeline.queues;
+            queues[1].state().waits.0.len()
+        };
+        for kind in [QueueKind::Graphics, QueueKind::AsyncCompute] {
+            let image = swapchain.acquire().unwrap().unwrap();
+            // Work on the other queue that has nothing to do with the image.
+            let other = submit(&device, QueueKind::AsyncCompute, &[], &[]).unwrap();
+            let mut encoder = device.encoder(kind);
+            encoder.barriers(&[Barrier::Texture {
+                texture: image.texture(),
+                range: SubresourceRange::ALL,
+                before: TextureState::Undefined,
+                after: TextureState::ColorTarget,
+                split: SplitPhase::Full,
+                queue_transfer: None,
+            }]);
+            let list = encoder.finish();
+            let drawn = device.queue(kind).submit(vec![list], &[], &[]).unwrap();
+            assert!(drawn > other);
+            let before = waits(&device);
+            swapchain.present(image);
+            let waited = waits(&device) > before;
+            assert_eq!(waited, kind == QueueKind::AsyncCompute, "{kind:?}");
+        }
+        drop(swapchain);
+        device.wait_idle().unwrap();
+        let errors = device.take_validation_errors();
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+
     /// A read sees work submitted before it on any queue, so its submit waits for each other
     /// queue's newest. One Vulkan queue runs them all here, so the wait itself is looked at.
     #[test]
@@ -1421,6 +1584,17 @@ mod tests {
         no_errors(&device);
     }
 
+    /// Gives each queue kind a timeline of its own over one Vulkan queue.
+    fn three_timelines(adapter: &mut crate::caps::Adapter) {
+        let first = adapter.plan.queues[adapter.plan.graphics];
+        adapter.plan = QueuePlan {
+            queues: vec![first; 3],
+            graphics: 0,
+            compute: 1,
+            copy: 2,
+        };
+    }
+
     /// A device whose driver allows timeline values `limit` apart, with each queue kind
     /// on a timeline of its own whatever the adapter has: three timelines over one Vulkan queue.
     /// Every submit holds the submit lock, so the queue is still used by one thread at a time.
@@ -1433,13 +1607,7 @@ mod tests {
         let device = instance.create_edited(|adapter| {
             assert!(adapter.max_timeline_difference >= (1 << 31) - 1);
             adapter.max_timeline_difference = limit;
-            let first = adapter.plan.queues[adapter.plan.graphics];
-            adapter.plan = QueuePlan {
-                queues: vec![first; 3],
-                graphics: 0,
-                compute: 1,
-                copy: 2,
-            };
+            three_timelines(adapter);
         });
         assert!(device.is_some() || !euc_rhi::gpu_required());
         device
@@ -1764,6 +1932,58 @@ mod tests {
         assert_eq!(device.memory_report().pending_destroy, 0);
         // Only the refusal: the layer saw nothing.
         assert_eq!(device.take_validation_errors().len(), 1);
+    }
+
+    /// RHI-12c: what every queue writes is shared between their families, when they have several.
+    #[test]
+    fn a_buffer_of_several_families_is_concurrent() {
+        let info = |families: &[u32]| {
+            let families = distinct(families.iter().copied());
+            let info =
+                crate::resources::buffer_info(64, vk::BufferUsageFlags::TRANSFER_DST, &families);
+            (info.sharing_mode, info.queue_family_index_count, families)
+        };
+        let (concurrent, exclusive) = (vk::SharingMode::CONCURRENT, vk::SharingMode::EXCLUSIVE);
+        assert_eq!(info(&[0, 2, 1]), (concurrent, 3, vec![0, 2, 1]));
+        assert_eq!(info(&[0, 2, 0]), (concurrent, 2, vec![0, 2]));
+        assert_eq!(info(&[3, 3, 3]), (exclusive, 0, vec![3]));
+        assert_eq!(info(&[]), (exclusive, 0, vec![]));
+    }
+
+    /// RHI-12c: two queues never use a timestamp pool at once, and only a queue that takes one over
+    /// waits.
+    #[test]
+    fn timestamps_move_between_queues_in_order() {
+        let Some(device) = device(1 << 31) else {
+            return;
+        };
+        let pool = device.create_timestamp_pool(2).unwrap();
+        // A batch still running on the copy queue, which a wait for every queue would take in.
+        let copy = &device.shared.timeline.queues[2];
+        submit(&device, QueueKind::Copy, &[], &[]).unwrap();
+        let mut waits = Vec::new();
+        for (kind, timed) in [
+            (QueueKind::Graphics, true),
+            (QueueKind::Graphics, true),
+            (QueueKind::AsyncCompute, false),
+            (QueueKind::AsyncCompute, true),
+            (QueueKind::AsyncCompute, true),
+            (QueueKind::Graphics, true),
+        ] {
+            let mut encoder = device.encoder(kind);
+            if timed {
+                encoder.write_timestamp(pool.at(0));
+            }
+            copy.state().pending = [1].into();
+            copy.state().waits = PendingWaits::default();
+            let list = encoder.finish();
+            device.queue(kind).submit(vec![list], &[], &[]).unwrap();
+            waits.push(!copy.state().waits.0.is_empty());
+        }
+        assert_eq!(waits, [false, false, false, true, false, true]);
+        copy.state().pending.clear();
+        device.wait_idle().unwrap();
+        assert_eq!(device.take_validation_errors(), []);
     }
 
     #[test]

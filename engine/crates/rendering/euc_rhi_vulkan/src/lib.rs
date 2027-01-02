@@ -15,9 +15,10 @@
 //! writes of `DeviceUpload` buffers where the adapter has ReBAR, and the copy commands; RHI-10d
 //! the readback ring ([`Readback`]) and in-place reads; RHI-11a image states and the render graph's
 //! barriers; RHI-12a views, samplers, bind groups, WGSL as SPIR-V and compute pipelines and passes;
-//! RHI-12b render pipelines, passes, draws, and names and markers for frame captures. Ownership
-//! between queue families (RHI-11b), timestamps, bindless and the swapchain (RHI-12c to RHI-12g)
-//! come later; until `euc_rhi::Device` forwards to a native backend, nothing in the engine
+//! RHI-12b render pipelines, passes, draws, and names and markers for frame captures; RHI-12c
+//! timestamps, pass timings, and the breadcrumbs and reports of a lost device; RHI-12f window surfaces
+//! and the swapchain ([`Surface`], [`Swapchain`]). Ownership between queue families (RHI-11b), the
+//! driver's cache on disk and bindless (RHI-12d, RHI-12e) come later; until `euc_rhi::Device` forwards to a native backend, nothing in the engine
 //! uses this crate, and `wgpu` stays the backend every game runs on.
 //!
 //! The device needs Vulkan 1.3 with timeline semaphores, `synchronization2` and dynamic
@@ -26,6 +27,7 @@
 
 mod barriers;
 mod binding;
+mod breadcrumbs;
 mod caps;
 mod command;
 mod copy;
@@ -36,6 +38,7 @@ mod log;
 mod mapped;
 mod memory;
 mod pass;
+mod pass_timer;
 mod pipeline;
 mod pool;
 mod queue;
@@ -45,6 +48,9 @@ mod render_pass;
 mod resources;
 mod shader;
 mod staging;
+mod surface;
+mod swapchain;
+mod timestamps;
 mod tlsf;
 mod uploads;
 mod views;
@@ -58,6 +64,9 @@ pub use pipeline::PipelineCache;
 pub use queue::{Fence, Queue};
 pub use readback::{Readback, TextureReadback};
 pub use staging::StagingRing;
+pub use surface::Surface;
+pub use swapchain::{Swapchain, SwapchainImage};
+pub use timestamps::TimestampReadback;
 
 /// Every Vulkan adapter on the machine with its caps, for a settings page's GPU probe; empty
 /// when the machine has no Vulkan loader or no adapter this backend can use.

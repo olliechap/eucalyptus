@@ -66,7 +66,16 @@ needs! {
             .map(|pass| pass.name.as_str())
             .collect();
         assert_eq!(in_flight, [names[0].as_str(), names[1].as_str()]);
-        assert_eq!(info.last_started_pass.as_deref(), Some(names[0].as_str()));
+        // The first pass the GPU is not known to have finished: where it marks its passes, it may
+        // have been past either by then.
+        let unfinished = info
+            .in_flight_passes
+            .iter()
+            .find(|pass| pass.progress != PassProgress::Finished);
+        assert_eq!(
+            info.last_started_pass,
+            unfinished.map(|pass| pass.name.clone())
+        );
         let report = device.lost_report().expect("a report");
         assert_eq!(
             report.frames,

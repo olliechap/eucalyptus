@@ -9,6 +9,8 @@ use euc_rhi::{RhiValidationError, ValidationKind};
 
 /// Most errors the log keeps before it drops the oldest (`euc_rhi`'s capacity).
 pub(crate) const LOG_CAPACITY: usize = 256;
+/// The newest errors a loss report carries.
+const REPORTED: usize = 64;
 
 #[derive(Default)]
 pub(crate) struct ValidationLog {
@@ -38,6 +40,13 @@ impl ValidationLog {
     pub(crate) fn take(&self) -> Vec<RhiValidationError> {
         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         inner.kept.drain(..).collect()
+    }
+
+    /// The errors kept, oldest first, for a loss report; they stay in the log.
+    pub(crate) fn recent(&self) -> Vec<RhiValidationError> {
+        let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let old = inner.kept.len().saturating_sub(REPORTED);
+        inner.kept.range(old..).cloned().collect()
     }
 
     pub(crate) fn total(&self) -> u64 {

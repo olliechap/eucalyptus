@@ -401,6 +401,7 @@ impl StagingRing {
                     size,
                     vk::BufferUsageFlags::TRANSFER_SRC,
                     MemoryLocation::Upload,
+                    &[],
                 );
                 match made {
                     Ok(memory) => {

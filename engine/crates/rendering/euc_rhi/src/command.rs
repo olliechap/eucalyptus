@@ -16,6 +16,7 @@ use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 
 use crate::binding::{BindGroup, BindGroupDesc};
+use crate::lost_core::PassMarks;
 use crate::pipeline::{CompiledPipeline, ListEnd, PipelineHandle, PipelineUses};
 use crate::pipeline_core::Unbound;
 use crate::query::GpuTimestamp;
@@ -471,10 +472,8 @@ pub const MAX_COLOR_ATTACHMENTS: usize = 8;
 /// it is submitted; one dropped unsubmitted takes its scratch with it.
 #[derive(Default)]
 pub(crate) struct EncoderScratch {
-    /// Breadcrumbs: the first `marks` are this list's passes, the rest are kept from an
-    /// earlier list for their names' and pipeline lists' memory.
-    passes: Vec<PassMark>,
-    marks: usize,
+    /// Its breadcrumbs, over an earlier list's memory.
+    passes: PassMarks,
     texture_states: HashMap<(Texture, u32), TextureState>,
     open_splits: HashSet<(Texture, SubresourceRange)>,
     /// Readback buffers (`MAP_READ`) it writes, which `Queue::submit` checks against the
@@ -494,13 +493,13 @@ pub(crate) struct EncoderScratch {
 impl EncoderScratch {
     /// The passes recorded into it, in order.
     pub(crate) fn marks(&self) -> &[PassMark] {
-        &self.passes[..self.marks]
+        self.passes.list()
     }
 
     /// Empties it for the next encoder, keeping its memory. The marks stay as spares, and the
     /// readback buffers are let go so the pool keeps no buffer alive.
     pub(crate) fn reset(&mut self) {
-        self.marks = 0;
+        self.passes.clear();
         self.texture_states.clear();
         self.open_splits.clear();
         self.mapped_writes.clear();
@@ -1175,32 +1174,13 @@ impl CommandEncoder {
     /// A mark kept from an earlier list is reused, so a steady frame's breadcrumbs allocate
     /// nothing once their names and pipeline lists have grown to fit (RHI-32).
     pub fn breadcrumb(&mut self, name: &str) {
-        let scratch = &mut self.scratch;
-        match scratch.passes.get_mut(scratch.marks) {
-            Some(mark) => {
-                mark.name.clear();
-                mark.name.push_str(name);
-                mark.pipelines.clear();
-                mark.dropped = 0;
-            }
-            None => scratch.passes.push(PassMark {
-                name: name.to_owned(),
-                pipelines: Vec::new(),
-                dropped: 0,
-            }),
-        }
-        scratch.marks += 1;
+        self.scratch.passes.push(name);
     }
 
     /// Binds a pipeline. A pending pipeline skips the following draws or dispatches; a failed
     /// one also logs an error.
     pub fn set_pipeline(&mut self, pipeline: PipelineHandle) {
-        let marks = self.scratch.marks;
-        if let Some(mark) = self.scratch.passes[..marks].last_mut()
-            && mark.pipelines.last() != Some(&pipeline)
-        {
-            mark.note(pipeline);
-        }
+        self.scratch.passes.note(pipeline);
         let result = self
             .device
             .pipeline_cache()
@@ -2423,12 +2403,12 @@ mod tests {
             }]
         );
         assert_eq!(
-            list.scratch.passes.len(),
+            list.scratch.passes.kept().len(),
             2,
             "the first list's marks came back, the second kept as a spare"
         );
         assert!(
-            list.scratch.passes[0].name.capacity() >= "a longer first pass".len(),
+            list.scratch.passes.kept()[0].name.capacity() >= "a longer first pass".len(),
             "the reused mark kept its name's memory"
         );
         queue.submit(vec![list], &[], &[]).unwrap();

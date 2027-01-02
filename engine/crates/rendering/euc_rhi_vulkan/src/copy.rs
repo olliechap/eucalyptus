@@ -208,7 +208,7 @@ pub(crate) fn record_reads(
 }
 
 /// A copy's read of `size` bytes of a buffer.
-fn read_from(buffer: vk::Buffer, offset: u64, size: u64) -> Use {
+pub(crate) fn read_from(buffer: vk::Buffer, offset: u64, size: u64) -> Use {
     Use::Buffer {
         buffer,
         span: Span::bytes(offset, size),
@@ -217,7 +217,7 @@ fn read_from(buffer: vk::Buffer, offset: u64, size: u64) -> Use {
 }
 
 /// A copy's write of `size` bytes of a buffer.
-fn written(buffer: vk::Buffer, offset: u64, size: u64) -> Use {
+pub(crate) fn written(buffer: vk::Buffer, offset: u64, size: u64) -> Use {
     Use::Buffer {
         buffer,
         span: Span::bytes(offset, size),
@@ -450,7 +450,7 @@ impl CommandEncoder {
     }
 
     /// Reports a refused read and returns it.
-    fn refuse_read(&mut self, message: String) -> RhiError {
+    pub(crate) fn refuse_read(&mut self, message: String) -> RhiError {
         self.report(ValidationKind::EncoderState, message.clone());
         RhiError::Validation(RhiValidationError::new(
             ValidationKind::EncoderState,

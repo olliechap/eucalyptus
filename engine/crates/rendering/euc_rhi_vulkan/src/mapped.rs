@@ -1,5 +1,6 @@
 //! A buffer over host-visible memory that is mapped once, when its memory is allocated, and never
-//! unmapped: the chunks of the staging ring (RHI-10c) and of the readback ring (RHI-10d).
+//! unmapped: the chunks of the staging ring (RHI-10c) and of the readback ring (RHI-10d), and the
+//! breadcrumbs (RHI-12c).
 
 use std::sync::{Mutex, PoisonError};
 
@@ -8,6 +9,7 @@ use euc_rhi::{HeapClass, MemoryLocation, RhiError};
 
 use crate::device::Shared;
 use crate::memory::{Dedication, HostRange, MemAlloc, Owner, Tiling};
+use crate::resources::buffer_info;
 
 pub(crate) struct MappedBuffer {
     pub buffer: vk::Buffer,
@@ -18,19 +20,19 @@ pub(crate) struct MappedBuffer {
 }
 
 impl MappedBuffer {
-    /// A buffer of `size` bytes in `location`'s host-visible memory.
+    /// A buffer of `size` bytes, above 0, in `location`'s host-visible memory. One queue family at a
+    /// time owns it, unless it is for two or more distinct `families`, which then share it.
     pub(crate) fn create(
         shared: &Shared,
         size: u64,
         usage: vk::BufferUsageFlags,
         location: MemoryLocation,
+        families: &[u32],
     ) -> Result<Self, RhiError> {
-        let info = vk::BufferCreateInfo::default()
-            .size(size)
-            .usage(usage)
-            .sharing_mode(vk::SharingMode::EXCLUSIVE);
-        // SAFETY: the size is above 0 (a ring's chunk is at least 64 KiB) and the usage is not
-        // empty.
+        let info = buffer_info(size, usage, families);
+        // SAFETY: the size is above 0 (a ring's chunk is at least 64 KiB, the breadcrumbs 32 KiB),
+        // the usage is not empty, and a concurrent buffer names two or more distinct families of
+        // this device's queues (VUID-VkBufferCreateInfo-sharingMode-00914, -01419).
         let buffer = unsafe { shared.raw.create_buffer(&info, None) }
             .map_err(|err| RhiError::Device(format!("vkCreateBuffer: {err}")))?;
         // SAFETY: `buffer` is a live buffer of this device.

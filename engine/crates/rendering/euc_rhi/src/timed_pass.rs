@@ -92,7 +92,7 @@ impl TimedPass {
 /// there it returns [`RhiError::WouldBlock`] before making anything, and logs no validation
 /// error, since asking is not a mistake (the settings probe asks on every first launch).
 pub fn run_timed_pass(device: &Device, desc: &TimedPassDesc) -> Result<TimedPass, RhiError> {
-    if device.page().on_page() {
+    if crate::page::on_page(device) {
         return Err(RhiError::WouldBlock(
             "nothing: the timed pass waits for the GPU, so a page has none",
         ));
@@ -237,7 +237,9 @@ pub struct TimedPassProbe {
 /// Works natively too; a native caller that can wait gets a steadier answer from
 /// [`run_timed_pass`], whose wall-clock budget runs more passes.
 pub fn start_timed_pass(device: &Device, desc: &TimedPassDesc) -> Result<TimedPassProbe, RhiError> {
-    device.alive()?;
+    if let Some(lost) = device.lost_info() {
+        return Err(RhiError::DeviceLost(lost.reason));
+    }
     if !device.caps().timestamps {
         return Err(RhiError::Unsupported(
             "GPU timestamps: the timed pass cannot be read without waiting otherwise",

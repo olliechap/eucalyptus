@@ -40,6 +40,7 @@ mod enlarge;
 mod handle;
 mod latency;
 mod lost;
+pub mod lost_core;
 mod page;
 mod pass_timer;
 mod pipeline;
@@ -87,7 +88,9 @@ mod staging;
 pub mod staging_core;
 mod staging_memory;
 mod swapchain;
+pub mod swapchain_core;
 mod timed_pass;
+pub mod timer_core;
 mod types;
 mod validation;
 
@@ -125,7 +128,7 @@ pub use latency::{
     MAX_SLEEP_NS, PACING_MARGIN_NS, POLL_NS,
 };
 pub use lost::{DeviceLostInfo, LostPass, GPU_CRASH_ATTACHMENT};
-pub use pass_timer::{ResolvedPass, CALIBRATION_INTERVAL_NS, MAX_TIMED_PASSES};
+pub use lost_core::{PassProgress, BREADCRUMB_SUBMITS};
 pub use pipeline::{
     BlendMode, BytecodeSource, BytecodeTarget, ColorTarget, ComputePipelineDesc, ContentHash,
     CullMode, DepthState, FrontFace, GraphicsPipelineDesc, PipelineCache, PipelineCacheStats,
@@ -140,7 +143,7 @@ pub use placed::{
 };
 pub use pso_disk::{PsoCacheDrop, PsoDiskReport};
 pub use query::{GpuTimestamp, TimestampPool};
-pub use queue::{Fence, Queue, QueueKind, BREADCRUMB_SUBMITS};
+pub use queue::{Fence, Queue, QueueKind};
 pub use readback::{
     publish_readback, ReadbackStats, READBACK_CHUNK_BYTES, READBACK_METRICS, READBACK_TRIM_FRAMES,
 };
@@ -161,6 +164,7 @@ pub use timed_pass::{
     PassClock, TimedPass, TimedPassDesc, TimedPassProbe, FRAME_PIXELS_1080P,
     PROBE_PASSES_PER_SUBMIT,
 };
+pub use timer_core::{ResolvedPass, CALIBRATION_INTERVAL_NS, MAX_TIMED_PASSES};
 pub use types::{
     f16_to_f32, f32_to_f16, ufloat_to_f32, AddressMode, BufferDesc, BufferUsage, CompareFunction,
     FilterMode, Format, FormatClass, IndexFormat, LoadOp, MemoryLocation, SamplerDesc,

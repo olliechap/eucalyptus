@@ -29,6 +29,11 @@ pub(crate) enum ScopeError {
     Validation(String),
 }
 
+/// Whether `device` is on a page, where nothing may wait.
+pub(crate) fn on_page(device: &crate::Device) -> bool {
+    device.page().on_page()
+}
+
 /// One device's rules for waiting.
 pub(crate) struct PageWaits {
     /// Nothing may wait: true for every wasm32 device.

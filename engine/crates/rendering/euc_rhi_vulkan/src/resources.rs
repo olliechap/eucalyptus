@@ -16,7 +16,7 @@ use euc_rhi::{
     AliasTracker, Buffer, BufferDesc, BufferUsage, Format, MemoryLocation, Placed, Placement,
     RawHandle, RhiError, RhiMemoryBudget, RhiMemoryReport, RhiValidationError, SharingMode,
     Texture, TextureAspect, TextureDesc, TextureDimension, TextureUsage, TextureView,
-    TextureViewDesc, TransientHeap, ValidationKind, ViewDimension, ViewRef,
+    TextureViewDesc, TimestampPool, TransientHeap, ValidationKind, ViewDimension, ViewRef,
 };
 
 use crate::barriers::{Area, ImageStates};
@@ -25,6 +25,7 @@ use crate::memory::{
     Dedication, HostRange, MappedPtr, MemAlloc, MemoryStats, Owner, Tiling, DEDICATED_TARGET_BYTES,
 };
 use crate::pool::Pool;
+use crate::timestamps::Queries;
 use crate::views::{self, ImageView, ViewKey};
 
 /// Where a resource's memory came from.
@@ -33,6 +34,9 @@ enum Binding {
     Owned(MemAlloc),
     /// A range of a transient heap, which outlives it.
     Placed,
+    /// A swapchain's image (RHI-12f): the swapchain frees it, and its entry, and its handle resolves
+    /// only between its acquire and its present.
+    Presented,
 }
 
 struct BufferEntry {
@@ -43,6 +47,24 @@ struct BufferEntry {
     /// uploads into it): an in-place write waits for none (RHI-10c).
     last_use: AtomicU64,
     pin: Pin,
+    /// A timestamp pool's queries and their count, whose values this buffer holds: destroyed with it
+    /// (RHI-12c).
+    queries: Option<(vk::QueryPool, u32)>,
+}
+
+impl BufferEntry {
+    /// # Safety
+    /// No submit or list still uses the buffer.
+    unsafe fn destroy_raw(&self, raw: &ash::Device) {
+        // SAFETY: the caller's contract (VUID-vkDestroyBuffer-buffer-00922,
+        // VUID-vkDestroyQueryPool-queryPool-00793): whatever uses the queries uses the buffer.
+        unsafe {
+            raw.destroy_buffer(self.raw, None);
+            if let Some((queries, _)) = self.queries {
+                raw.destroy_query_pool(queries, None);
+            }
+        }
+    }
 }
 
 /// Shared by a resource's table entry, or the staging ring's chunk, and whatever may still name its
@@ -160,6 +182,8 @@ pub(crate) struct DestroyedUses {
     pub any: bool,
     /// A placed one: its memory may be another resource's by now, so the list cannot run.
     pub placed: Option<Placed>,
+    /// A swapchain image presented since, which is the presentation engine's: likewise.
+    pub presented: Option<Texture>,
 }
 
 /// The device's resource tables, what waits to be freed, and where placed resources sit.
@@ -229,6 +253,49 @@ impl Resources {
         }
     }
 
+    /// Adds a swapchain's image, whose handle resolves only once it is acquired
+    /// ([`Self::show_image`]).
+    pub(crate) fn add_image(&self, states: Arc<ImageStates>, desc: TextureDesc) -> RawHandle {
+        let mut tables = self.write();
+        let handle = tables.textures.insert(TextureEntry {
+            raw: states.image,
+            states,
+            views: Mutex::default(),
+            desc,
+            memory: Binding::Presented,
+            pin: Pin::default(),
+        });
+        tables.textures.retire(handle);
+        handle
+    }
+
+    /// The image was acquired: its handle from here.
+    pub(crate) fn show_image(&self, hidden: RawHandle) -> Option<RawHandle> {
+        self.write().textures.renew(hidden)
+    }
+
+    /// The image is the presentation engine's again: its handle no longer resolves.
+    pub(crate) fn hide_image(&self, handle: RawHandle) {
+        self.write().textures.retire(handle);
+    }
+
+    /// Whether no encoder or unsubmitted list names a hidden image.
+    pub(crate) fn image_free(&self, hidden: RawHandle) -> bool {
+        let tables = self.read();
+        tables.textures.retired(hidden).is_none_or(|e| e.pin.last())
+    }
+
+    /// Forgets a hidden image and destroys its views, ahead of its swapchain.
+    ///
+    /// # Safety
+    /// No submit or list still uses the image.
+    pub(crate) unsafe fn remove_image(&self, raw: &ash::Device, hidden: RawHandle) {
+        if let Some(entry) = self.write().textures.free(hidden) {
+            // SAFETY: the caller's contract (VUID-vkDestroyImageView-imageView-01026).
+            unsafe { entry.destroy_views(raw) };
+        }
+    }
+
     /// Whether the buffer's handle still resolves. A caller that queues work on it checks under
     /// the lock of the list it queues to, which the destroy takes after the handle stops
     /// resolving, so one of the two sees the other.
@@ -288,7 +355,7 @@ impl Resources {
         let entry = tables.buffers.get(buffer.raw())?;
         match &entry.memory {
             Binding::Owned(alloc) => Some((alloc.host_range()?, entry.pin.clone())),
-            Binding::Placed => None,
+            Binding::Placed | Binding::Presented => None,
         }
     }
 
@@ -304,9 +371,8 @@ impl Resources {
         let mut tables = self.write();
         let raw = &device.raw;
         for entry in tables.buffers.drain() {
-            // SAFETY: the caller's contract: no submit still uses the buffer
-            // (VUID-vkDestroyBuffer-buffer-00922).
-            unsafe { raw.destroy_buffer(entry.raw, None) };
+            // SAFETY: the caller's contract.
+            unsafe { entry.destroy_raw(raw) };
             if let Binding::Owned(alloc) = entry.memory {
                 // SAFETY: its only resource was just destroyed.
                 unsafe { device.memory.free(raw, alloc) };
@@ -341,6 +407,22 @@ impl Resources {
 
 fn validation(kind: ValidationKind, message: String) -> RhiError {
     RhiError::Validation(RhiValidationError::new(kind, message))
+}
+
+/// A buffer that the distinct `families` use at once, or that one family at a time owns when there are
+/// fewer than two (VUID-VkBufferCreateInfo-sharingMode-00914).
+pub(crate) fn buffer_info(
+    size: u64,
+    usage: vk::BufferUsageFlags,
+    families: &[u32],
+) -> vk::BufferCreateInfo<'_> {
+    let info = vk::BufferCreateInfo::default().size(size).usage(usage);
+    if families.len() > 1 {
+        info.sharing_mode(vk::SharingMode::CONCURRENT)
+            .queue_family_indices(families)
+    } else {
+        info.sharing_mode(vk::SharingMode::EXCLUSIVE)
+    }
 }
 
 fn buffer_usage(usage: BufferUsage) -> vk::BufferUsageFlags {
@@ -459,15 +541,10 @@ impl Device {
     }
 
     fn families_for(&self, sharing: SharingMode) -> Vec<u32> {
-        let mut families: Vec<u32> = Vec::new();
-        if sharing == SharingMode::Concurrent {
-            for queue in &self.shared.timeline.queues {
-                if !families.contains(&queue.family) {
-                    families.push(queue.family);
-                }
-            }
+        match sharing {
+            SharingMode::Concurrent => self.shared.timeline.families(),
+            _ => Vec::new(),
         }
-        families
     }
 
     /// `euc_rhi::Device::create_buffer`'s checks: a readback buffer may only be a copy target,
@@ -653,15 +730,7 @@ impl Device {
 
     fn make_buffer(&self, plan: &BufferPlan) -> Result<vk::Buffer, RhiError> {
         let families = self.families_for(plan.desc.sharing);
-        let mut info = vk::BufferCreateInfo::default()
-            .size(plan.desc.size)
-            .usage(plan.info_usage);
-        info = if families.len() > 1 {
-            info.sharing_mode(vk::SharingMode::CONCURRENT)
-                .queue_family_indices(&families)
-        } else {
-            info.sharing_mode(vk::SharingMode::EXCLUSIVE)
-        };
+        let info = buffer_info(plan.desc.size, plan.info_usage, &families);
         // SAFETY: the size is above 0 and at most `maxBufferSize` (`plan_buffer`); the usage is
         // not empty; a concurrent buffer names two or more distinct families of this device's
         // queues (VUID-VkBufferCreateInfo-sharingMode-00914, -01419).
@@ -816,6 +885,7 @@ impl Device {
             memory: Binding::Owned(alloc),
             last_use: AtomicU64::new(0),
             pin: Pin::default(),
+            queries: None,
         });
         Ok(Buffer::from_raw(handle))
     }
@@ -823,17 +893,44 @@ impl Device {
     /// Destroys the buffer once the GPU has finished the work submitted so far. A stale or
     /// already destroyed handle logs one `InvalidHandle`.
     pub fn destroy_buffer(&self, buffer: Buffer) {
-        if self.shared.resources.write().buffers.retire(buffer.raw()) {
-            // On the retired list before its heap forgets it, so a heap destroyed meanwhile finds
-            // one or the other and never goes first.
-            self.retire(Retired::Buffer(buffer.raw()));
-            self.unplace(buffer.into());
-        } else {
+        if !self.retire_buffer(buffer) {
             self.shared.errors.report(
                 ValidationKind::InvalidHandle,
                 format!("destroy_buffer on stale handle {buffer:?}"),
             );
         }
+    }
+
+    /// Destroys a buffer, or a timestamp pool with its own; `false` for a stale handle.
+    pub(crate) fn retire_buffer(&self, buffer: Buffer) -> bool {
+        let live = self.shared.resources.write().buffers.retire(buffer.raw());
+        if live {
+            // On the retired list before its heap forgets it, so a heap destroyed meanwhile finds
+            // one or the other and never goes first.
+            self.retire(Retired::Buffer(buffer.raw()));
+            self.unplace(buffer.into());
+        }
+        live
+    }
+
+    /// Makes a live buffer that nothing uses yet a timestamp pool's, which owns `queries` from here.
+    pub(crate) fn attach_queries(&self, buffer: Buffer, queries: vk::QueryPool, slots: u32) {
+        let mut tables = self.shared.resources.write();
+        if let Some(entry) = tables.buffers.get_mut(buffer.raw()) {
+            entry.queries = Some((queries, slots));
+        }
+    }
+
+    /// A live timestamp pool's queries.
+    pub(crate) fn queries(&self, pool: TimestampPool) -> Option<Queries> {
+        let tables = self.tables();
+        let entry = tables.buffers.get(pool.raw())?;
+        let (raw, slots) = entry.queries?;
+        Some(Queries {
+            raw,
+            buffer: entry.raw,
+            slots,
+        })
     }
 
     pub fn buffer_desc(&self, buffer: Buffer) -> Option<BufferDesc> {
@@ -897,6 +994,18 @@ impl Device {
     /// Destroys the texture once the GPU has finished the work submitted so far. A stale or
     /// already destroyed handle logs one `InvalidHandle`.
     pub fn destroy_texture(&self, texture: Texture) {
+        let presented = self
+            .tables()
+            .textures
+            .get(texture.raw())
+            .is_some_and(|e| matches!(e.memory, Binding::Presented));
+        if presented {
+            self.shared.errors.report(
+                ValidationKind::InvalidHandle,
+                format!("destroy_texture on {texture:?}, a swapchain's image: present it"),
+            );
+            return;
+        }
         if self.shared.resources.write().textures.retire(texture.raw()) {
             // As in `destroy_buffer`: retired before its heap forgets it.
             self.retire(Retired::Texture(texture.raw()));
@@ -921,7 +1030,7 @@ impl Device {
     pub fn texture_is_dedicated(&self, texture: Texture) -> Option<bool> {
         match &self.tables().textures.get(texture.raw())?.memory {
             Binding::Owned(alloc) => Some(alloc.dedicated()),
-            Binding::Placed => None,
+            Binding::Placed | Binding::Presented => None,
         }
     }
 
@@ -1102,6 +1211,7 @@ impl Device {
                 memory: Binding::Placed,
                 last_use: AtomicU64::new(0),
                 pin: Pin::default(),
+                queries: None,
             })
         };
         let buffer = Buffer::from_raw(handle);
@@ -1502,7 +1612,7 @@ impl Device {
     pub(crate) fn destroyed_uses(&self, list: &crate::CommandList) -> DestroyedUses {
         let tables = self.tables();
         let mut out = DestroyedUses::default();
-        // The list's pins keep each entry in its slot, so one that is gone altogether cannot be;
+        // The list's pins keep each entry in its slot, so a buffer that is gone altogether cannot be;
         // it would be refused with the placed ones.
         for &h in &list.buffer_uses {
             if tables.buffers.get(h).is_none() {
@@ -1516,6 +1626,8 @@ impl Device {
             if tables.textures.get(h).is_none() {
                 match tables.textures.retired(h).map(|e| &e.memory) {
                     Some(Binding::Owned(_)) => out.any = true,
+                    // Its slot is under a newer handle once the image is acquired again.
+                    Some(Binding::Presented) | None => out.presented = Some(Texture::from_raw(h)),
                     _ => out.placed = Some(Texture::from_raw(h).into()),
                 }
             }
@@ -1571,9 +1683,8 @@ impl Device {
                     if let Some(entry) = tables.buffers.free(h) {
                         // SAFETY: the buffer was destroyed by the caller at serial <=
                         // `completed`, so every submit that could use it has finished, and its
-                        // handle no longer resolves, so nothing records it again
-                        // (VUID-vkDestroyBuffer-buffer-00922).
-                        unsafe { raw.destroy_buffer(entry.raw, None) };
+                        // handle no longer resolves, so nothing records it again.
+                        unsafe { entry.destroy_raw(raw) };
                         if let Binding::Owned(alloc) = entry.memory {
                             // SAFETY: its only resource was just destroyed, after its last use
                             // completed.
@@ -1647,7 +1758,7 @@ impl Device {
     pub(crate) fn buffer_memory(&self, buffer: Buffer) -> Option<(Option<u64>, u64)> {
         match &self.tables().buffers.get(buffer.raw())?.memory {
             Binding::Owned(alloc) => Some((alloc.block(), alloc.offset)),
-            Binding::Placed => None,
+            Binding::Placed | Binding::Presented => None,
         }
     }
 }

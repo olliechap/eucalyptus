@@ -3,11 +3,18 @@
 
 use std::path::PathBuf;
 
+use crate::target::*;
 use euc_diagnostics::{CrashKind, CrashReport};
-use euc_rhi::*;
 
-fn device() -> Option<Device> {
-    Device::headless_for_test()
+/// The API these run on. The Vulkan backend's suite includes this file, and its own `target` is
+/// then the one they see (RHI-12c).
+#[allow(unused_imports, dead_code)]
+mod target {
+    pub use euc_rhi::*;
+
+    pub fn device() -> Option<Device> {
+        Device::headless_for_test()
+    }
 }
 
 fn temp(name: &str) -> PathBuf {
@@ -129,8 +136,19 @@ fn a_loss_with_work_in_flight_names_the_running_passes() {
     let info = device.lost_info().expect("lost");
     assert_eq!(info.completed_serial, done);
     assert_eq!(info.submitted_serial, pending);
-    assert_eq!(info.last_finished_pass.as_deref(), Some("early.0"));
-    assert_eq!(info.last_started_pass.as_deref(), Some("late.0"));
+    // A backend whose GPU marks its passes may have seen it past some of them.
+    let (finished, unfinished): (Vec<&LostPass>, Vec<&LostPass>) = info
+        .in_flight_passes
+        .iter()
+        .partition(|pass| pass.progress == PassProgress::Finished);
+    assert_eq!(
+        info.last_finished_pass.as_deref(),
+        Some(finished.last().map_or("early.0", |pass| &pass.name))
+    );
+    assert_eq!(
+        info.last_started_pass.as_deref(),
+        unfinished.first().map(|pass| pass.name.as_str())
+    );
     let names: Vec<&str> = info
         .in_flight_passes
         .iter()
@@ -147,7 +165,7 @@ fn a_new_device_after_loss_works() {
     submit(&device, "before", 1);
     device.simulate_loss("reset");
     drop(device);
-    let device = Device::headless_for_test().expect("recreated");
+    let device = self::device().expect("recreated");
     assert!(!device.is_lost());
     let target = buffer(&device, "again");
     device.write_buffer(target, 0, &[7; 16]).unwrap();
