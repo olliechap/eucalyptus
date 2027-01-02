@@ -33,6 +33,8 @@ let navmesh = bake_level(&input, WorldPos::ORIGIN, &AgentProfile::human(), &NavB
 | What stands still and may fall (trees, rocks, posts) | `NavInput::obstacles`, for every bake. No automatic link crosses them. In a `TileCache`, `baked_obstacle(i)` is the id to remove. For a forest, see [Keep characters off the trees](ground-3d.md#keep-characters-off-the-trees) |
 | A world that streams in cells | `euc_nav_world` |
 
+- Agents go round ground that costs more, except where the way over it costs less. At a cost of 5, one metre of mud is
+  worth a way round of five.
 - With `PhysicsSource`, a tree is solid in physics already: use either that or an obstacle, not both. Only an obstacle
   can fall.
 - A tile of the default size takes 5 to 12 ms to build again, so give `TileCache::rebuild` jobs, or bake smaller tiles

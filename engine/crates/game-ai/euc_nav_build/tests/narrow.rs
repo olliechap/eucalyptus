@@ -428,6 +428,288 @@ fn a_cut_keeps_off_dear_ground() {
     assert!(longest >= 4, "{longest}");
 }
 
+/// Mud costs five times as much as the rest.
+fn mud_costs() -> QueryFilter {
+    QueryFilter::default().with_area_cost(AreaId(3), 5.0)
+}
+
+/// A bare floor `side` metres square with `mud` on it, each from its least to its greatest x and z.
+fn muddy(side: f32, tile_size_m: f32, mud: &[[f32; 4]]) -> NavMesh {
+    let mut input = NavInput::default();
+    input.geometry.add_floor(0.0, 0.0, side, side, 0.0);
+    for [x0, z0, x1, z1] in mud {
+        input.volumes.push(AreaVolume {
+            min: v(*x0, -1.0, *z0),
+            max: v(*x1, 1.0, *z1),
+            area: AreaId(3),
+        });
+    }
+    let config = NavBuildConfig {
+        tile_size_m,
+        ..NavBuildConfig::default()
+    };
+    bake_level(&input, WorldPos::ORIGIN, &AgentProfile::default(), &config)
+        .unwrap()
+        .into_mesh()
+        .unwrap()
+}
+
+/// What the ground at `p` costs, the cheapest within 0.1 m: a way round mud runs along its edge.
+fn ground(mesh: &NavMesh, filter: &QueryFilter, p: WorldPos) -> f64 {
+    let costs = [(0.0, 0.0), (0.1, 0.0), (-0.1, 0.0), (0.0, 0.1), (0.0, -0.1)].map(|(x, z)| {
+        let (near, size) = (p.offset(v(x, 0.0, z)), v(0.01, 0.6, 0.01));
+        mesh.nearest_poly(L, near, size, filter)
+            .map_or(f32::MAX, |(poly, _)| filter.cost(mesh.area_at(poly)))
+    });
+    f64::from(costs.into_iter().fold(f32::MAX, f32::min))
+}
+
+/// An agent goes round the mud that its search went round, though nothing blocks the straight line
+/// (NAV-33). So do the followers of a shared field, who take a line to their goal at sight.
+#[test]
+fn a_short_cut_keeps_off_dear_ground() {
+    let filter = mud_costs();
+    for (tile, mud) in [
+        (16.0, [10.0, -1.0, 22.0, 10.0]),
+        (16.0, [8.0, -1.0, 26.0, 20.0]),
+        (32.0, [10.0, -1.0, 22.0, 20.0]),
+    ] {
+        let mesh = muddy(32.0, tile, &[mud]);
+        // A follower that grazes the mud of one large tile is led on through it (NAV-35).
+        let many: &[i32] = if tile < 32.0 { &[1, 40] } else { &[1] };
+        for many in many.iter().copied() {
+            let mut walk = Walk::new();
+            let params = CrowdAgentParams {
+                filter,
+                // Forty who keep clear of each other push each other into the mud at its corner.
+                lod: CrowdLod::None,
+                ..CrowdAgentParams::default()
+            };
+            let ids: Vec<_> = (0..many)
+                .map(|n| {
+                    let at = wp(2.0 + f64::from(n % 5), 2.0 + f64::from(n / 5));
+                    let id = walk.crowd.add_agent(&mesh, at, params).unwrap();
+                    let to = MoveTarget::Point(wp(29.0, 6.0));
+                    walk.crowd.set_target(id, to).unwrap();
+                    id
+                })
+                .collect();
+            let mut deepest = 0.0f64;
+            for _ in 0..2_400 {
+                walk.step(&mesh, DT);
+                for id in &ids {
+                    let at = walk.at(*id).0;
+                    let [x0, _, x1, z1] = mud.map(f64::from);
+                    deepest = deepest.max((at.x - x0).min(x1 - at.x).min(z1 - at.z));
+                }
+            }
+            println!("{tile} {mud:?} {many}: {deepest:.2} m");
+            let there = ids.iter().filter(|id| walk.at(**id).0.x > 26.5).count();
+            assert_eq!(there, ids.len(), "{tile} {mud:?} {many}");
+            assert!(deepest < 0.8, "{tile} {mud:?} {many}: {deepest} m into it");
+        }
+    }
+}
+
+/// What the walk of an agent of a crowd costs, and what its search found. It has to arrive.
+fn walked_and_planned(
+    mesh: &NavMesh,
+    filter: &QueryFilter,
+    (from, to): (WorldPos, WorldPos),
+    speed: f32,
+) -> (f64, f64) {
+    let plan = mesh.find_path(L, from, to, NEAR, filter).unwrap();
+    let mut planned = 0.0;
+    for pair in plan.waypoints().windows(2) {
+        let way = pair[1].pos.relative_to(pair[0].pos);
+        for part in 0..40 {
+            let at = pair[0].pos.offset(way * ((part as f32 + 0.5) / 40.0));
+            planned += f64::from(way.length()) / 40.0 * ground(mesh, filter, at);
+        }
+    }
+
+    let mut walk = Walk::new();
+    let params = CrowdAgentParams {
+        filter: *filter,
+        max_speed_mps: speed,
+        ..CrowdAgentParams::default()
+    };
+    let id = walk.crowd.add_agent(mesh, from, params).unwrap();
+    walk.crowd.set_target(id, MoveTarget::Point(to)).unwrap();
+    let (mut walked, mut at) = (0.0, from);
+    for _ in 0..(6_300.0 / speed) as usize {
+        walk.step(mesh, DT);
+        let now = walk.at(id);
+        walked += now.distance(at) * ground(mesh, filter, now);
+        at = now;
+        if let Some(way) = walk.crowd.agent(id).unwrap().corridor() {
+            let (now, then) = (way.polys().len(), plan.polys().len());
+            assert!(
+                now <= then + 6,
+                "{from:?} to {to:?}: {now} polygons of {then}"
+            );
+        }
+    }
+    let left = at.distance(to);
+    assert!(
+        left < 1.0,
+        "{from:?} to {to:?}, {speed} m/s: stands at {at:?}"
+    );
+    (walked, planned)
+}
+
+/// On floors with mud all over, an agent's walk costs what its search found, and everyone arrives
+/// (NAV-33). It may pay a little for a corner that it takes too wide. Slow agents graze the mud's edge the
+/// most, and some stood still at it for ever.
+#[test]
+fn a_walk_costs_what_its_plan_does() {
+    let filter = mud_costs();
+    let mut rng = Rng::stream(5, StreamId::from_name("mud"));
+    let (mut walks, mut dear, mut sum) = (0usize, 0, 0.0);
+    for map in 0..12 {
+        let mud: [[f32; 4]; 8] = std::array::from_fn(|_| {
+            let (x, z) = (rng.f32() * 40.0, rng.f32() * 40.0);
+            [x, z, x + 3.0 + rng.f32() * 12.0, z + 3.0 + rng.f32() * 12.0]
+        });
+        let mesh = muddy(48.0, [16.0, 48.0][map % 2], &mud);
+        for _ in 0..12 {
+            let mut spot = || {
+                mesh.random_point(L, wp(24.0, 24.0), 60.0, &filter, &mut rng)
+                    .unwrap()
+                    .1
+            };
+            let (from, to) = (spot(), spot());
+            if from.distance(to) < 8.0 {
+                continue;
+            }
+            let speed = [3.5, 1.5][walks % 2];
+            let (walked, planned) = walked_and_planned(&mesh, &filter, (from, to), speed);
+            walks += 1;
+            sum += walked / planned;
+            if walked > 1.15 * planned {
+                dear += 1;
+                println!("map {map}: {:.2}, {from:?} to {to:?}", walked / planned);
+            }
+            assert!(walked < 2.0 * planned, "map {map}: {from:?} to {to:?}");
+        }
+    }
+    let mean = sum / walks as f64;
+    println!("{walks} walks, {dear} dear, {mean:.3} of the plan");
+    assert!(walks > 100);
+    assert!(dear * 30 <= walks, "{dear} of {walks}");
+    assert!(mean <= 1.0, "{mean}");
+}
+
+/// A short cut over dear ground is taken where it costs less than the way round, and only there.
+#[test]
+fn a_short_cut_over_dear_ground_is_taken_where_it_pays() {
+    let mesh = muddy(32.0, 32.0, &[[10.0, -1.0, 22.0, 10.0]]);
+    let (from, to) = (wp(9.0, 3.0), wp(23.0, 3.0));
+    for (cost, corners) in [(5.0, 3), (1.2, 1)] {
+        let mut way = mesh.find_path(L, from, to, NEAR, &mud_costs()).unwrap();
+        assert_eq!(way.corners(&mesh, 9).len(), 3);
+        let filter = QueryFilter::default().with_area_cost(AreaId(3), cost);
+        way.optimise_visibility(&mesh, to, &filter);
+        assert_eq!(way.corners(&mesh, 9).len(), corners, "{cost}");
+    }
+}
+
+/// An agent whose goal lies in mud grazes that mud where its way still runs along the edge. It is on the
+/// goal's own polygon then, and goes on along the edge all the same (NAV-33).
+#[test]
+fn grazing_the_mud_of_the_goal_does_not_lead_through_it() {
+    let filter = mud_costs();
+    for (tile, mud, way) in [
+        (
+            48.0,
+            [[28.3, 4.8, 40.4, 12.8], [18.5, 12.6, 23.4, 20.0]],
+            (wp(29.1627, 21.55), wp(34.7349, 4.8073)),
+        ),
+        (
+            16.0,
+            [[21.9, 21.0, 28.3, 28.4], [9.7, 19.8, 22.0, 25.8]],
+            (wp(8.4444, 27.1106), wp(27.1916, 21.8743)),
+        ),
+    ] {
+        let mesh = muddy(48.0, tile, &mud);
+        let (walked, planned) = walked_and_planned(&mesh, &filter, way, 1.5);
+        assert!(walked < 1.1 * planned, "{tile}: {walked} for {planned}");
+    }
+}
+
+/// Where the mud holds the start of a link, the agent goes round it, keeps the link in its direction
+/// while it walks in the mud, and takes it.
+#[test]
+fn a_way_round_mud_keeps_its_link() {
+    let filter = mud_costs();
+    let mut input = NavInput::default();
+    input.geometry.add_floor(0.0, 0.0, 48.0, 48.0, 0.0);
+    input.geometry.add_floor(50.0, 16.0, 60.0, 26.0, 0.0);
+    for [x0, z0, x1, z1] in [[21.9, 21.0, 28.3, 28.4], [9.7, 19.8, 22.0, 25.8]] {
+        input.volumes.push(AreaVolume {
+            min: v(x0, -1.0, z0),
+            max: v(x1, 1.0, z1),
+            area: AreaId(3),
+        });
+    }
+    let config = NavBuildConfig {
+        tile_size_m: 16.0,
+        ..NavBuildConfig::default()
+    };
+    let (edge, island) = (wp(27.1916, 21.8743), wp(55.0, 20.0));
+    for backwards in [false, true] {
+        let mut mesh = bake_level(&input, WorldPos::ORIGIN, &AgentProfile::default(), &config)
+            .unwrap()
+            .into_mesh()
+            .unwrap();
+        let (a, b) = if backwards {
+            (island, edge)
+        } else {
+            (edge, island)
+        };
+        let id = mesh
+            .add_link(L, NavLink::new(NavLinkKind::Jump, a, b, true))
+            .unwrap();
+
+        let mut walk = Walk::new();
+        let params = CrowdAgentParams {
+            filter,
+            max_speed_mps: 1.5,
+            ..CrowdAgentParams::default()
+        };
+        let agent = walk
+            .crowd
+            .add_agent(&mesh, wp(8.4444, 27.1106), params)
+            .unwrap();
+        let goal = wp(57.0, 20.0);
+        walk.crowd
+            .set_target(agent, MoveTarget::Point(goal))
+            .unwrap();
+        let (mut grazed, mut cost, mut at) = (false, 0.0, walk.at(agent));
+        for _ in 0..3_600 {
+            walk.step(&mesh, DT);
+            let now = walk.at(agent);
+            if now.0.x < 27.0 {
+                cost += now.distance(at) * ground(&mesh, &filter, now);
+                if let Some(way) = walk.crowd.agent(agent).unwrap().corridor() {
+                    grazed |= mesh.area_at(way.polys()[0]) == AreaId(3);
+                    let link = way.steps().iter().find_map(|s| match s {
+                        CorridorStep::Link { link, reverse } => Some((*link, *reverse)),
+                        CorridorStep::Portal => None,
+                    });
+                    assert_eq!(link, Some((id, backwards)));
+                }
+            }
+            at = now;
+        }
+        println!("{backwards}: {cost}");
+        assert!(grazed, "it never touched the mud");
+        // 13.3 m beside the mud and 6.8 m in it.
+        assert!(cost < 49.0, "{cost}");
+        assert!(at.distance(goal) < 1.0, "{at:?}");
+    }
+}
+
 /// What is left of each agent's own way never grows.
 #[test]
 fn many_ways_only_get_shorter() {
