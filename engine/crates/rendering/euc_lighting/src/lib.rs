@@ -72,8 +72,8 @@ pub use card_capture_gpu::{
 pub use cluster::{assign_lights, ClusterConfig, ClusterGrid, ClusterView};
 pub use components::{
     AreaLight, AreaShape, CelestialBody, DirectionalLight, EmissiveMeshLight, LightCommon,
-    LightDesc, LightImportance, LightKind, LightMobility, PointLight, ShadowBias, SkyLight,
-    SpotLight,
+    LightDesc, LightImportance, LightKind, LightMobility, LightPlace, PointLight, ShadowBias,
+    SkyLight, SpotLight,
 };
 pub use emitters::{EmitterId, EmitterMesh, EmitterPart};
 pub use feature::{
@@ -86,8 +86,8 @@ pub use lights::{GpuLight, LightKey, LightList};
 pub use mesh_cards::{CardAxis, MeshCard, MeshCards};
 pub use mesh_sdf::MeshSdf;
 pub use probe_pages::{
-    PageTable, PagedCell, PagedProbes, PagedRoom, ProbeCellDesc, ProbeOpening, ProbePageStats,
-    ProbeRoomDesc,
+    PageTable, PagedCell, PagedProbes, PagedRoom, PlacedLight, ProbeCellDesc, ProbeOpening,
+    ProbePageStats, ProbeRoomDesc,
 };
 pub use probes::{bake_probes, specular_bands, ProbeBakeDesc, ProbeVolume, ShL2};
 pub use radiance_cache::{

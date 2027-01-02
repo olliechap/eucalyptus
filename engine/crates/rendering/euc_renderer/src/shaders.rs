@@ -2034,9 +2034,14 @@ fn fwd_paged_sh(p: vec3<f32>) -> array<vec4<f32>, 9> {
     }
     return light;
 }
+// What a page without a channel for a light says of it: these shaders ask for the sun alone, which such
+// a page sees whole. Lighting's resolve has more to say of a lamp (LGT-73).
+fn fwd_channel_missing(page: u32, code: u32) -> f32 {
+    return 1.0;
+}
 // The static visibility at q of the light whose channel code is `code`, read from the page `own` and
-// those it blends with at a border; -1 where no page covers q. A page without a channel for the light
-// sees it whole. So does one that has it and no valid probe near q, unless `known`: then it does not
+// those it blends with at a border; -1 where no page covers q. Of a light that a page has no channel
+// for it says channel_missing. So does one that has it and no valid probe near q, unless `known`: then it does not
 // count.
 fn fwd_pages_visibility(q: vec3<f32>, own: u32, code: u32, known: bool) -> f32 {
     if (own == FWD_NO_PAGE) {
@@ -2057,7 +2062,7 @@ fn fwd_pages_visibility(q: vec3<f32>, own: u32, code: u32, known: bool) -> f32 {
                 channel = c;
             }
         }
-        var v = 1.0;
+        var v = fwd_channel_missing(page, code);
         if (channel < 4u) {
             let g = fwd_page_coord(page, q);
             var sum = 0.0;

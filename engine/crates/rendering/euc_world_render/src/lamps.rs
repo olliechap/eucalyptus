@@ -11,14 +11,15 @@
 //!
 //! A lamp ends where it gives half a lux, from 1 m to 64 m away; the bake has no end. It comes and
 //! goes in one step. Every lamp may cast shadows, and `r.shadow.max_local_lights` picks those that
-//! do; one without a shadow map shines through walls (LGT-73).
+//! do; one without a map is stopped by what the baked probes know of it, and else by the walls of its room
+//! (LGT-73).
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use euc_ecs::World;
 use euc_lighting::units::point_intensity_cd;
-use euc_lighting::{BakedChannelLight, LightDesc, LightKey, LightingHandle};
+use euc_lighting::{BakedChannelLight, LightDesc, LightKey, LightPlace, LightingHandle};
 use euc_math::WorldPos;
 use euc_world::{
     room_of, CellId, CellPayloadKind, CellState, DataLayerId, InteriorId, StaticLight,
@@ -80,11 +81,12 @@ fn range_m(lumens: f32) -> f32 {
 
 /// The run-time light of a listed point lamp. Its range does not move with the scale, so a flicker
 /// does not make the edge of its light pulse.
-fn desc(light: &StaticLight, scale: f32) -> LightDesc {
+fn desc(light: &StaticLight, room: Option<InteriorId>, scale: f32) -> LightDesc {
     let mut desc = LightDesc::point(light.position, light.intensity, range_m(light.intensity))
         .with_shadows(true);
     desc.color = light.color;
     desc.intensity *= scale;
+    desc.place = room.map_or(LightPlace::Outside, |id| LightPlace::Room(id.0.into()));
     desc
 }
 
@@ -202,7 +204,7 @@ impl WorldLamps {
                 };
                 if lamp.live && scale > 0.0 {
                     if lamp.set != Some(scale) || lighting.light(lamp.key).is_none() {
-                        lighting.set_light(lamp.key, desc(&lamp.light, scale));
+                        lighting.set_light(lamp.key, desc(&lamp.light, lamp.room, scale));
                         lamp.set = Some(scale);
                     }
                 } else if lamp.set.take().is_some() {

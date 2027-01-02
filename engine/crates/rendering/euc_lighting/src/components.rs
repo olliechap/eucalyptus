@@ -336,9 +336,28 @@ pub struct LightDesc {
     /// Area kinds only: the emitter is drawn (an emissive-mesh part), so GI, reflections and
     /// bakes leave its emission out and do not count its light twice.
     pub emitter_drawn: bool,
+    /// Where a point light hangs (LGT-73).
+    pub place: LightPlace,
+}
+
+/// Where a light hangs. A point light that casts shadows, whose place is known and that has no shadow
+/// map in a view lights only its own place there, but for what the baked probes know of it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum LightPlace {
+    #[default]
+    Unknown,
+    Outside,
+    /// In a room, by the key of [`crate::LightingHandle::set_probe_room`].
+    Room(u64),
 }
 
 impl LightDesc {
+    /// The light hangs in this place ([`LightPlace`]).
+    pub fn with_place(mut self, place: LightPlace) -> Self {
+        self.place = place;
+        self
+    }
+
     /// A white point light of `lumens` that fades out at `range_m`.
     pub fn point(position: WorldPos, lumens: f32, range_m: f32) -> Self {
         Self {
@@ -355,6 +374,7 @@ impl LightDesc {
             importance: LightImportance::Normal,
             two_sided: false,
             emitter_drawn: false,
+            place: LightPlace::Unknown,
         }
     }
 
