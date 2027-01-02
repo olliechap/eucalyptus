@@ -153,8 +153,11 @@ if let Some(lamp) = lamps.nearest(hit, 0.5) {
   the bake gave it one of that room's few places for shadows.
 - A lamp that you set yourself shines through walls too when it has no shadow map. To stop it, say where it hangs:
   `.with_place(LightPlace::Room(room.0.into()))`, or `LightPlace::Outside`.
-- A wall or a table of the world file stops a lamp's light only with `flags: 1` on its object; without it nothing of
-  it casts a shadow while the game runs, though the bake counts it.
+- Every object of the world file casts a shadow. `flags: 0` on one turns that off while the game runs, and lamps and the
+  sun then shine through it, though the bake still counts it. A world cooked before this was the default has to be
+  cooked again. `flags` is a word of bits, and a value of your own replaces the 1 that is the shadow: for 4 write
+  `flags: 5`. Flat ground with nothing below it throws no shadow that shows, so `flags: 0` on its tiles saves the time
+  of drawing them into the shadow maps.
 - A lamp's light ends where it gives half a lux: 11 m for 800 lumens, 64 m at most.
 - Save where a lamp hangs and not its `LampId`, which changes when the world is cooked with other lamps.
 
@@ -178,6 +181,31 @@ answer.
 - A door is baked open unless it is a static mesh of the world, so behind a closed one stays the light that came in.
 - Baked by an older engine, a room takes the light of the outdoor probes round it, and daylight shows along its
   walls. Bake again.
+
+### Give walls and floors a lightmap
+
+Probes stand half a metre or more apart, so they miss light that changes over a shorter distance: the floor and the
+wall close to a piece of furniture, and its own sides. A lightmap holds baked light on the surface itself. In the
+middle of a small, evenly lit room it looks no better than the probes, and it costs a longer bake, a larger world and
+one more pass for each view. Ask for one in the source's `.meta`, among its importer's settings:
+
+```ron
+importer: (name: "gltf", version: 4, settings: { "lightmap_uvs": true })
+```
+
+`true` is for 4 texels a metre; a number from 0.25 to 64 is for that many. Then run `world hlod --out` and
+`light bake --list`, in that order, as after any change of the setting. `light bake` says how many objects of each cell
+and room have a lightmap and how large it is.
+
+- Ask for it on walls, floors, ceilings and large things that stand still. Leave small, thin and many-leaved things to
+  the probes: cut into many pieces they cost vertices and room in the lightmap, and look no better.
+- Model a wall in its own size. A cube that the world stretches into a wall has coarser light on its large side.
+- A mesh with a second UV set of its own keeps it, and that is its lightmap's.
+- Under `r.shadow.method` `baked` a lamp's shadows on such a surface are as coarse as its lightmap. `cascaded` keeps
+  them sharp.
+- Spots that look cloudy are the bake's noise, in lightmaps and probes alike. The `light_bake` tool's `quality` `high`
+  lowers it. For probes alone, raise `r.gi.bake_rays_per_probe`.
+- Corners that look too dark or too wide are texels that are too large. Ask for more texels a metre there.
 
 ## Leaves and other thin things
 

@@ -435,6 +435,123 @@ fn a_room_is_baked_with_its_cells() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// LGT-71: an OBJ without a second UV set whose `.meta` asks for lightmap UVs has a lightmap after
+/// the two commands, with no other step, and its rect is no smaller than half of what its UVs were
+/// laid out for. Without the setting the command says which setting is missing.
+#[test]
+fn a_source_that_asks_for_lightmap_uvs_has_a_lightmap() {
+    use euc_reflect::settings::SettingValue;
+    let root = scratch("uvs");
+    let content = root.join("content");
+    std::fs::create_dir_all(&content).unwrap();
+    std::fs::create_dir_all(root.join("config")).unwrap();
+    std::fs::write(root.join("config/lighting-gi.ron"), QUICK).unwrap();
+    let mut obj = String::from("o block\n");
+    for k in 0..8 {
+        let [x, y, z] = [0, 1, 2].map(|a| k >> a & 1);
+        obj.push_str(&format!("v {x} {y} {z}\n"));
+    }
+    for face in [
+        "1 3 4 2", "5 6 8 7", "1 2 6 5", "3 7 8 4", "1 5 7 3", "2 4 8 6",
+    ] {
+        obj.push_str(&format!("f {face}\n"));
+    }
+    std::fs::write(content.join("block.obj"), obj).unwrap();
+    let low = cell(8)
+        .bounds(&GridDesc::new(16.0, 3, 5, 64.0).unwrap())
+        .min
+        .0;
+    let object = |guid: u32, x: f64, y: f64| {
+        format!(
+            "(guid: {guid}, cell: (0, 8, 8, 0), mesh: \"block.obj\", \
+             position: ({:?}, {y:?}, {:?}), scale: (2.0, 1.0, 2.0))",
+            low.x + x,
+            low.z + 6.0
+        )
+    };
+    let world = format!(
+        "(world: \"{:x}\", grid: (leaf_size_m: 16.0, levels: 3, size_log2: 5, \
+         slab_height_m: 64.0), objects: [{}, {}])",
+        WORLD.0,
+        object(1, 3.0, 0.0),
+        object(2, 8.0, 0.0),
+    );
+    std::fs::write(root.join("world.ron"), world).unwrap();
+    std::fs::write(root.join("bake.ron"), BAKE).unwrap();
+    let meta = |texels_per_m: Option<i64>| {
+        let (_, name, version) = euc_asset_pipeline::importer_for("block.obj").unwrap();
+        let mut importer = euc_asset_db::ImporterMeta {
+            name: name.into(),
+            version,
+            ..Default::default()
+        };
+        if let Some(n) = texels_per_m {
+            let value = SettingValue::Int(n);
+            importer.settings.insert("lightmap_uvs".into(), value);
+        }
+        euc_asset_db::MetaFile::new(AssetId(0x71), euc_asset_db::types::SCENE, importer)
+            .write(&content.join("block.obj.meta"))
+            .unwrap();
+    };
+    let call = |out: &str| {
+        let cooked = root.join("cooked");
+        euc_world_cook::cook_world_hlod(
+            &root,
+            &content,
+            &root.join("world.ron"),
+            Some(&cooked),
+            &euc_world_cook::HlodSettings::default(),
+        )
+        .unwrap();
+        let path = |p: PathBuf| p.display().to_string();
+        let (world, bake) = (path(cooked), path(root.join("bake.ron")));
+        let (project, out_dir) = (path(root.clone()), path(root.join(out)));
+        let (ok, text, err) = run(&[
+            "bake",
+            "--world",
+            &world,
+            "--bake",
+            &bake,
+            "--project",
+            &project,
+            "--out",
+            &out_dir,
+        ]);
+        assert!(ok, "{text}{err}");
+        (text, listing(&root.join(out)))
+    };
+    meta(Some(64));
+    let (text, first) = call("out1");
+    assert!(text.contains("lightmap: 2 objects, "), "{text}");
+    assert!(!text.contains("lightmap_uvs"), "{text}");
+    let bits = cell(8).to_bits();
+    let map = &first[&format!("{bits:016x}.0.lightmap")];
+    let map = euc_lighting::Lightmap::decode(map).unwrap();
+    assert_eq!(map.rects.len(), 2);
+    // The bake's own density, a texel a metre, asks for a few; the layout's side holds it up.
+    let (source, asset) = (AssetId(0x71), "mesh/block");
+    let mesh = listing(&root.join("cooked"))
+        .into_iter()
+        .find(|(name, _)| name.starts_with(&format!("{:032x}", AssetId::derive(source, asset).0)))
+        .expect("the mesh in the world's folder")
+        .1;
+    let laid_out = euc_asset_pipeline::decode_cooked_mesh(&mesh).unwrap();
+    assert!(laid_out.lightmap_resolution >= 64);
+    for [_, _, side] in &map.rects {
+        assert!(2 * side >= laid_out.lightmap_resolution, "{side}");
+    }
+    let (text, second) = call("out2");
+    let total = text.lines().last().unwrap();
+    assert!(total.contains(", 0 baked"), "{text}");
+    assert_eq!(first, second);
+
+    meta(None);
+    let (text, bare) = call("out3");
+    assert!(text.contains("`lightmap_uvs: true`"), "{text}");
+    assert!(!bare.keys().any(|k| k.ends_with(".lightmap")));
+    let _ = std::fs::remove_dir_all(root);
+}
+
 #[test]
 fn bad_input_is_refused() {
     let root = scratch("bad");

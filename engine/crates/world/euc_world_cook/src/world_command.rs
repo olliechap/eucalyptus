@@ -14,7 +14,7 @@
 //!         (guid: 1, cell: (0, 512, 512, 0), mesh: "props/box.obj",
 //!          position: (10.0, 0.0, 10.0)),     // rotation, scale, materials, impostor optional
 //!         (guid: 2, cell: (0, 512, 512, 0), mesh: "props/box.obj", layer: Some(3),
-//!          position: (20.0, 0.0, 10.0), flags: 1),
+//!          position: (20.0, 0.0, 10.0), flags: 0),    // casts no shadow
 //!     ],
 //! )
 //! ```
@@ -42,7 +42,9 @@
 //!
 //! Every object is a static mesh (WPART-35): the command writes each cell's and data layer's
 //! `static_meshes` payload ([`crate::build_static_meshes`]), drawn with the object's first
-//! material and its `flags`, the renderer's instance flags (none when left out). Only base
+//! material and its `flags`, the renderer's instance flags: 1, it casts a shadow, when left out,
+//! and 0 turns that off (WPART-51). A value of your own replaces the 1: `flags: 5` is 4 and the
+//! shadow. The light bake counts an object either way. Only base
 //! objects feed the HLOD: a layer's objects come and go with the layer, and a proxy would draw
 //! them while it is off. With `--out` it writes the payloads and the world manifest, which
 //! lists them beside the proxies.
@@ -395,7 +397,7 @@ struct ObjectFile {
     #[serde(default)]
     layer: Option<u32>,
     /// The renderer's instance flags for its static mesh.
-    #[serde(default)]
+    #[serde(default = "casts_shadow")]
     flags: u32,
     /// Whether its mesh's cooked collider, if it has one, is in the world.
     #[serde(default = "yes")]
@@ -461,6 +463,11 @@ impl ObjectFile {
             z + f64::from(turned.z),
         ))
     }
+}
+
+/// The renderer's `FLAG_CAST_SHADOW`: what the bake counts is to stop light while the game runs too.
+fn casts_shadow() -> u32 {
+    1
 }
 
 fn yes() -> bool {

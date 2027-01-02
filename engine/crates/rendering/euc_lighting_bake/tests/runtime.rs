@@ -58,14 +58,18 @@ fn bake() -> Baked {
     let floor = scene.material(BakeMaterial::diffuse([0.5; 3]));
     let solid = scene.material(BakeMaterial::diffuse([0.5; 3]).solid());
     scene.cuboid(BOX_LO, BOX_HI, solid);
+    bake_receiver(scene, &LightmapMesh::grid([4.0, 4.0], 4), floor)
+}
+
+/// `scene` with `mesh` of `material` in it, baked with that mesh as the one receiver.
+fn bake_receiver(mut scene: BakeScene, mesh: &LightmapMesh, material: u32) -> Baked {
     let settings = LightmapSettings::new().with_density(8.0).with_samples(256);
-    let grid = LightmapMesh::grid([4.0, 4.0], 4);
-    let uvs = generate_lightmap_uvs(&grid, &settings.uv_settings()).unwrap();
+    let uvs = generate_lightmap_uvs(mesh, &settings.uv_settings()).unwrap();
     let receivers = LightmapReceivers {
-        meshes: vec![uvs.apply(&grid)],
+        meshes: vec![uvs.apply(mesh)],
         instances: vec![LightmapInstance::at(0, [0.0; 3])],
     };
-    receivers.add_to_scene(&mut scene, &[floor]).unwrap();
+    receivers.add_to_scene(&mut scene, &[material]).unwrap();
     let baked = bake_lightmap(&scene, &receivers, &settings).unwrap();
     Baked {
         receivers,
@@ -180,12 +184,15 @@ struct Content {
     floor_normal: [f32; 3],
     /// A dynamic block on the floor, in no lightmap.
     dynamic_block: bool,
+    /// The receiver turned inside out by its scale, about the plane x = 2.
+    mirrored: bool,
 }
 
 const PLAIN: Content = Content {
     lightmapped: true,
     floor_normal: [0.0, 1.0, 0.0],
     dynamic_block: false,
+    mirrored: false,
 };
 
 fn spawn(r: &mut Renderer, device: &Device, mesh: &MeshData, at: Vec3, scale: Vec3) -> InstanceId {
@@ -235,7 +242,11 @@ impl Rig {
         floor.normals = vec![content.floor_normal; lm.positions.len()];
         floor.uvs = vec![[0.0; 2]; lm.positions.len()];
         floor.uv1 = lm.uvs.clone().unwrap();
-        let floor = spawn(&mut r, &device, &floor, Vec3::ZERO, Vec3::ONE);
+        let (at, scale) = match content.mirrored {
+            true => (Vec3::new(4.0, 0.0, 0.0), Vec3::new(-1.0, 1.0, 1.0)),
+            false => (Vec3::ZERO, Vec3::ONE),
+        };
+        let floor = spawn(&mut r, &device, &floor, at, scale);
         let cube = MeshData::cube(0.5);
         let box_at = Vec3::new(2.0, 0.5, 2.0);
         let solid = spawn(&mut r, &device, &cube, box_at, Vec3::ONE);
@@ -404,6 +415,52 @@ fn gpu_lightmap_irradiance_and_mask_match_the_cpu_bake() {
         m_mean < 0.01 && m_worst < 0.05,
         "mask: mean {m_mean}, worst {m_worst}"
     );
+}
+
+/// A piece of a wall with its two ends against the next pieces, whose texels are black there. The
+/// ends are turned away from the camera, and at the piece's edges the depth bias lets them through:
+/// the faces seen go over them, so no dark line shows where two pieces meet (LGT-71).
+#[test]
+fn the_ends_of_a_wall_piece_draw_no_line_at_its_edges() {
+    let mut scene = BakeScene::default().with_sky([SKY; 3]);
+    scene.points.push(BakePoint {
+        position: LAMP,
+        intensity: [LAMP_CD; 3],
+    });
+    let solid = scene.material(BakeMaterial::diffuse([0.5; 3]).solid());
+    for (lo, hi) in [(0.0, 1.5), (2.5, 4.0)] {
+        scene.cuboid([lo, 2.0, 1.0], [hi, 3.0, 3.0], solid);
+    }
+    let cube = MeshData::cube(0.5);
+    let at = |p: &[f32; 3]| [2.0 + p[0], 2.5 + p[1], 2.0 + 2.0 * p[2]];
+    // The ends last, so that nothing but the order of the two draws puts them under the rest.
+    let x = |i: &u32| cube.positions[*i as usize][0];
+    let (ends, rest): (Vec<[u32; 3]>, Vec<[u32; 3]>) =
+        (cube.indices.as_chunks::<3>().0.iter()).partition(|t| t.iter().all(|i| x(i) == x(&t[0])));
+    let piece = LightmapMesh::new(
+        cube.positions.iter().map(at).collect(),
+        [rest, ends].concat().concat(),
+    );
+    let b = bake_receiver(scene, &piece, solid);
+    for mirrored in [false, true] {
+        let content = Content { mirrored, ..PLAIN };
+        let settings = settings(GiMethod::Baked, ShadowMethod::Cascaded);
+        let Some(mut rig) = Rig::new(&b, settings, content) else {
+            return;
+        };
+        rig.render();
+        let lit: Vec<f32> = (rig.texels().iter().filter(|t| t.lightmap == Some(0)))
+            .map(|t| t.irradiance[1])
+            .collect();
+        let most = lit.iter().fold(0.0f32, |a, b| a.max(*b));
+        let least = lit.iter().fold(f32::MAX, |a, b| a.min(*b));
+        eprintln!(
+            "mirrored {mirrored}: {} pixels, from {least} to {most}",
+            lit.len()
+        );
+        assert!(lit.len() > 1000, "{} pixels", lit.len());
+        assert!(least > 0.3 * most, "{mirrored}: {least} against {most}");
+    }
 }
 
 #[test]

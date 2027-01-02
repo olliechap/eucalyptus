@@ -16,28 +16,20 @@ use crate::BakeError;
 /// The name of the lightmapped mesh step in cache keys and cook reports.
 pub const LIGHTMAP_MESH_STEP: &str = "euc.lighting.lightmap_mesh";
 /// The mesh step's version: bump it whenever the same inputs would give different bytes.
-pub const LIGHTMAP_MESH_STEP_VERSION: u32 = 1;
+pub const LIGHTMAP_MESH_STEP_VERSION: u32 = 2;
 
 impl LightmapMesh {
     /// `mesh`'s positions and triangles, with its second UV set as the lightmap UVs when it
-    /// has one. `uv_resolution` is the side those UVs were laid out for
-    /// ([`LightmapUvs::resolution`]), 0 for UVs the author made.
-    pub fn from_mesh(mesh: &MeshIr, uv_resolution: u32) -> Self {
+    /// has one, and the side they were laid out for
+    /// ([`MeshIr::lightmap_resolution`]), 0 for UVs the author made.
+    pub fn from_mesh(mesh: &MeshIr) -> Self {
         let mut out = LightmapMesh::new(mesh.positions.clone(), mesh.indices.clone());
         if !mesh.uv1.is_empty() {
             out = out.with_uvs(mesh.uv1.clone());
-            out.uv_resolution = uv_resolution;
+            out.uv_resolution = mesh.lightmap_resolution;
         }
         out
     }
-}
-
-/// `stream`'s entries copied through `remap`; empty stays empty.
-fn split<T: Copy>(stream: &[T], remap: &[u32]) -> Vec<T> {
-    if stream.is_empty() {
-        return Vec::new();
-    }
-    remap.iter().map(|v| stream[*v as usize]).collect()
 }
 
 impl LightmapUvs {
@@ -46,44 +38,8 @@ impl LightmapUvs {
     /// when the layout was not made for this mesh: a different triangle count or a source vertex
     /// it does not have.
     pub fn apply_to_mesh(&self, mesh: &MeshIr) -> Result<MeshIr, BakeError> {
-        let n = mesh.positions.len();
-        if self.indices.len() != mesh.indices.len()
-            || self.uvs.len() != self.remap.len()
-            || self.remap.iter().any(|v| *v as usize >= n)
-            || self.indices.iter().any(|i| *i as usize >= self.remap.len())
-            || mesh.validate().is_err()
-        {
-            return Err(BakeError::BadMesh(
-                "the lightmap UVs were not laid out for this mesh".into(),
-            ));
-        }
-        // Each triangle must still name the same corners, so the split changes no surface.
-        let same = self
-            .indices
-            .iter()
-            .zip(&mesh.indices)
-            .all(|(new, old)| self.remap[*new as usize] == *old);
-        if !same {
-            return Err(BakeError::BadMesh(
-                "the lightmap UVs' triangles are not the mesh's".into(),
-            ));
-        }
-        let r = &self.remap;
-        let mut out = mesh.clone();
-        out.positions = split(&mesh.positions, r);
-        out.normals = split(&mesh.normals, r);
-        out.tangents = split(&mesh.tangents, r);
-        out.uv0 = split(&mesh.uv0, r);
-        out.uv1 = self.uvs.clone();
-        out.colors = split(&mesh.colors, r);
-        out.joints = split(&mesh.joints, r);
-        out.weights = split(&mesh.weights, r);
-        out.indices = self.indices.clone();
-        for (t, source) in out.morph_targets.iter_mut().zip(&mesh.morph_targets) {
-            t.deltas = split(&source.deltas, r);
-            t.normal_deltas = split(&source.normal_deltas, r);
-        }
-        Ok(out)
+        mesh.split_for_uv1(&self.remap, &self.indices, &self.uvs, self.resolution)
+            .map_err(|e| BakeError::BadMesh(e.to_string()))
     }
 }
 
@@ -191,7 +147,7 @@ mod tests {
     }
 
     fn layout(mesh: &MeshIr) -> LightmapUvs {
-        let lm = LightmapMesh::from_mesh(mesh, 0);
+        let lm = LightmapMesh::from_mesh(mesh);
         generate_lightmap_uvs(&lm, &UvSettings::new(16.0)).unwrap()
     }
 
@@ -214,8 +170,8 @@ mod tests {
             assert_eq!(lit.colors[n], mesh.colors[o]);
         }
         // The bake reads the written UVs as the mesh's own.
-        let read = LightmapMesh::from_mesh(&lit, uvs.resolution);
-        assert_eq!(read, uvs.apply(&LightmapMesh::from_mesh(&mesh, 0)));
+        let read = LightmapMesh::from_mesh(&lit);
+        assert_eq!(read, uvs.apply(&LightmapMesh::from_mesh(&mesh)));
         // A layout made for another mesh is refused.
         let mut other = mesh.clone();
         other.indices.truncate(30);

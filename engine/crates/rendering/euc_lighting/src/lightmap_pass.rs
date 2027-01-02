@@ -10,7 +10,7 @@ use euc_renderer::mesh::{STATIC_STRIDE, STATIC_UV1_OFFSET};
 use euc_renderer::shaders::{SCENE_WGSL, VIEW_WGSL};
 use euc_renderer::{
     upload_cooked_texture, GpuScene, GraphTexture, InsertionPoint, PassKind, RenderError,
-    RenderGraph, TextureRead, View, GBUFFER_DEPTH, GBUFFER_IDS, GBUFFER_NORMAL,
+    RenderGraph, TextureRead, View, FLAG_MIRRORED, GBUFFER_DEPTH, GBUFFER_IDS, GBUFFER_NORMAL,
 };
 use euc_rhi::{
     BindGroupLayout, BindingResource, BindingType, Buffer, ColorAttachment, ColorTarget,
@@ -371,6 +371,8 @@ pub(crate) struct ReceiverDraw {
     pub(crate) lod: u32,
     /// Its lightmap's index this frame.
     pub(crate) index: u32,
+    /// Its transform turns its triangles inside out.
+    pub(crate) mirrored: bool,
     pub(crate) scale_offset: [f32; 4],
     pub(crate) first_index: u32,
     pub(crate) index_count: u32,
@@ -399,7 +401,7 @@ pub(crate) struct LightmapFrame {
     /// By index: what each mask channel holds (0, [`SUN_CHANNEL`] or slot + 1); all 0 unless
     /// shadows are baked.
     pub(crate) channels: Vec<[u32; 4]>,
-    /// Sorted by lightmap, mesh and slot.
+    /// Sorted by lightmap, mesh, winding and slot.
     pub(crate) draws: Vec<ReceiverDraw>,
     /// By GPU-scene slot; empty unless shadows are baked.
     pub(crate) baked: BTreeMap<u32, BakedOut>,
@@ -459,8 +461,11 @@ impl LightmapFrame {
         if store.user.is_empty() && store.ecs.is_empty() {
             return frame;
         }
-        // Each instance's geometry, once.
-        let geometry: BTreeMap<u32, _> = scene.draw_items().map(|(s, g, _)| (s, g)).collect();
+        // Each instance's geometry, once, and whether it is mirrored.
+        let geometry: BTreeMap<u32, _> = scene
+            .draw_items()
+            .map(|(s, g, flags)| (s, (g, flags & FLAG_MIRRORED != 0)))
+            .collect();
         // An instance placed twice keeps its first placement: the caller's keys, then the ECS's.
         let mut placed = BTreeSet::new();
         for r in store.receivers() {
@@ -498,14 +503,14 @@ impl LightmapFrame {
             // G-buffer holds at each, whichever LOD the cull chose.
             let lods = geometry
                 .get(&slot)
-                .and_then(|g| scene.meshes().geometry(*g))
+                .and_then(|(g, _)| scene.meshes().geometry(*g))
                 .map_or(0, |g| g.lods.len() as u32)
                 .min(r.lods.max(1));
             let ranges: Vec<_> = (0..lods)
                 .map_while(|lod| {
                     geometry
                         .get(&slot)
-                        .and_then(|g| scene.meshes().lod_range(*g, lod as usize))
+                        .and_then(|(g, _)| scene.meshes().lod_range(*g, lod as usize))
                 })
                 .collect();
             let bounds = scene.slot_bounds(slot);
@@ -518,6 +523,7 @@ impl LightmapFrame {
                             slot,
                             lod: lod as u32,
                             index,
+                            mirrored: geometry.get(&slot).is_some_and(|g| g.1),
                             scale_offset: entry.lightmap.scale_offset(rect as usize),
                             first_index: range.first_index,
                             index_count: range.index_count,
@@ -530,9 +536,10 @@ impl LightmapFrame {
                 _ => frame.skipped += 1,
             }
         }
-        frame
-            .draws
-            .sort_by_key(|d| (d.index, d.first_index, d.base_vertex, d.index_count, d.slot));
+        frame.draws.sort_by_key(|d| {
+            let mesh = (d.first_index, d.base_vertex, d.index_count);
+            (d.index, mesh, d.mirrored, d.slot)
+        });
         frame
     }
 
@@ -593,7 +600,9 @@ impl LightmapFrame {
 /// The lightmap pipeline and its group 2.
 #[derive(Clone, Copy)]
 pub(crate) struct LightmapGpu {
-    pub(crate) pipeline: PipelineHandle,
+    /// The faces turned away, then those turned to the camera: see [`LightmapGpu::new`]. A
+    /// mirrored instance's are the other way round.
+    pub(crate) pipelines: [PipelineHandle; 2],
     pub(crate) layout: BindGroupLayout,
     pub(crate) sampler: Sampler,
     /// A 1 × 1 Rgba32Uint of zeros, bound in place of the target when the pass does not run.
@@ -646,11 +655,6 @@ impl LightmapGpu {
                 },
             ],
         }];
-        // Both windings and both faces: the depth and slot tests keep the G-buffer's surface.
-        desc.raster = RasterState {
-            cull: CullMode::None,
-            ..RasterState::default()
-        };
         desc.depth = Some(DepthState {
             format: Format::Depth32Float,
             write: false,
@@ -660,7 +664,18 @@ impl LightmapGpu {
         });
         desc.color_targets = vec![ColorTarget::new(Format::Rgba32Uint)];
         desc.layouts = vec![view_layout, scene_layout, group];
-        let pipeline = create_pipeline(device, shaders, PipelineDesc::Graphics(desc))?;
+        // Both windings and both faces, since a G-buffer draw may be mirrored or two-sided: the
+        // depth and slot tests keep its surface. At an object's edge the depth bias lets a face
+        // turned away through too, such as a wall's end that stands in the next wall, whose
+        // texels are black. So those are drawn first, and the faces seen go over them (LGT-71).
+        let mut faces = |cull| {
+            desc.raster = RasterState {
+                cull,
+                ..RasterState::default()
+            };
+            create_pipeline(device, shaders, PipelineDesc::Graphics(desc.clone()))
+        };
+        let pipelines = [faces(CullMode::Front)?, faces(CullMode::Back)?];
         let sampler = device.create_sampler(&SamplerDesc::linear("lighting.lightmap"))?;
         let no_target = device.create_texture(&euc_rhi::TextureDesc::d2(
             "lighting.no_lightmap",
@@ -676,7 +691,7 @@ impl LightmapGpu {
             None,
         )?;
         Ok(Self {
-            pipeline,
+            pipelines,
             layout: group,
             sampler,
             no_target,
@@ -684,10 +699,11 @@ impl LightmapGpu {
     }
 }
 
-/// A run of receivers drawn instanced: one lightmap and one mesh (a LOD's range).
+/// A run of receivers drawn instanced: one lightmap, one mesh (a LOD's range) and one winding.
 #[derive(Clone, Copy)]
 struct Run {
     index: u32,
+    mirrored: bool,
     first_index: u32,
     index_count: u32,
     base_vertex: i32,
@@ -717,13 +733,25 @@ fn visible_runs(frame: &LightmapFrame, planes: &[[f32; 4]; 6]) -> (Vec<u8>, Vec<
         }
         match runs.last_mut() {
             Some(r)
-                if (r.index, r.first_index, r.index_count, r.base_vertex)
-                    == (d.index, d.first_index, d.index_count, d.base_vertex) =>
+                if (
+                    r.index,
+                    r.first_index,
+                    r.index_count,
+                    r.base_vertex,
+                    r.mirrored,
+                ) == (
+                    d.index,
+                    d.first_index,
+                    d.index_count,
+                    d.base_vertex,
+                    d.mirrored,
+                ) =>
             {
                 r.count += 1;
             }
             _ => runs.push(Run {
                 index: d.index,
+                mirrored: d.mirrored,
                 first_index: d.first_index,
                 index_count: d.index_count,
                 base_vertex: d.base_vertex,
@@ -821,7 +849,6 @@ pub(crate) fn add_pass(
                     ctx.encoder.set_viewport(0.0, 0.0, w as f32, h as f32);
                     ctx.encoder.set_scissor(0, 0, w, h);
                 }
-                ctx.encoder.set_pipeline(gpu.pipeline);
                 ctx.bind_sequential(
                     0,
                     "lighting.lightmap_view",
@@ -831,8 +858,14 @@ pub(crate) fn add_pass(
                 ctx.encoder.set_bind_group(1, scene_group);
                 ctx.encoder.set_vertex_buffer(0, vertices, 0);
                 ctx.encoder.set_index_buffer(indices, 0, IndexFormat::U32);
-                let mut bound = None;
-                for r in &runs {
+                let (mut bound, mut set) = (None, None);
+                for (n, r) in runs.iter().chain(&runs).enumerate() {
+                    let seen = n >= runs.len();
+                    let faces = usize::from(seen != r.mirrored);
+                    if set != Some(faces) {
+                        ctx.encoder.set_pipeline(gpu.pipelines[faces]);
+                        set = Some(faces);
+                    }
                     if bound != Some(r.index) {
                         let [irradiance, direction, shadow, irradiance_b, direction_b, shadow_b] =
                             textures[r.index as usize];

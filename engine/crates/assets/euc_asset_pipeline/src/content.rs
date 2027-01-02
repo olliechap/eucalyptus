@@ -22,6 +22,8 @@
 //! whole or by range through [`Content::io`]), a cooked string table (`.mloc`, UI-34), or a plain
 //! file with an asset record (a font, a script, a style sheet). Files an importer reads are cooked into other formats, so asking `read` for one is an error in both modes.
 
+#[cfg(mesh)]
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -53,7 +55,7 @@ use crate::{
     SpriteSheetIr, TextureIr, TextureUsage,
 };
 #[cfg(mesh)]
-use crate::{import_gltf_scene, import_obj, FbxWorker};
+use crate::{import_gltf_scene, import_obj, with_lightmap_uvs, FbxWorker, LightmapUvSettings};
 
 pub use euc_io::ranged::{DependencyIndex, DEPENDENCY_INDEX, DEPENDENCY_INDEX_TYPE};
 
@@ -785,7 +787,7 @@ impl Content {
             textures,
         } = match self.locate(path, &[types::SCENE], "scene")? {
             Found::Folder => {
-                let scene = self.import_scene(path, &scope)?;
+                let scene = self.folder_scene(path, &scope)?;
                 StreamedScene {
                     textures: vec![None; scene.textures.len()],
                     scene,
@@ -1271,6 +1273,26 @@ impl Content {
         }
     }
 
+    /// A folder's source scene: imported, with the lightmap UVs its `.meta` asks for on its meshes
+    /// (LGT-71), as its cook lays them out.
+    #[cfg(mesh)]
+    fn folder_scene(&self, path: &str, scope: &LoadingScope) -> Result<SceneIr, AssetError> {
+        let mut scene = self.import_scene(path, scope)?;
+        let importer = self.folder_meta(path, scope).map(|meta| meta.importer);
+        let uvs =
+            LightmapUvSettings::from_importer(importer.as_ref()).map_err(|e| context(path, e))?;
+        for mesh in &mut scene.meshes {
+            let laid_out = match with_lightmap_uvs(mesh, &uvs).map_err(|e| context(path, e))? {
+                Cow::Owned(lit) => Some(lit),
+                Cow::Borrowed(_) => None,
+            };
+            if let Some(lit) = laid_out {
+                *mesh = lit;
+            }
+        }
+        Ok(scene)
+    }
+
     /// Imports a source scene, reading its buffers and images through the IO service.
     #[cfg(mesh)]
     fn import_scene(&self, path: &str, scope: &LoadingScope) -> Result<SceneIr, AssetError> {
@@ -1290,7 +1312,7 @@ impl Content {
 
     /// A build without `mesh` has no scene importers: a source scene is an error naming it.
     #[cfg(not(mesh))]
-    fn import_scene(&self, path: &str, _scope: &LoadingScope) -> Result<SceneIr, AssetError> {
+    fn folder_scene(&self, path: &str, _scope: &LoadingScope) -> Result<SceneIr, AssetError> {
         Err(crate::scene_import::mesh_off(path))
     }
 

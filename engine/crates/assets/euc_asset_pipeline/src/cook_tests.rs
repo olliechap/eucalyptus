@@ -6077,3 +6077,105 @@ fn a_string_table_is_packed_as_it_is() {
         assert!(content.sound(TABLE).is_err());
     }
 }
+
+/// The crate's scene cooked with these importer settings: the project, its key and its report.
+#[cfg(mesh)]
+fn lit_crate(
+    name: &str,
+    settings: &[(&str, euc_reflect::settings::SettingValue)],
+) -> (Project, String, crate::CookReport) {
+    let project = Project::new(name);
+    project.write("props/crate.glb", &two_boxes());
+    let id = AssetId(0x0190_0000_0000_7000_8000_0000_0000_0071);
+    scene_meta(&project, "props/crate.glb", Some(id), settings);
+    let cooker = project.cooker();
+    let report = dev_cook(&project, &cooker);
+    let key = cooker.source_key_hex(&project.db(), &CookTarget::editor(), "props/crate.glb");
+    (project, key, report)
+}
+
+#[cfg(mesh)]
+fn cooked_crate(report: &crate::CookReport) -> &crate::Artifact {
+    report
+        .artifacts()
+        .find(|a| a.type_id == types::MESH)
+        .unwrap()
+}
+
+/// LGT-71: a source that does not ask for lightmap UVs keeps its cache key and its mesh's bytes,
+/// pinned before the setting came, and one that does keeps its collider's.
+#[cfg(mesh)]
+#[test]
+#[cfg_attr(miri, ignore)]
+fn a_mesh_without_the_setting_cooks_as_before() {
+    use euc_reflect::settings::SettingValue;
+    let (_a, key, report) = lit_crate("lightmap-uvs-off", &[]);
+    assert_eq!(
+        key,
+        "22f1cc4b2d935e6ecb2a2b653da470566323fb56adb2e0efba7fa546025e11e8"
+    );
+    assert_eq!(
+        cooked_crate(&report).hash.to_hex(),
+        "b8ea433e1c0fb48cae22c31c84f28a6eef88432403be125fcb26e1bdb6136668"
+    );
+    let on = ("lightmap_uvs", SettingValue::Bool(true));
+    let (_b, lit_key, lit) = lit_crate("lightmap-uvs-on", std::slice::from_ref(&on));
+    assert_ne!(lit_key, key);
+    let mesh = decode_cooked_mesh(&cooked_crate(&lit).bytes).unwrap();
+    assert!(mesh.lightmap_resolution >= 16);
+    assert_eq!(mesh.uv1.len(), mesh.positions.len());
+
+    for mode in ["hull", "trimesh"] {
+        let solid = ("collision", text(mode));
+        let (_c, _, plain) = lit_crate("lightmap-uvs-solid", std::slice::from_ref(&solid));
+        let (_d, _, lit) = lit_crate("lightmap-uvs-solid-on", &[solid, on.clone()]);
+        assert_eq!(
+            collider(&plain, "props/crate.glb").bytes,
+            collider(&lit, "props/crate.glb").bytes,
+            "{mode}"
+        );
+    }
+
+    // A value it cannot read fails the cook and names the setting.
+    let (_e, _, bad) = lit_crate("lightmap-uvs-bad", &[("lightmap_uvs", text("yes"))]);
+    let error = bad.sources[0].error.as_ref().unwrap().to_string();
+    assert!(error.contains("lightmap_uvs"), "{error}");
+}
+
+/// LGT-71: a scene read from a content folder has the lightmap UVs its cook lays out: each triangle,
+/// found by its corners, has the same second UV set.
+#[cfg(mesh)]
+#[test]
+#[cfg_attr(miri, ignore)]
+fn a_loose_scene_has_the_uvs_of_its_cook() {
+    use crate::content::{Content, ContentSource};
+    use euc_reflect::settings::SettingValue;
+    let on = ("lightmap_uvs", SettingValue::Int(8));
+    let (project, _, report) = lit_crate("lightmap-uvs-loose", &[on]);
+    let cooked = decode_cooked_mesh(&cooked_crate(&report).bytes).unwrap();
+    let content = Content::open(ContentSource::at(project.content())).unwrap();
+    let loose = content.scene("props/crate.glb").unwrap().meshes.remove(0);
+    assert_eq!(loose.lightmap_resolution, cooked.lightmap_resolution);
+    // The corners of each triangle with their UVs, the first corner the lowest: the cook may turn
+    // a triangle round and puts the triangles in another order.
+    let triangles = |mesh: &crate::MeshIr| {
+        let mut all: Vec<[[u32; 5]; 3]> = mesh
+            .indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|t| {
+                let mut corners = t.map(|i| {
+                    let (p, uv) = (mesh.positions[i as usize], mesh.uv1[i as usize]);
+                    [p[0], p[1], p[2], uv[0], uv[1]].map(|v| (v + 0.0).to_bits())
+                });
+                let low = (0..3).min_by_key(|k| corners[*k]).unwrap();
+                corners.rotate_left(low);
+                corners
+            })
+            .collect();
+        all.sort_unstable();
+        all
+    };
+    assert_eq!(triangles(&loose), triangles(&cooked));
+}

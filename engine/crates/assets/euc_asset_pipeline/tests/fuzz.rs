@@ -66,6 +66,7 @@ fn skinned_triangle() -> MeshIr {
             deltas: vec![[0.0, 0.1, 0.0], [0.0, 0.0, 0.0], [-0.2, 0.0, 0.05]],
             normal_deltas: Vec::new(),
         }],
+        lightmap_resolution: 0,
     }
 }
 
@@ -87,6 +88,12 @@ fn meshes() -> Vec<Vec<u8>> {
         cooked_mesh(&placeholder_mesh()).unwrap(),
         encode_cooked_mesh_with(&placeholder_mesh(), None).unwrap(),
         cooked_mesh(&skinned_triangle()).unwrap(),
+        // Version 4: its second UV set is a lightmap's (LGT-71).
+        cooked_mesh(&MeshIr {
+            lightmap_resolution: 64,
+            ..skinned_triangle()
+        })
+        .unwrap(),
     ]
 }
 

@@ -979,7 +979,7 @@ fn the_lightmap_mesh_step_is_cached_and_strict() {
     let source = folded_card();
     let cooked = encode_cooked_mesh(&source).unwrap();
     let layout = |mesh: &euc_asset_pipeline::MeshIr, texels: f32| {
-        generate_lightmap_uvs(&LightmapMesh::from_mesh(mesh, 0), &UvSettings::new(texels)).unwrap()
+        generate_lightmap_uvs(&LightmapMesh::from_mesh(mesh), &UvSettings::new(texels)).unwrap()
     };
     let uvs = layout(&source, 8.0);
 
