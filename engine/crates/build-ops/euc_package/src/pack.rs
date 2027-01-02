@@ -57,6 +57,9 @@ pub struct PackRequest {
     pub notices: Notices,
     /// macOS bundle identifier. Required for shipping macOS packages.
     pub bundle_id: Option<String>,
+    /// Why the game uses the microphone, which macOS shows the player when it asks them. macOS
+    /// ends a program that opens the microphone without one.
+    pub microphone_use: Option<String>,
     /// What to do about the executable's symbols (TELE-06). A shipping Linux package must
     /// publish them or decline to.
     pub symbols: SymbolsPolicy,
@@ -667,7 +670,7 @@ fn set_executable(_: &Path) -> Result<(), PackageError> {
 }
 
 fn info_plist(req: &PackRequest, binary: &str, bundle_id: &str) -> String {
-    let entries = [
+    let mut entries = vec![
         ("CFBundleDevelopmentRegion", "en"),
         ("CFBundleExecutable", binary),
         ("CFBundleIdentifier", bundle_id),
@@ -678,6 +681,9 @@ fn info_plist(req: &PackRequest, binary: &str, bundle_id: &str) -> String {
         ("CFBundleVersion", req.version.as_str()),
         ("LSMinimumSystemVersion", "11.0"),
     ];
+    if let Some(why) = &req.microphone_use {
+        entries.push(("NSMicrophoneUsageDescription", why));
+    }
     let mut out = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
          <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \
@@ -826,6 +832,7 @@ pub(crate) mod tests {
             pso_dir: Some(inputs.join("pso")),
             notices,
             bundle_id: None,
+            microphone_use: None,
             symbols: SymbolsPolicy::Unset,
         }
     }
@@ -1161,6 +1168,7 @@ pub(crate) mod tests {
             .is_err());
         assert!(!dir.join("mac").exists());
         request.bundle_id = Some("org.example.fixture".into());
+        request.microphone_use = Some("Talk to your team".into());
         let packed = packer
             .pack(
                 &request,
@@ -1176,6 +1184,9 @@ pub(crate) mod tests {
         let plist =
             std::fs::read_to_string(dir.join("mac/fixture.app/Contents/Info.plist")).unwrap();
         assert!(plist.contains("<string>org.example.fixture</string>"));
+        assert!(plist.contains(
+            "<key>NSMicrophoneUsageDescription</key>\n\t<string>Talk to your team</string>"
+        ));
         assert!(dir.join("mac").join(MANIFEST_FILE).is_file());
         let _ = std::fs::remove_dir_all(&dir);
     }

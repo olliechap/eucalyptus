@@ -10,6 +10,11 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::joining::{
+    JoinNews, JoinTarget, LobbyKind, LobbyMember, LobbyQuery, LobbyRefusal, ServerQuery, StoreId,
+    StoreMessages,
+};
+use crate::local_town::{LocalTown, Townsman};
 use crate::{known_dir, read_file, write_atomic, KnownDir, PlatformError};
 
 /// The most bytes one cloud file may hold: 100 MiB, Steam's limit for one write.
@@ -71,6 +76,9 @@ pub enum ServiceError {
     /// The store has no such leaderboard.
     #[error("the store has no leaderboard {0:?}")]
     NoBoard(String),
+    /// The store let the player into no lobby.
+    #[error("{0}")]
+    Lobby(LobbyRefusal),
     /// The store said no and gives no reason.
     #[error("the store refused: {0}")]
     Refused(&'static str),
@@ -175,6 +183,8 @@ pub enum ServiceEvent {
     AchievementsNotSaved(ServiceError),
     /// The store's client is closing; later calls will fail.
     StoreClosing,
+    /// News of tickets, lobbies, servers and invites (PLAT-47).
+    Join(JoinNews),
 }
 
 /// The store a game runs under. One per process, used from one thread and pumped once a frame;
@@ -258,19 +268,119 @@ pub trait PlatformServices {
         Err(ServiceError::Unsupported("overlay"))
     }
 
-    /// A token that proves who the player is to an online service. No store here gives one yet.
-    fn sign_in_token(&mut self) -> Result<Vec<u8>, ServiceError> {
+    /// Asks for a token that proves who the player is to the online service named `service`. The
+    /// answer is a [`JoinNews::Ticket`]. A token is for that one service: a game server takes a
+    /// [`Self::session_ticket`].
+    fn sign_in_token(&mut self, _service: &str) -> Result<ServiceRequest, ServiceError> {
         Err(ServiceError::Unsupported("sign-in token"))
     }
 
-    /// Whether the player owns the add-on `id`. No store here answers yet.
+    /// Asks for a ticket that proves who the player is to the game server `server` and no other.
+    /// The answer is a [`JoinNews::Ticket`]. The ticket stands for the player's stay: keep it
+    /// until they leave the server, then [`Self::take_back_ticket`].
+    fn session_ticket(&mut self, _server: StoreId) -> Result<ServiceRequest, ServiceError> {
+        Err(ServiceError::Unsupported("session ticket"))
+    }
+
+    /// Takes the ticket or token of `request` back, which tells its server the player left. One
+    /// that is already gone is no error.
+    fn take_back_ticket(&mut self, _request: ServiceRequest) {}
+
+    /// The player's id in the store.
+    fn player_id(&self) -> Result<StoreId, ServiceError> {
+        Err(ServiceError::Unsupported("player id"))
+    }
+
+    /// Whether the player owns the add-on `id` and it is there.
     fn check_entitlement(&mut self, _id: &str) -> Result<bool, ServiceError> {
         Err(ServiceError::Unsupported("entitlement check"))
     }
 
-    /// Shows `text` beside the player's name to their friends. No store here does yet.
+    /// Shows `text` beside the player's name to their friends; an empty text takes it away. On
+    /// Steam, text that starts with `#` names a line translated on the Steamworks site and shows
+    /// in the friends list; any other shows only in a friend's "View game info".
     fn set_presence(&mut self, _text: &str) -> Result<(), ServiceError> {
         Err(ServiceError::Unsupported("presence text"))
+    }
+
+    /// Lets friends press "Join game" to come to `server`, or takes that away. The server's
+    /// address is then known to the player's friends.
+    fn set_joinable(&mut self, _server: Option<JoinTarget>) -> Result<(), ServiceError> {
+        Err(ServiceError::Unsupported("join game"))
+    }
+
+    /// Makes a lobby for up to `most` players and puts the player in it. The answer is a
+    /// [`JoinNews::LobbyEntered`].
+    fn make_lobby(&mut self, _kind: LobbyKind, _most: u32) -> Result<ServiceRequest, ServiceError> {
+        Err(ServiceError::Unsupported("lobbies"))
+    }
+
+    /// Joins a lobby. The answer is a [`JoinNews::LobbyEntered`].
+    fn join_lobby(&mut self, _lobby: StoreId) -> Result<ServiceRequest, ServiceError> {
+        Err(ServiceError::Unsupported("lobbies"))
+    }
+
+    fn leave_lobby(&mut self, _lobby: StoreId) -> Result<(), ServiceError> {
+        Err(ServiceError::Unsupported("lobbies"))
+    }
+
+    /// Looks for public lobbies. The answer is a [`JoinNews::Lobbies`].
+    fn find_lobbies(&mut self, _query: &LobbyQuery) -> Result<ServiceRequest, ServiceError> {
+        Err(ServiceError::Unsupported("lobbies"))
+    }
+
+    /// The players in a lobby the player is in.
+    fn lobby_members(&self, _lobby: StoreId) -> Result<Vec<LobbyMember>, ServiceError> {
+        Err(ServiceError::Unsupported("lobbies"))
+    }
+
+    /// Keeps `value` under `key` for everyone in the lobby to read. Only its owner may, and
+    /// anyone who finds the lobby can read it: no password, no address of a player.
+    fn set_lobby_data(
+        &mut self,
+        _lobby: StoreId,
+        _key: &str,
+        _value: &str,
+    ) -> Result<(), ServiceError> {
+        Err(ServiceError::Unsupported("lobbies"))
+    }
+
+    /// What the lobby keeps under `key`; empty when it keeps nothing. Its owner wrote it, who
+    /// may be a stranger.
+    fn lobby_data(&self, _lobby: StoreId, _key: &str) -> Result<String, ServiceError> {
+        Err(ServiceError::Unsupported("lobbies"))
+    }
+
+    /// Opens a lobby to new players or closes it. Only its owner may.
+    fn set_lobby_open(&mut self, _lobby: StoreId, _open: bool) -> Result<(), ServiceError> {
+        Err(ServiceError::Unsupported("lobbies"))
+    }
+
+    /// Tells everyone in the lobby which server to play on. Each hears
+    /// [`JoinNews::LobbyServer`]. Only its owner may.
+    fn set_lobby_server(
+        &mut self,
+        _lobby: StoreId,
+        _server: JoinTarget,
+    ) -> Result<(), ServiceError> {
+        Err(ServiceError::Unsupported("lobbies"))
+    }
+
+    /// Opens the store's page for inviting friends to a lobby. It needs the overlay, as
+    /// [`Self::open_overlay`] does.
+    fn invite_to_lobby(&mut self, _lobby: StoreId) -> Result<(), ServiceError> {
+        Err(ServiceError::Unsupported("lobbies"))
+    }
+
+    /// Looks for servers of this game. They come in parts, as [`JoinNews::Servers`]. A new search
+    /// ends the one before it, which then says nothing more.
+    fn find_servers(&mut self, _query: &ServerQuery) -> Result<ServiceRequest, ServiceError> {
+        Err(ServiceError::Unsupported("server list"))
+    }
+
+    /// The store's messages to and from servers, for joining one. `None` when it has none.
+    fn messages(&mut self) -> Option<&mut dyn StoreMessages> {
+        None
     }
 }
 
@@ -332,6 +442,8 @@ pub struct LocalStore {
     lowest_first: Vec<String>,
     next: u64,
     events: Vec<ServiceEvent>,
+    /// The town it is in, and who it is there.
+    town: Option<Townsman>,
 }
 
 impl LocalStore {
@@ -351,7 +463,21 @@ impl LocalStore {
             lowest_first: Vec::new(),
             next: 0,
             events: Vec::new(),
+            town: None,
         }
+    }
+
+    /// Puts the player in `town` as `id`, where they find and join the servers that are in it
+    /// too. The store answers as a real one does, and nothing leaves this process.
+    pub fn in_town(mut self, town: &LocalTown, id: StoreId) -> Self {
+        self.town = Some(Townsman::new(town, id));
+        self
+    }
+
+    fn town(&mut self) -> Result<&mut Townsman, ServiceError> {
+        self.town
+            .as_mut()
+            .ok_or(ServiceError::Unsupported("other players"))
     }
 
     pub fn with_player_name(mut self, name: impl Into<String>) -> Self {
@@ -567,6 +693,45 @@ impl PlatformServices for LocalStore {
         self.events.push(ServiceEvent::Scores { request, result });
         Ok(request)
     }
+
+    fn player_id(&self) -> Result<StoreId, ServiceError> {
+        self.town
+            .as_ref()
+            .map(Townsman::id)
+            .ok_or(ServiceError::Unsupported("player id"))
+    }
+
+    fn session_ticket(&mut self, server: StoreId) -> Result<ServiceRequest, ServiceError> {
+        self.town()?;
+        let request = self.request();
+        let ticket = self.town()?.ticket(request, server);
+        self.events.push(ServiceEvent::Join(JoinNews::Ticket {
+            request,
+            result: Ok(ticket),
+        }));
+        Ok(request)
+    }
+
+    fn take_back_ticket(&mut self, request: ServiceRequest) {
+        if let Some(town) = &mut self.town {
+            town.take_back(request);
+        }
+    }
+
+    fn find_servers(&mut self, query: &ServerQuery) -> Result<ServiceRequest, ServiceError> {
+        let found = self.town()?.find(query);
+        let request = self.request();
+        self.events.push(ServiceEvent::Join(JoinNews::Servers {
+            request,
+            found,
+            done: true,
+        }));
+        Ok(request)
+    }
+
+    fn messages(&mut self) -> Option<&mut dyn StoreMessages> {
+        self.town.as_mut().map(|t| t as &mut dyn StoreMessages)
+    }
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -680,7 +845,7 @@ mod tests {
     fn what_no_store_does_yet_says_so() {
         let mut s = store("later");
         assert!(matches!(
-            s.sign_in_token(),
+            s.sign_in_token("accounts"),
             Err(ServiceError::Unsupported(_))
         ));
         assert!(matches!(

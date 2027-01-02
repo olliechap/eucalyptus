@@ -18,6 +18,8 @@ default = ["opus"]
 opus = ["dep:opus", "dep:opusic-sys", "dep:js-sys", "dep:wasm-bindgen"]
 # The Opus encoder and the 48 kHz resampler: the cook and tools only.
 encode = ["opus", "dep:blake3"]
+# Live speech, both ends: 20 ms packets made and decoded as they come (AUD-09). Native only.
+voice = ["opus"]
 
 [dependencies]
 thiserror = { workspace = true }
@@ -37,7 +39,7 @@ wasm-bindgen = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The unit tests encode.
-euc_audio_codec = { path = ".", features = ["encode"] }
+euc_audio_codec = { path = ".", features = ["encode", "voice"] }
 blake3 = { workspace = true }
 # `tests/whole_decode.rs` measures the largest allocation (AUD-17), as do the fuzz targets.
 euc_memory = { workspace = true }

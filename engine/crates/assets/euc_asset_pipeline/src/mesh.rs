@@ -26,6 +26,9 @@ const MSH2_MAGIC: &[u8; 4] = b"MSH2";
 /// Version 2 adds the meshlet section; version 1 files still load, without meshlets. Version 3
 /// adds morph targets after the meshlets (APIPE-05).
 const MSH2_VERSION: u16 = 3;
+/// The version of a mesh with lightmap UVs of its own cook's (LGT-71): version 3 and, at its end,
+/// the side in texels they were laid out for. Every other mesh is still written as version 3.
+const MSH2_LIGHTMAP_VERSION: u16 = 4;
 
 /// Most vertices in one meshlet.
 pub const MESHLET_MAX_VERTICES: usize = 64;
@@ -460,6 +463,7 @@ pub fn optimize_mesh(mesh: &MeshIr) -> Result<(MeshIr, MeshStats), AssetError> {
         name: mesh.name.clone(),
         indices,
         submeshes: mesh.submeshes.clone(),
+        lightmap_resolution: mesh.lightmap_resolution,
         ..MeshIr::default()
     };
     out.positions = order.iter().map(|v| mesh.positions[*v]).collect();
@@ -755,7 +759,12 @@ fn encode_mesh(mesh: &MeshIr, meshlets: Option<&Meshlets>) -> Result<Vec<u8>, As
             flags |= flag;
         }
     }
-    let mut w = Writer::with_magic(MSH2_MAGIC, MSH2_VERSION);
+    let version = if mesh.lightmap_resolution == 0 {
+        MSH2_VERSION
+    } else {
+        MSH2_LIGHTMAP_VERSION
+    };
+    let mut w = Writer::with_magic(MSH2_MAGIC, version);
     w.str(&mesh.name);
     w.u8(flags);
     let (min, max) = mesh.bounds().unwrap_or(([0.0; 3], [0.0; 3]));
@@ -835,6 +844,9 @@ fn encode_mesh(mesh: &MeshIr, meshlets: Option<&Meshlets>) -> Result<Vec<u8>, As
             write_deltas(&mut w, &target.normal_deltas);
         }
     }
+    if version == MSH2_LIGHTMAP_VERSION {
+        w.u32(mesh.lightmap_resolution);
+    }
     Ok(w.finish())
 }
 
@@ -904,7 +916,8 @@ pub fn decode_cooked_mesh_with_meshlets(
     // A mesh with LODs (IO-26) holds its cooked mesh in a LOD set or a package level.
     let payload = crate::mesh_lod::cooked_mesh_payload(bytes)?;
     let bytes = payload.as_ref();
-    let (mut r, version) = Reader::with_magic(bytes, MSH2_MAGIC, MSH2_VERSION, "cooked mesh")?;
+    let (mut r, version) =
+        Reader::with_magic(bytes, MSH2_MAGIC, MSH2_LIGHTMAP_VERSION, "cooked mesh")?;
     let name = r.str()?;
     let flags = r.u8()?;
     let _min: [f32; 3] = r.get()?;
@@ -1004,6 +1017,14 @@ pub fn decode_cooked_mesh_with_meshlets(
                 deltas,
                 normal_deltas,
             });
+        }
+    }
+    if version >= MSH2_LIGHTMAP_VERSION {
+        mesh.lightmap_resolution = r.u32()?;
+        if mesh.lightmap_resolution == 0 || flags & HAS_UV1 == 0 {
+            return Err(r
+                .err("a lightmap layout without its size or its UVs")
+                .into());
         }
     }
     r.end()?;
@@ -1562,9 +1583,9 @@ mod tests {
             decode_cooked_mesh(&encode_cooked_mesh(&mesh).unwrap()).unwrap()
         );
         // A version this build does not know is refused.
-        let mut v4 = v1.clone();
-        v4[4..6].copy_from_slice(&4u16.to_le_bytes());
-        assert!(decode_cooked_mesh(&v4).is_err());
+        let mut v5 = v1.clone();
+        v5[4..6].copy_from_slice(&5u16.to_le_bytes());
+        assert!(decode_cooked_mesh(&v5).is_err());
     }
 
     #[test]

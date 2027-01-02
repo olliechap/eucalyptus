@@ -43,7 +43,7 @@ pub const HITREG_128HZ_PLAYERS: u32 = 48;
 pub const HITREG_SAMPLES: usize = 16;
 
 /// One `netcode_hitreg_scenario` call, checked by the surface: a known transport profile, a
-/// tick rate of 60 or 128 inside the P7 gate, and a tick cap.
+/// tick rate of 30, 60 or 128 inside the P7 gate, and a tick cap.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HitregRequest {
     pub scenario: String,
@@ -547,8 +547,8 @@ impl NetcodeSurface {
                 ),
             ));
         }
-        if tick_hz != 60 && tick_hz != 128 {
-            return Err(ToolError::invalid(field("tick_hz"), "60 or 128"));
+        if ![30, 60, 128].contains(&tick_hz) {
+            return Err(ToolError::invalid(field("tick_hz"), "30, 60 or 128"));
         }
         let max_ticks = args.u64("max_ticks").unwrap_or(HITREG_DEFAULT_TICKS);
         let budget_s = args.f64("budget_s").unwrap_or(120.0);
@@ -709,7 +709,7 @@ impl AgentSurface for NetcodeSurface {
                 "properties": {
                     "scenario": { "type": "string", "description": "strafe_chest, strafe_head or press_between_frames." },
                     "profile": { "type": "string", "description": "A transport conditioner profile; default good_wifi." },
-                    "tick_hz": { "type": "integer", "minimum": 1, "maximum": 1000, "description": "60 (default) or 128." },
+                    "tick_hz": { "type": "integer", "minimum": 1, "maximum": 1000, "description": "30, 60 (default) or 128." },
                     "players": { "type": "integer", "minimum": 2, "maximum": 1000, "description": "Even: shooter and target pairs. Default 4." },
                     "phase": { "type": "string", "enum": ["P3", "P4", "P5", "P6", "P7"] },
                     "max_ticks": { "type": "integer", "minimum": 60, "maximum": HITREG_MAX_TICKS, "description": "Server ticks of script; default 660." },

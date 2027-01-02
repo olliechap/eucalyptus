@@ -203,6 +203,24 @@ impl Default for NetcodeConfig {
 }
 
 impl NetcodeConfig {
+    /// The defaults at `hz` ticks a second (`netcode.tick_hz`), one of [`crate::TICK_RATES`]. The
+    /// kernel ([`euc_kernel::AppDesc::tick_rate`]) and physics
+    /// ([`euc_physics::PhysicsWorldDesc::tick_hz`]) must run at the same rate, and on a server so
+    /// must [`euc_transport::TransportConfig::server_tick_hz`]; the plugins refuse a mix.
+    pub fn at_tick_hz(hz: u32) -> Self {
+        Self::default().with_tick_hz(hz)
+    }
+
+    /// This configuration at `hz` ticks a second, as [`Self::at_tick_hz`].
+    pub fn with_tick_hz(mut self, hz: u32) -> Self {
+        self.prediction.tick_hz = hz;
+        self.clock.tick_hz = hz;
+        self.input_buffer.tick_hz = hz;
+        self.interpolation.tick_hz = hz;
+        self.lag_compensation.tick_hz = hz;
+        self
+    }
+
     /// Applies the live settings in [`SETTING_KEYS`] that `values` holds.
     pub fn apply_settings(&mut self, values: &Resolved) {
         if let Some(v) = values
@@ -289,8 +307,8 @@ fn check_rewind_window(world: &World, lag: &LagCompensator) -> Result<(), Netcod
     let need = lag.max_rewind_ticks() + 1;
     if have < need {
         return Err(NetcodeError::Plugin(format!(
-            "physics.rewind_ticks is {have}; the server's {} ms rewind window needs at least {need}",
-            lag.config().server_rewind_ms
+            "physics.rewind_ticks is {have}; the server's {:.0} ms rewind window needs at least {need}",
+            lag.max_rewind_ms()
         )));
     }
     Ok(())
@@ -363,6 +381,20 @@ fn check_physics_jobs(app: &App, world: &Mutex<World>) -> Result<(), NetcodeErro
              PhysicsPlugin::install_in(app, world) gives it the app's pool, and where a host \
              builds the app (DedicatedServerHost, NetClientLoop) PhysicsPlugin::with_jobs gives it \
              a pool in that mode"
+        )));
+    }
+    Ok(())
+}
+
+/// Refuses a server whose IO threads' inboxes were sized for a faster tick than `hz`: they would
+/// hold proportionally fewer connections, and say so only by dropping datagrams (TRAN-54).
+fn check_inboxes(endpoint: &Endpoint, hz: u32) -> Result<(), NetcodeError> {
+    let sized_for = endpoint.config().server_tick_hz;
+    let threaded = endpoint.socket_info().is_some_and(|s| s.io_slots > 0);
+    if threaded && sized_for > hz {
+        return Err(NetcodeError::Plugin(format!(
+            "the server's IO threads have inboxes for {sized_for} ticks a second and netcode runs \
+             at {hz} Hz; set TransportConfig::server_tick_hz to {hz}"
         )));
     }
     Ok(())
@@ -1272,6 +1304,7 @@ impl NetcodeServerPlugin {
                 .lock()
                 .map_err(|_| poisoned_error("endpoint"))?;
             let input = NetcodeChannels::from_layout(endpoint.layout(), &schema)?.input;
+            check_inboxes(&endpoint, hz)?;
             let lag = LagCompensator::new(LagCompensationConfig {
                 interp_delay_max_ms: config.interpolation.delay_max_ms,
                 ..config.lag_compensation

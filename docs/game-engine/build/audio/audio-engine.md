@@ -320,9 +320,31 @@ change to `rt.rs` goes back for review.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P6 | M | AUD-26 | todo |
+| P6 | M | — | review |
 
 **Scope.** `push_voice`, proximity and radio voice, microphone capture at 48 kHz.
+
+**Built (review).** It did not need AUD-26 (the music and snapshot work), so that dependency is gone.
+- `euc_audio`: `MicStream` (a device, or `fed`), `SoundSource::lead_ms`, `list_input_devices`, `snd.input_device`;
+  `snd.voice_db` is read.
+- `euc_audio_codec`: feature `voice`, with a check of a packet's shape before libopus sees it, and that check alone without
+  libopus for the server.
+- `euc_voice_client`: `VoiceChat`, its jitter buffer and its settings.
+- `euc-package --microphone-use` writes `NSMicrophoneUsageDescription`, without which macOS ends the game.
+
+**Changed from the scope.** No `push_voice`: a speaker is a `SoundSource` the mixer pulls from. Proximity voice is a voice
+placed at an emitter; who is near is not chosen (ONLN-09). No radio filter.
+
+**Tests.** `euc_audio` (`mic`), `euc_audio_codec` (`voice`), `euc_voice_client`: `playout` and `tests/chat.rs`, which runs
+microphones to speakers over a conditioned loopback: a local network heard after 66 ms, one 75 ms away after 216 ms with at
+most 8 of 400 pieces of 10 ms silent. By hand: encoding 20 ms takes 0.09 ms, decoding 0.02 ms (cloud machine).
+
+**Found.** A stopped voice whose stream had run dry never ended, and held its place in the mixer: fixed in `rt.rs`, with a test.
+
+**Decided (the Decision Maker).** `reviews/voice-ruling.md`.
+
+**Before `done`.** Speak into a real microphone on Windows and macOS and hear it on another computer; pull the microphone
+out while speaking.
 
 **Spec.** Task slicing step 12.
 

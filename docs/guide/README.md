@@ -31,6 +31,7 @@ write it yourself, and file the gap (see [Engine feedback](engine-feedback.md)).
 | Make 3D ground slippery or slow; rivers, wind, bounce pads, knockback; swimming and diving | [Surfaces and pushes](surfaces.md) |
 | Aim a character's arms, spine and head at a target | [Aiming](aiming.md) |
 | Make a knife or a sword, and have it hit what the player sees online | [Stabs and swings](melee.md) |
+| Run an online game's server at 30 ticks a second, for a larger crowd | [The server's tick rate](tick-rate.md) |
 | Make many characters walk a navmesh, a horde chase the player, or enemies climb walls | [Crowds and hordes](crowds.md) |
 | Make enemies fly: hover over the player, go round walls, swoop | [Flying enemies](flying.md) |
 | Draw hundreds of 3D characters: a lighter mesh by distance | [Hordes](hordes.md) |
@@ -55,6 +56,9 @@ write it yourself, and file the gap (see [Engine feedback](engine-feedback.md)).
 | Run conversations with choices, barks and voice lines; cutscenes that switch data layers | [Dialogue and scenes](dialogue.md) |
 | Draw hundreds of background people in 3D: looks, shadows, animation blends; textures on a modelled character | [Draw a crowd](draw-a-crowd.md) |
 | Play music and sound effects | [Audio](audio.md) |
+| Let players talk to each other, or one player to the whole server | [Live voice](voice.md) |
+| Let players find a server, join friends, and get in with their Steam account alone | [Find and join a game](joining.md) |
+| Give players a server they can host, with a settings file, bans and a package | [A server your players can host](hosted-server.md) |
 | Draw a lake, a pool, a river or the sea, colour it, raise or drain it, put lamps in it, and ask where the water is for boats and swimming | [Water and waves](water.md) |
 | Unlock achievements, save to the cloud, post scores, on Steam or without it | [Stores](stores.md) |
 | Build for the browser and package a release | [Web build](web.md) |

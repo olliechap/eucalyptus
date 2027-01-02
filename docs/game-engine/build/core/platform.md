@@ -2682,14 +2682,35 @@ pages do not confirm.
 
 **Spec.** [platform.md](../../modules/core/platform.md).
 
-### PLAT-47 A store's sign-in token, add-ons and presence text
+### PLAT-47 A store's tickets, add-ons, presence, lobbies and invites
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P6 | M | PLAT-46 | todo |
+| P6 | L | PLAT-46 | review |
 
-**Scope.** Outline; expand before starting. `sign_in_token`, `check_entitlement` and `set_presence` on Steam. All
-three return `Unsupported` until then.
+**Goal.** Players of an online game find each other through the store: they gather in a lobby, invite friends, press
+"Join game", and prove who they are to a server or a service.
+
+**Built (review).** `euc_platform::joining` holds what stores speak of, and `PlatformServices` gains the calls.
+- Two calls where the outline had one: `session_ticket(server)`, good for one game server, and
+  `sign_in_token(service)`, for an online service. Both answer later, and `take_back_ticket` ends one.
+- `check_entitlement`, `set_presence`, `set_joinable`, `player_id`, and lobbies: make, join, find, leave, data,
+  open or closed, members, invite, and the server to play on.
+- `JoinTarget` is a server's id and address, with one text form that an invite carries. `JoinAsk::from_args` reads an
+  invite from the command line. An invite is news; the engine never joins by itself.
+- What strangers wrote is cut to length and stripped of control characters. Store ids and tickets never show in `Debug`.
+- `messages()` is the store's small encrypted messages to and from a server.
+- `LocalStore::in_town` with `LocalTown`, a stand-in for the store's servers, tickets and messages in one process. It
+  has no lobbies.
+
+**Tests.** `joining.rs`, `services.rs`, and `tests/steam.rs` over the fake library. Tested against a fake library only;
+never run against Steam.
+
+**Decided (the Decision Maker).** `reviews/steam-joining-ruling.md`.
+
+**Still open.** Person checks, with PLAT-46's: with a real app id, invite a friend to a lobby, press "Join game" with the
+game running and closed, own and not own an add-on, and read the presence text on a friend's list. Confirm with Valve's
+terms or support that these messages are encrypted and name their sender truly.
 
 **Spec.** [platform.md](../../modules/core/platform.md).
 
@@ -2855,5 +2876,46 @@ within a frame, 10 to 278 ms.
 **Decided (the Decision Maker, 2026-12-28, not Ollie).** `reviews/engine-feedback-12-ruling.md`.
 
 **Before `done`.** One run in Proton and one on real Windows, each with keys and clicks at a low frame rate.
+
+**Spec.** [platform.md](../../modules/core/platform.md).
+
+### PLAT-54 Steam for a dedicated server
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | PLAT-47 | review |
+
+**Goal.** A dedicated server that is known to Steam, listed there, and able to check its players' tickets.
+
+**Built (review).** `steam::SteamServer`, behind the `steam-server` feature: sign in without a name or with the operator's
+account token, the listing, messages (`StoreMessages`) and ticket checks (`TicketChecks`). It shares the unsafe layer with
+`SteamStore` and nothing else. `xtask check-server` still refuses `steam` in a server, now also when another feature turns it
+on. It is for a server's own process: one Steam in a process.
+
+**Tests.** `tests/steam.rs` over the fake library. Never run against Steam.
+
+**Decided (the Decision Maker).** `reviews/steam-joining-ruling.md`.
+
+**Still open.** Person checks: with a real app id, start with and without an account token; see the server in the list; a
+ticket passes, a ticket for another server does not, and closing the player's game says so. Review of the `unsafe` code.
+
+**Spec.** [platform.md](../../modules/core/platform.md).
+
+### PLAT-55 The store's list of servers
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | S | PLAT-47 | review |
+
+**Goal.** A game's own server browser over Steam's list.
+
+**Built (review).** `PlatformServices::find_servers`: the internet or the local network, by map, tags, room and players,
+handed over in parts with each one's ping, at most 5,000. Steam's list wants a C++ object to call back; the engine gives it
+one whose methods do nothing, and reads the list by asking once a pump.
+
+**Tests.** `tests/steam.rs` over the fake library. Never run against Steam.
+
+**Still open.** Person checks: the do-nothing object on Windows, Linux and macOS; whether a server with a closed query
+port is listed. Favourites, history and a friends' list are not built.
 
 **Spec.** [platform.md](../../modules/core/platform.md).

@@ -157,6 +157,8 @@ pub struct CrowdConfig {
     pub ticks: u64,
     /// The server's worker threads (REPL-12). The clients have none.
     pub server_workers: usize,
+    /// The tick rate of the server and the clients (NETC-64).
+    pub tick_hz: u32,
 }
 
 impl CrowdConfig {
@@ -168,6 +170,7 @@ impl CrowdConfig {
             warm: 120,
             ticks: 180,
             server_workers: 0,
+            tick_hz: euc_gameplay_net::harness::HZ,
         }
     }
 
@@ -212,12 +215,13 @@ pub struct CrowdReport {
     pub ticks: u64,
     /// The server's worker threads, which its times depend on.
     pub server_workers: usize,
+    pub tick_hz: u32,
     /// Clients still connected at the end.
     pub connected: usize,
     /// The server's frame, and a client's, each over every frame measured.
     pub server_ms: Times,
     pub client_ms: Times,
-    /// Server frames over a 60 Hz tick.
+    /// Server frames over the time a tick has.
     pub over_tick: usize,
     /// Payload bytes a second to a client and from one, on average.
     pub down_bps: f64,
@@ -354,6 +358,7 @@ pub fn run(config: &CrowdConfig) -> Result<CrowdReport, String> {
         // They all come from one address, and would wait for each other.
         joins_at_once: Some(1000),
         server_workers: Some(config.server_workers),
+        tick_hz: config.tick_hz,
         ..Setup::pawn()
     };
     debug_assert!(intent().slots.len() >= 2);
@@ -369,7 +374,7 @@ pub fn run(config: &CrowdConfig) -> Result<CrowdReport, String> {
         // A measurement; it never steers the simulation.
         #[allow(clippy::disallowed_methods)]
         let started = Instant::now();
-        app.step_frames(1, euc_gameplay_net::harness::DT);
+        app.step_frames(1, 1.0 / f64::from(config.tick_hz));
         #[allow(clippy::disallowed_methods)]
         let ms = started.elapsed().as_secs_f64() * 1000.0;
         ms
@@ -395,7 +400,7 @@ pub fn run(config: &CrowdConfig) -> Result<CrowdReport, String> {
         note_swings(&world, frame, true, &mut given);
     }
     let after = totals(&scene);
-    let seconds = config.ticks as f64 / 60.0;
+    let seconds = config.ticks as f64 / f64::from(config.tick_hz);
     let each = |bytes: u64| bytes as f64 / seconds / clients.max(1) as f64;
     let (predicted, resimulated) = (
         after.predicted - before.predicted,
@@ -409,8 +414,12 @@ pub fn run(config: &CrowdConfig) -> Result<CrowdReport, String> {
         clients,
         ticks: config.ticks,
         server_workers: config.server_workers,
+        tick_hz: config.tick_hz,
         connected: (0..clients).filter(|&i| scene.conn(i).is_some()).count(),
-        over_tick: server_ms.iter().filter(|ms| **ms > 1000.0 / 60.0).count(),
+        over_tick: server_ms
+            .iter()
+            .filter(|ms| **ms > 1000.0 / f64::from(config.tick_hz))
+            .count(),
         server_ms: Times::of(server_ms.clone()),
         client_ms: Times::of(client_ms.clone()),
         down_bps: each(after.down - before.down),

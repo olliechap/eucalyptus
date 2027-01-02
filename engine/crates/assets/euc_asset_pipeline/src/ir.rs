@@ -163,6 +163,21 @@ pub struct MeshIr {
     pub submeshes: Vec<Submesh>,
     /// Blend shapes, in the source's order (APIPE-05).
     pub morph_targets: Vec<MorphTargetIr>,
+    /// The side in texels that `uv1` was laid out for as lightmap UVs (LGT-71); 0 for a source's
+    /// own second set, or none. [`SceneIr`]'s wire form does not hold it, since the UVs are laid out
+    /// after it is read.
+    pub lightmap_resolution: u32,
+}
+
+/// The largest [`MeshIr::lightmap_resolution`], in texels.
+pub const MAX_LIGHTMAP_RESOLUTION: u32 = 8192;
+
+/// `stream`'s entries copied through `remap`; empty stays empty.
+fn split<T: Copy>(stream: &[T], remap: &[u32]) -> Vec<T> {
+    if stream.is_empty() {
+        return Vec::new();
+    }
+    remap.iter().map(|v| stream[*v as usize]).collect()
 }
 
 /// A blend shape: per-vertex offsets from the base mesh at full weight.
@@ -186,6 +201,63 @@ impl MeshIr {
 
     pub fn is_skinned(&self) -> bool {
         !self.joints.is_empty()
+    }
+
+    /// The mesh with each vertex copied from `remap`'s, every stream (normals, tangents, both UV
+    /// sets, colours, skin, morph offsets) with it, these triangles, and `uv1` as its second UV set,
+    /// laid out as lightmap UVs `resolution` texels a side. Refused when they were not laid out for
+    /// this mesh: each triangle must name the same corners as before, so the split changes no
+    /// surface.
+    pub fn split_for_uv1(
+        &self,
+        remap: &[u32],
+        indices: &[u32],
+        uv1: &[[f32; 2]],
+        resolution: u32,
+    ) -> Result<MeshIr, AssetError> {
+        let n = self.positions.len();
+        if indices.len() != self.indices.len()
+            || uv1.len() != remap.len()
+            || remap.iter().any(|v| *v as usize >= n)
+            || indices.iter().any(|i| *i as usize >= remap.len())
+            || self.validate().is_err()
+        {
+            return Err(AssetError::Mesh(
+                "the lightmap UVs were not laid out for this mesh".into(),
+            ));
+        }
+        let same = indices
+            .iter()
+            .zip(&self.indices)
+            .all(|(new, old)| remap[*new as usize] == *old);
+        if !same {
+            return Err(AssetError::Mesh(
+                "the lightmap UVs' triangles are not the mesh's".into(),
+            ));
+        }
+        Ok(MeshIr {
+            name: self.name.clone(),
+            positions: split(&self.positions, remap),
+            normals: split(&self.normals, remap),
+            tangents: split(&self.tangents, remap),
+            uv0: split(&self.uv0, remap),
+            uv1: uv1.to_vec(),
+            colors: split(&self.colors, remap),
+            joints: split(&self.joints, remap),
+            weights: split(&self.weights, remap),
+            indices: indices.to_vec(),
+            submeshes: self.submeshes.clone(),
+            morph_targets: self
+                .morph_targets
+                .iter()
+                .map(|t| MorphTargetIr {
+                    name: t.name.clone(),
+                    deltas: split(&t.deltas, remap),
+                    normal_deltas: split(&t.normal_deltas, remap),
+                })
+                .collect(),
+            lightmap_resolution: resolution,
+        })
     }
 
     /// Checks that streams have one entry per vertex and indices are in range.
@@ -228,6 +300,15 @@ impl MeshIr {
                     self.name, target.name
                 )));
             }
+        }
+        if self.lightmap_resolution > MAX_LIGHTMAP_RESOLUTION
+            || (self.lightmap_resolution != 0 && self.uv1.is_empty())
+        {
+            return Err(AssetError::Mesh(format!(
+                "{}: a lightmap layout of {} texels needs a second UV set and at most \
+                 {MAX_LIGHTMAP_RESOLUTION} texels",
+                self.name, self.lightmap_resolution
+            )));
         }
         if self.joints.len() != self.weights.len() {
             return Err(AssetError::Mesh(format!(
@@ -723,6 +804,8 @@ impl Wire for MeshIr {
             indices: r.get()?,
             submeshes: r.get()?,
             morph_targets: r.get()?,
+            // Lightmap UVs are laid out after a scene is read (LGT-71).
+            lightmap_resolution: 0,
         };
         Ok(mesh)
     }

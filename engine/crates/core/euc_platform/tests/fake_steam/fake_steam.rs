@@ -18,6 +18,10 @@ pub const NOT_STORED: i32 = 6;
 pub const NO_INTERFACE: i32 = 7;
 pub const NO_OVERLAY: i32 = 8;
 
+pub const NO_TICKET: i32 = 9;
+pub const LOBBY_FULL: i32 = 10;
+pub const WRONG_APP: i32 = 11;
+
 const ME: u64 = 76_561_197_960_287_930;
 
 #[derive(Default)]
@@ -39,6 +43,16 @@ struct Fake {
     messages: VecDeque<(i32, Vec<u8>)>,
     /// The callback handed out and not freed.
     held: Option<Vec<u8>>,
+    /// What else was asked of it, in order, for the test to read.
+    log: Vec<String>,
+    launch_line: String,
+    lobby_data: BTreeMap<String, String>,
+    /// How many of its servers have answered the search, and whether it goes on.
+    answered: i32,
+    searching: bool,
+    inbox: VecDeque<(u64, Vec<u8>)>,
+    /// Messages handed out and not released.
+    out: i32,
     uploads_waiting: i32,
     most_uploads_waiting: i32,
 }
@@ -92,6 +106,16 @@ impl Packed {
         self.0.extend(v.to_ne_bytes());
         self
     }
+    /// One of Steam's ids, which lies wherever the last field ended.
+    fn id(mut self, v: u64) -> Self {
+        self.0.extend(v.to_ne_bytes());
+        self
+    }
+    /// An answer that holds ids and nothing wider than 4 bytes beside them.
+    fn done_ids(mut self) -> Vec<u8> {
+        self.pad(4);
+        self.0
+    }
     fn done(mut self) -> Vec<u8> {
         self.pad(8);
         self.0
@@ -125,6 +149,12 @@ pub extern "C" fn fake_mode(mode: i32) {
     };
 }
 
+/// Sets what goes wrong from now on, and forgets nothing.
+#[no_mangle]
+pub extern "C" fn fake_turns(mode: i32) {
+    fake().mode = mode;
+}
+
 #[no_mangle]
 pub extern "C" fn fake_say(id: i32, first: i32, second: i32, size: i32) {
     let mut bytes = Vec::new();
@@ -143,6 +173,7 @@ pub extern "C" fn fake_count(which: i32) -> i32 {
     match which {
         0 => f.starts,
         1 => f.pipe_frames,
+        3 => f.out,
         _ => f.most_uploads_waiting,
     }
 }
@@ -274,6 +305,13 @@ interfaces! {
     SteamAPI_SteamFriends_v018 = 0x30;
     SteamAPI_SteamUtils_v010 = 0x40;
     SteamAPI_SteamUser_v023 = 0x50;
+    SteamAPI_SteamMatchmaking_v009 = 0x60;
+    SteamAPI_SteamMatchmakingServers_v002 = 0x70;
+    SteamAPI_SteamApps_v009 = 0x80;
+    SteamAPI_SteamNetworkingMessages_SteamAPI_v002 = 0x90;
+    SteamAPI_SteamGameServerUtils_v010 = 0xa0;
+    SteamAPI_SteamGameServer_v015 = 0xb0;
+    SteamAPI_SteamGameServerNetworkingMessages_SteamAPI_v002 = 0x90;
 }
 
 fn on(this: *mut c_void, want: usize) {
@@ -288,8 +326,8 @@ pub extern "C" fn SteamAPI_ISteamUser_GetSteamID(this: *mut c_void) -> u64 {
 
 #[no_mangle]
 pub extern "C" fn SteamAPI_ISteamUtils_GetAppID(this: *mut c_void) -> u32 {
-    on(this, 0x40);
-    480
+    assert!([0x40, 0xa0].contains(&(this as usize)));
+    if fake().mode == WRONG_APP { 481 } else { 480 }
 }
 
 #[no_mangle]
@@ -329,7 +367,7 @@ pub extern "C" fn SteamAPI_ISteamFriends_GetFriendPersonaName(
     who: u64,
 ) -> *const c_char {
     on(this, 0x30);
-    if who == ME { c"Ash" } else { c"Rowan" }.as_ptr()
+    if who == ME { c"Ash" } else { c"Ro\u{202e}wan\n" }.as_ptr()
 }
 
 #[no_mangle]
@@ -550,4 +588,609 @@ pub unsafe extern "C" fn SteamAPI_ISteamRemoteStorage_FileDelete(
 ) -> bool {
     on(this, 0x20);
     fake().files.remove(&unsafe { name(file) }).is_some()
+}
+
+// Finding others: tickets, presence, lobbies and the list of servers.
+
+const LOBBY: u64 = 0x0186_0000_0000_0007;
+
+fn log(text: String) {
+    fake().log.push(text);
+}
+
+/// What was logged since the last look.
+#[no_mangle]
+pub unsafe extern "C" fn fake_log(out: *mut u8, most: usize) -> usize {
+    let text = std::mem::take(&mut fake().log).join("\n");
+    let n = text.len().min(most);
+    unsafe { std::ptr::copy_nonoverlapping(text.as_ptr(), out, n) };
+    n
+}
+
+/// Says callback `id` with these bytes.
+#[no_mangle]
+pub unsafe extern "C" fn fake_say_bytes(id: i32, data: *const u8, len: usize) {
+    let bytes = unsafe { std::slice::from_raw_parts(data, len) }.to_vec();
+    fake().messages.push_back((id, bytes));
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn fake_launch_line(line: *const c_char) {
+    fake().launch_line = unsafe { name(line) };
+}
+
+/// A message from `from` arrives.
+#[no_mangle]
+pub unsafe extern "C" fn fake_message(from: u64, data: *const u8, len: usize) {
+    let bytes = unsafe { std::slice::from_raw_parts(data, len) }.to_vec();
+    fake().inbox.push_back((from, bytes));
+}
+
+/// So many servers have answered, and the search goes on or not.
+#[no_mangle]
+pub extern "C" fn fake_servers(answered: i32, searching: i32) {
+    let mut f = fake();
+    f.answered = answered;
+    f.searching = searching != 0;
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn SteamAPI_ISteamUser_GetAuthSessionTicket(
+    this: *mut c_void,
+    out: *mut c_void,
+    most: i32,
+    len: *mut u32,
+    server: *const Identity,
+) -> u32 {
+    on(this, 0x50);
+    let server = unsafe { (*server).id };
+    log(format!("ticket for {server}"));
+    let ticket = b"TICKET";
+    assert!(most as usize >= ticket.len());
+    unsafe {
+        std::ptr::copy_nonoverlapping(ticket.as_ptr(), out.cast(), ticket.len());
+        len.write(ticket.len() as u32);
+    }
+    let mut f = fake();
+    if f.mode == CALL_FAILS {
+        return 0;
+    }
+    if f.mode != NO_TICKET {
+        f.messages.push_back((163, Packed::default().i32(31).i32(1).done()));
+    }
+    31
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn SteamAPI_ISteamUser_GetAuthTicketForWebApi(
+    this: *mut c_void,
+    service: *const c_char,
+) -> u32 {
+    on(this, 0x50);
+    log(format!("token for {}", unsafe { name(service) }));
+    let mut bytes = Packed::default().i32(32).i32(1).i32(5).done();
+    bytes.truncate(12);
+    bytes.extend(b"TOKEN");
+    bytes.resize(12 + 2560, 0);
+    fake().messages.push_back((168, bytes));
+    32
+}
+
+#[no_mangle]
+pub extern "C" fn SteamAPI_ISteamUser_CancelAuthTicket(this: *mut c_void, ticket: u32) {
+    on(this, 0x50);
+    log(format!("cancel {ticket}"));
+}
+
+#[no_mangle]
+pub extern "C" fn SteamAPI_ISteamApps_BIsDlcInstalled(this: *mut c_void, app: u32) -> bool {
+    on(this, 0x80);
+    app == 990
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn SteamAPI_ISteamApps_GetLaunchCommandLine(
+    this: *mut c_void,
+    out: *mut c_char,
+    most: i32,
+) -> i32 {
+    on(this, 0x80);
+    let line = fake().launch_line.clone();
+    assert!(line.len() < most as usize);
+    unsafe { std::ptr::copy_nonoverlapping(line.as_ptr().cast(), out, line.len()) };
+    line.len() as i32
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn SteamAPI_ISteamFriends_SetRichPresence(
+    this: *mut c_void,
+    key: *const c_char,
+    value: *const c_char,
+) -> bool {
+    on(this, 0x30);
+    log(format!("{}={}", unsafe { name(key) }, unsafe { name(value) }));
+    true
+}
+
+#[no_mangle]
+pub extern "C" fn SteamAPI_ISteamFriends_ActivateGameOverlayInviteDialog(
+    this: *mut c_void,
+    lobby: u64,
+) {
+    on(this, 0x30);
+    assert_eq!(lobby, LOBBY);
+    log("invite".into());
+}
+
+#[no_mangle]
+pub extern "C" fn SteamAPI_ISteamMatchmaking_CreateLobby(
+    this: *mut c_void,
+    kind: i32,
+    most: i32,
+) -> u64 {
+    on(this, 0x60);
+    log(format!("lobby {kind} {most}"));
+    fake().answer(513, Packed::default().i32(1).u64(LOBBY).done())
+}
+
+#[no_mangle]
+pub extern "C" fn SteamAPI_ISteamMatchmaking_JoinLobby(this: *mut c_void, lobby: u64) -> u64 {
+    on(this, 0x60);
+    let response = if fake().mode == LOBBY_FULL { 4 } else { 1 };
+    let bytes = Packed::default().u64(lobby).i32(0).u8(0).i32(response).done();
+    fake().answer(504, bytes)
+}
+
+#[no_mangle]
+pub extern "C" fn SteamAPI_ISteamMatchmaking_LeaveLobby(this: *mut c_void, lobby: u64) {
+    on(this, 0x60);
+    assert_eq!(lobby, LOBBY);
+    log("leave".into());
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn SteamAPI_ISteamMatchmaking_AddRequestLobbyListStringFilter(
+    this: *mut c_void,
+    key: *const c_char,
+    value: *const c_char,
+    compare: i32,
+) {
+    on(this, 0x60);
+    log(format!("with {} {} {compare}", unsafe { name(key) }, unsafe { name(value) }));
+}
+
+#[no_mangle]
+pub extern "C" fn SteamAPI_ISteamMatchmaking_AddRequestLobbyListFilterSlotsAvailable(
+    this: *mut c_void,
+    places: i32,
+) {
+    on(this, 0x60);
+    log(format!("places {places}"));
+}
+
+#[no_mangle]
+pub extern "C" fn SteamAPI_ISteamMatchmaking_AddRequestLobbyListResultCountFilter(
+    this: *mut c_void,
+    _most: i32,
+) {
+    on(this, 0x60);
+}
+
+#[no_mangle]
+pub extern "C" fn SteamAPI_ISteamMatchmaking_RequestLobbyList(this: *mut c_void) -> u64 {
+    on(this, 0x60);
+    fake().answer(510, 2i32.to_ne_bytes().to_vec())
+}
+
+#[no_mangle]
+pub extern "C" fn SteamAPI_ISteamMatchmaking_GetLobbyByIndex(this: *mut c_void, i: i32) -> u64 {
+    on(this, 0x60);
+    assert!((0..2).contains(&i));
+    LOBBY + i as u64
+}
+
+#[no_mangle]
+pub extern "C" fn SteamAPI_ISteamMatchmaking_GetNumLobbyMembers(this: *mut c_void, _: u64) -> i32 {
+    on(this, 0x60);
+    2
+}
+
+#[no_mangle]
+pub extern "C" fn SteamAPI_ISteamMatchmaking_GetLobbyMemberByIndex(
+    this: *mut c_void,
+    _: u64,
+    i: i32,
+) -> u64 {
+    on(this, 0x60);
+    [ME, 5][i as usize]
+}
+
+#[no_mangle]
+pub extern "C" fn SteamAPI_ISteamMatchmaking_GetLobbyOwner(this: *mut c_void, lobby: u64) -> u64 {
+    on(this, 0x60);
+    if lobby == LOBBY { ME } else { 5 }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn SteamAPI_ISteamMatchmaking_GetLobbyData(
+    this: *mut c_void,
+    _: u64,
+    key: *const c_char,
+) -> *const c_char {
+    on(this, 0x60);
+    // Kept for good, as Steam keeps its own for a while.
+    let value = fake().lobby_data.get(&unsafe { name(key) }).cloned().unwrap_or_default();
+    std::ffi::CString::new(value).unwrap().into_raw()
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn SteamAPI_ISteamMatchmaking_SetLobbyData(
+    this: *mut c_void,
+    lobby: u64,
+    key: *const c_char,
+    value: *const c_char,
+) -> bool {
+    on(this, 0x60);
+    if lobby != LOBBY {
+        return false;
+    }
+    let (key, value) = unsafe { (name(key), name(value)) };
+    fake().lobby_data.insert(key, value);
+    true
+}
+
+#[no_mangle]
+pub extern "C" fn SteamAPI_ISteamMatchmaking_SetLobbyJoinable(
+    this: *mut c_void,
+    lobby: u64,
+    open: bool,
+) -> bool {
+    on(this, 0x60);
+    log(format!("open {open}"));
+    lobby == LOBBY
+}
+
+#[no_mangle]
+pub extern "C" fn SteamAPI_ISteamMatchmaking_SetLobbyGameServer(
+    this: *mut c_void,
+    lobby: u64,
+    ip: u32,
+    port: u16,
+    server: u64,
+) {
+    on(this, 0x60);
+    let mut bytes = Packed::default().u64(lobby).u64(server).i32(ip as i32).done();
+    bytes.extend(port.to_ne_bytes());
+    bytes.extend([0; 2]);
+    fake().messages.push_back((509, bytes));
+}
+
+const LIST: usize = 0x700;
+
+#[no_mangle]
+pub unsafe extern "C" fn SteamAPI_ISteamMatchmakingServers_RequestInternetServerList(
+    this: *mut c_void,
+    app: u32,
+    filters: *const *const [[u8; 256]; 2],
+    count: u32,
+    listener: *const *const extern "C" fn(*mut c_void, *mut c_void, i32),
+) -> *mut c_void {
+    on(this, 0x70);
+    for i in 0..count as usize {
+        let [key, value] = unsafe { **filters.add(i) };
+        let text = |b: &[u8]| String::from_utf8(b.split(|b| *b == 0).next().unwrap().into()).unwrap();
+        log(format!("filter {}={}", text(&key), text(&value)));
+    }
+    log(format!("list {app}"));
+    // Steam calls the listener's methods: the three it has.
+    for method in 0..3 {
+        unsafe { (*(*listener).add(method))(listener as *mut c_void, LIST as *mut c_void, 0) };
+    }
+    fake().searching = true;
+    LIST as *mut c_void
+}
+
+#[no_mangle]
+pub extern "C" fn SteamAPI_ISteamMatchmakingServers_RequestLANServerList(
+    this: *mut c_void,
+    app: u32,
+    _listener: *const c_void,
+) -> *mut c_void {
+    on(this, 0x70);
+    log(format!("local list {app}"));
+    LIST as *mut c_void
+}
+
+#[no_mangle]
+pub extern "C" fn SteamAPI_ISteamMatchmakingServers_GetServerCount(
+    this: *mut c_void,
+    list: *mut c_void,
+) -> i32 {
+    on(this, 0x70);
+    assert_eq!(list as usize, LIST);
+    if fake().answered == 0 { 0 } else { 3 }
+}
+
+#[no_mangle]
+pub extern "C" fn SteamAPI_ISteamMatchmakingServers_IsRefreshing(
+    this: *mut c_void,
+    list: *mut c_void,
+) -> bool {
+    on(this, 0x70);
+    assert_eq!(list as usize, LIST);
+    fake().searching
+}
+
+#[no_mangle]
+pub extern "C" fn SteamAPI_ISteamMatchmakingServers_GetServerDetails(
+    this: *mut c_void,
+    list: *mut c_void,
+    i: i32,
+) -> *const u8 {
+    on(this, 0x70);
+    assert_eq!(list as usize, LIST);
+    assert!((0..3).contains(&i));
+    let mut text = Vec::new();
+    text.extend((40000 + i as u16).to_ne_bytes());
+    text.extend(40100u16.to_ne_bytes());
+    text.extend(0xcb00_7105u32.to_ne_bytes());
+    text.extend(31i32.to_ne_bytes());
+    text.extend([(i < fake().answered) as u8, 0]);
+    let field = |text: &mut Vec<u8>, value: &str, len: usize| {
+        text.extend(value.as_bytes());
+        text.extend(vec![0; len - value.len()]);
+    };
+    field(&mut text, "480", 32);
+    field(&mut text, "harbour", 32);
+    field(&mut text, "A game", 64);
+    text.extend([0; 2]);
+    for n in [480, 12, 100, 2] {
+        text.extend(i32::to_ne_bytes(n));
+    }
+    text.extend([1, 0, 0, 0]);
+    text.extend([0; 8]);
+    field(&mut text, "North\u{7}", 64);
+    field(&mut text, "duel,eu", 128);
+    text.extend((0x0140_0000_0000_0000u64 + i as u64).to_ne_bytes());
+    assert_eq!(text.len(), 372);
+    text.leak().as_ptr()
+}
+
+#[no_mangle]
+pub extern "C" fn SteamAPI_ISteamMatchmakingServers_CancelQuery(
+    this: *mut c_void,
+    list: *mut c_void,
+) {
+    on(this, 0x70);
+    assert_eq!(list as usize, LIST);
+}
+
+#[no_mangle]
+pub extern "C" fn SteamAPI_ISteamMatchmakingServers_ReleaseRequest(
+    this: *mut c_void,
+    list: *mut c_void,
+) {
+    on(this, 0x70);
+    assert_eq!(list as usize, LIST);
+    log("list over".into());
+}
+
+// Messages between users.
+
+#[repr(C)]
+pub struct Identity {
+    kind: i32,
+    size: i32,
+    id: u64,
+    rest: [u8; 120],
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn SteamAPI_SteamNetworkingIdentity_Clear(at: *mut Identity) {
+    unsafe { at.write(Identity { kind: 0, size: 0, id: 0, rest: [0; 120] }) };
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn SteamAPI_SteamNetworkingIdentity_SetSteamID64(at: *mut Identity, id: u64) {
+    unsafe {
+        (*at).kind = 16;
+        (*at).size = 8;
+        (*at).id = id;
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn SteamAPI_SteamNetworkingIdentity_GetSteamID64(at: *const Identity) -> u64 {
+    unsafe { if (*at).kind == 16 { (*at).id } else { 0 } }
+}
+
+#[repr(C)]
+pub struct Received {
+    data: *mut u8,
+    size: i32,
+    connection: u32,
+    from: Identity,
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn SteamAPI_ISteamNetworkingMessages_SendMessageToUser(
+    this: *mut c_void,
+    to: *const Identity,
+    data: *const c_void,
+    len: u32,
+    flags: i32,
+    channel: i32,
+) -> i32 {
+    on(this, 0x90);
+    assert_eq!((flags, channel), (8, 0));
+    let data = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), len as usize) };
+    log(format!("to {}: {}", unsafe { (*to).id }, String::from_utf8_lossy(data)));
+    1
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn SteamAPI_ISteamNetworkingMessages_ReceiveMessagesOnChannel(
+    this: *mut c_void,
+    channel: i32,
+    out: *mut *mut Received,
+    most: i32,
+) -> i32 {
+    on(this, 0x90);
+    assert_eq!(channel, 0);
+    let mut f = fake();
+    let mut n = 0;
+    while n < most && !f.inbox.is_empty() {
+        let (from, data) = f.inbox.pop_front().unwrap();
+        let size = data.len() as i32;
+        let message = Received {
+            data: data.leak().as_mut_ptr(),
+            size,
+            connection: 0,
+            from: Identity { kind: 16, size: 8, id: from, rest: [0; 120] },
+        };
+        unsafe { out.add(n as usize).write(Box::leak(Box::new(message))) };
+        f.out += 1;
+        n += 1;
+    }
+    n
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn SteamAPI_SteamNetworkingMessage_t_Release(message: *mut Received) {
+    drop(unsafe { Box::from_raw(message) });
+    fake().out -= 1;
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn SteamAPI_ISteamNetworkingMessages_AcceptSessionWithUser(
+    this: *mut c_void,
+    who: *const Identity,
+) -> bool {
+    on(this, 0x90);
+    log(format!("accept {}", unsafe { (*who).id }));
+    true
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn SteamAPI_ISteamNetworkingMessages_CloseSessionWithUser(
+    this: *mut c_void,
+    who: *const Identity,
+) -> bool {
+    on(this, 0x90);
+    log(format!("close {}", unsafe { (*who).id }));
+    true
+}
+
+// A server's half.
+
+#[no_mangle]
+pub unsafe extern "C" fn SteamInternal_GameServer_Init_V2(
+    ip: u32,
+    game: u16,
+    query: u16,
+    mode: i32,
+    version: *const c_char,
+    interfaces: *const c_char,
+    message: *mut c_char,
+) -> i32 {
+    let mut f = fake();
+    if f.mode == OLD_LIBRARY_MESSAGE {
+        let text = b"No app id\0";
+        unsafe { std::ptr::copy_nonoverlapping(text.as_ptr().cast(), message, text.len()) };
+        return 1;
+    }
+    let mut names = Vec::new();
+    let mut at = interfaces;
+    while unsafe { at.read() } != 0 {
+        let one = unsafe { name(at) };
+        at = unsafe { at.add(one.len() + 1) };
+        names.push(one);
+    }
+    f.running = true;
+    f.starts += 1;
+    f.log.push(format!("start {ip} {game} {query} {mode} {} {names:?}", unsafe { name(version) }));
+    0
+}
+
+#[no_mangle]
+pub extern "C" fn SteamGameServer_Shutdown() {
+    SteamAPI_Shutdown();
+}
+
+#[no_mangle]
+pub extern "C" fn SteamGameServer_GetHSteamPipe() -> i32 {
+    7
+}
+
+#[no_mangle]
+pub extern "C" fn SteamAPI_ISteamGameServer_GetSteamID(this: *mut c_void) -> u64 {
+    on(this, 0xb0);
+    0x0140_0000_0000_0001
+}
+
+macro_rules! texts {
+    ($($name:ident)*) => {$(
+        #[no_mangle]
+        pub unsafe extern "C" fn $name(this: *mut c_void, text: *const c_char) {
+            on(this, 0xb0);
+            let what = stringify!($name).rsplit('_').next().unwrap();
+            log(format!("{what} {}", unsafe { name(text) }));
+        }
+    )*};
+}
+texts! {
+    SteamAPI_ISteamGameServer_SetProduct
+    SteamAPI_ISteamGameServer_SetGameDescription
+    SteamAPI_ISteamGameServer_SetModDir
+    SteamAPI_ISteamGameServer_LogOn
+    SteamAPI_ISteamGameServer_SetServerName
+    SteamAPI_ISteamGameServer_SetMapName
+    SteamAPI_ISteamGameServer_SetGameTags
+}
+
+macro_rules! numbers {
+    ($($name:ident: $kind:ty;)*) => {$(
+        #[no_mangle]
+        pub extern "C" fn $name(this: *mut c_void, n: $kind) {
+            on(this, 0xb0);
+            let what = stringify!($name).rsplit('_').next().unwrap();
+            log(format!("{what} {n}"));
+        }
+    )*};
+}
+numbers! {
+    SteamAPI_ISteamGameServer_SetDedicatedServer: bool;
+    SteamAPI_ISteamGameServer_SetMaxPlayerCount: i32;
+    SteamAPI_ISteamGameServer_SetBotPlayerCount: i32;
+    SteamAPI_ISteamGameServer_SetPasswordProtected: bool;
+    SteamAPI_ISteamGameServer_SetAdvertiseServerActive: bool;
+    SteamAPI_ISteamGameServer_EndAuthSession: u64;
+}
+
+#[no_mangle]
+pub extern "C" fn SteamAPI_ISteamGameServer_LogOnAnonymous(this: *mut c_void) {
+    on(this, 0xb0);
+    fake().messages.push_back((101, Vec::new()));
+}
+
+#[no_mangle]
+pub extern "C" fn SteamAPI_ISteamGameServer_LogOff(this: *mut c_void) {
+    on(this, 0xb0);
+    log("LogOff".into());
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn SteamAPI_ISteamGameServer_BeginAuthSession(
+    this: *mut c_void,
+    ticket: *const c_void,
+    len: i32,
+    player: u64,
+) -> i32 {
+    on(this, 0xb0);
+    if unsafe { std::slice::from_raw_parts(ticket.cast::<u8>(), len as usize) } != b"TICKET" {
+        return 1;
+    }
+    let bytes = Packed::default().id(player).i32(0).id(player + 1).done_ids();
+    fake().messages.push_back((143, bytes));
+    0
 }

@@ -41,6 +41,8 @@ use crate::ir::{AlphaMode, MaterialIr, NodeIr, SkeletonIr, TextureRef, TextureUs
 #[cfg(mesh)]
 use crate::ir::{SceneIr, TextureSource};
 #[cfg(mesh)]
+use crate::lightmap_uvs::{with_lightmap_uvs, LightmapUvSettings, LIGHTMAP_UVS_VERSION};
+#[cfg(mesh)]
 use crate::mesh::{encode_cooked_mesh, optimize_mesh};
 use crate::mesh::{
     MESHLET_CONE_WEIGHT, MESHLET_MAX_TRIANGLES, MESHLET_MAX_VERTICES, MESH_PROCESSOR_VERSION,
@@ -1750,6 +1752,17 @@ fn source_key_at(ctx: &Ctx, job: &Job, anim_version: u32) -> CacheKey {
     {
         key = key.input("bc7-quality", ctx.bc7_quality.as_str().as_bytes());
     }
+    // A scene whose source asks for lightmap UVs keys on the version of their layout; no other
+    // scene adds this input, so every other key stays as it was (LGT-71). A malformed setting adds
+    // nothing here and fails the cook.
+    #[cfg(mesh)]
+    if job.type_id == types::SCENE
+        && let Ok(LightmapUvSettings {
+            texels_per_m: Some(_),
+        }) = LightmapUvSettings::from_importer(Some(&job.importer))
+    {
+        key = key.input("lightmap-uvs", &LIGHTMAP_UVS_VERSION.to_le_bytes());
+    }
     // A virtual texture keys on everything its pages and fallback are cooked with; no other
     // source adds this input, so every other key stays as it was (APIPE-43). A malformed
     // setting adds nothing here and fails the cook.
@@ -2349,6 +2362,7 @@ fn process_scene(
     let collider = ColliderAssetSettings::from_importer(Some(importer))?;
     // Mesh LODs the `.meta` asks for (IO-26).
     let lods = crate::mesh_lod::MeshLodSettings::from_importer(Some(importer))?;
+    let lightmap_uvs = LightmapUvSettings::from_importer(Some(importer))?;
     let collider_ids = if collider.mode == CollisionMode::None {
         Vec::new()
     } else {
@@ -2400,8 +2414,11 @@ fn process_scene(
         });
     }
     for (i, mesh) in scene.meshes.iter().enumerate() {
+        // The lightmap UVs come first (LGT-71); the collider and the mesh processors below read the
+        // mesh as imported.
+        let laid_out = with_lightmap_uvs(mesh, &lightmap_uvs)?;
         // Submeshes keep material indices into the scene's material list.
-        let (cooked, _) = optimize_mesh(mesh)?;
+        let (cooked, _) = optimize_mesh(&laid_out)?;
         let mesh_output = outputs.len();
         outputs.push(Output {
             id: mesh_ids[i].1,

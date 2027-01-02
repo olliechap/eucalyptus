@@ -156,6 +156,7 @@ impl PackageSurface {
             pso_dir: None,
             notices,
             bundle_id: None,
+            microphone_use: None,
             symbols: crate::symbols::SymbolsPolicy::Unset,
         };
         let packer = Packager::new(&PackageSettings::default())

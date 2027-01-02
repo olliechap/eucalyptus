@@ -19,6 +19,8 @@ mod async_opus;
 #[cfg(all(feature = "encode", not(target_arch = "wasm32")))]
 mod encode;
 mod opus_media;
+#[cfg(all(feature = "voice", not(target_arch = "wasm32")))]
+mod voice;
 #[cfg(all(feature = "opus", target_arch = "wasm32"))]
 mod webcodecs;
 
@@ -33,6 +35,23 @@ pub use adpcm::{decode_adpcm_block, ADPCM_BLOCK_FRAMES, ADPCM_CHANNEL_BYTES};
 pub use encode::{
     encode_opus, host_math_fingerprint, resample_to_48k, OpusEncodeSettings, OpusSignal,
 };
+
+#[cfg(all(feature = "voice", not(target_arch = "wasm32")))]
+pub use voice::{VoiceDecoder, VoiceEncodeSettings, VoiceEncoder};
+
+/// Samples in one voice packet: 20 ms at 48 kHz.
+pub const VOICE_FRAME: usize = FRAME_SAMPLES;
+/// The largest voice packet the voice encoder makes, in bytes: 20 ms at 64 kbit/s, the most
+/// it may be asked for.
+pub const MAX_VOICE_PACKET_BYTES: usize = 160;
+
+/// Whether `packet` is one the voice encoder could have made: 20 ms, mono, one frame, no longer than
+/// [`MAX_VOICE_PACKET_BYTES`]. Needs no decoder, so a server that only passes voice on can ask.
+pub fn is_voice_packet(packet: &[u8]) -> bool {
+    packet.len() <= MAX_VOICE_PACKET_BYTES
+        && packet.first().is_some_and(|toc| toc & 3 == 0)
+        && packet_shape(packet) == Some((VOICE_FRAME, false))
+}
 
 /// The lowest and highest sample rates media may have: the resampler's source range. A header
 /// outside it is refused, so a few bytes cannot size a stream's ring by a rate of `u32::MAX`

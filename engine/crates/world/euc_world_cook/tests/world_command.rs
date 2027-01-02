@@ -527,7 +527,7 @@ const EXTERIOR: [&str; 3] = [
 const INSIDE: [&str; 3] = [
     "(guid: 11, interior: Some(1), mesh: \"props/box.obj\", position: (12.0, 0.0, 12.0))",
     "(guid: 10, interior: Some(1), mesh: \"props/tall.obj\", position: (16.0, 0.5, 14.0), \
-     flags: 1)",
+     flags: 0)",
     "(guid: 12, interior: Some(2), mesh: \"props/box.obj\", position: (22.0, 0.0, 13.0))",
 ];
 
@@ -630,7 +630,9 @@ fn a_world_files_interiors_and_portals_are_cooked() {
         if id == 1 {
             // Guid 10, listed after 11, comes first.
             assert_eq!(cooked.meshes[0].position.0.x, 16.0);
-            assert_eq!(cooked.meshes[0].flags, 1);
+            // It says that it casts no shadow; what says nothing casts one (WPART-51).
+            let flags: Vec<u32> = cooked.meshes.iter().map(|m| m.flags).collect();
+            assert_eq!(flags, [0, 1]);
         }
     }
     let door = manifest.find_portal(PortalId(1)).unwrap();

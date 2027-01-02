@@ -222,7 +222,8 @@ pub fn split_mesh_levels(bytes: &[u8]) -> Option<Vec<Vec<u8>>> {
 /// The cooked bytes of `mesh` with its LODs: `finest` (its `MSH2` bytes) alone when
 /// `settings.lods` is 0, else an `MLDS` set of `settings.lods` coarser copies and `finest`.
 /// A LOD the simplifier cannot make smaller than the one before is left out, so a small mesh
-/// may get fewer levels than asked. The same mesh and settings give the same bytes.
+/// may get fewer levels than asked; so may a mesh with lightmap UVs, whose seams every LOD
+/// keeps (LGT-71). The same mesh and settings give the same bytes.
 #[cfg(mesh)]
 pub fn cook_mesh_lods(
     mesh: &crate::MeshIr,
@@ -249,7 +250,8 @@ pub fn cook_mesh_lods(
             &crate::SimplifySettings {
                 max_triangles: target,
                 max_error: 1.0,
-                force_count: true,
+                // The sloppy pass knows no seams, so it would join charts of a lightmap layout.
+                force_count: mesh.lightmap_resolution == 0,
             },
         )?;
         if stats.triangles_out >= last || stats.triangles_out == 0 {

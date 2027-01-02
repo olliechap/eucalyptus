@@ -30,6 +30,7 @@ mod codec;
 mod cue;
 mod engine;
 mod event;
+mod mic;
 mod music;
 mod output;
 mod ring;
@@ -72,6 +73,7 @@ pub use event::{
     ParamId, ParamTarget, SoundBank, SoundCone, SoundEvent, SoundEventId, SpatialMode, StealPolicy,
     SwitchId, VoicePriority, BANK_VERSION,
 };
+pub use mic::{MicFeed, MicStream, MIC_RATE};
 pub use music::{
     MusicEnd, MusicLayer, MusicPosition, MusicSegment, MusicSet, MusicState, MusicStateDef,
     MusicTransition, Quantise, Stinger, TempoChange, TempoMap, MUSIC_SET_VERSION,
@@ -85,7 +87,7 @@ pub use spatial::{
 };
 
 #[cfg(feature = "device")]
-pub use device::list_output_devices;
+pub use device::{list_input_devices, list_output_devices};
 
 /// Settings keys this crate reads.
 pub const SETTING_MASTER_DB: &str = "snd.master_db";
@@ -94,6 +96,9 @@ pub const SETTING_SFX_DB: &str = "snd.sfx_db";
 pub const SETTING_DIALOGUE_DB: &str = "snd.dialogue_db";
 pub const SETTING_UI_DB: &str = "snd.ui_db";
 pub const SETTING_AMBIENCE_DB: &str = "snd.ambience_db";
+pub const SETTING_VOICE_DB: &str = "snd.voice_db";
+/// The microphone's name, for [`MicStream::open`]; empty is the system's default.
+pub const SETTING_INPUT_DEVICE: &str = "snd.input_device";
 pub const SETTING_MUTE_UNFOCUSED: &str = "snd.mute_unfocused";
 pub const SETTING_OUTPUT_DEVICE: &str = "snd.output_device";
 pub const SETTING_OUTPUT: &str = "snd.output";
@@ -275,6 +280,7 @@ impl MixSettings {
             SETTING_DIALOGUE_DB,
             SETTING_UI_DB,
             SETTING_AMBIENCE_DB,
+            SETTING_VOICE_DB,
         ];
         for (i, key) in keys.iter().enumerate() {
             if let Some(db) = get(key).and_then(|v| v.as_f64()).filter(|v| v.is_finite()) {

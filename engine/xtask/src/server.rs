@@ -135,6 +135,13 @@ pub const WEB_BUILDS: &[(&str, &[&str])] = &[
 /// the pipeline only under `tools`, so its own row keeps the cook out of its normal build, and
 /// the format crate's row keeps it free of cook and importer code (APIPE-21).
 pub const LEAN: &[(&str, &[&str])] = &[
+    // A server with no online services links none (ONLN-34).
+    ("euc_direct_join", &["euc_online", "euc_online_svc"]),
+    // A server passes voice on and never decodes it (ONLN-33).
+    (
+        "euc_voice",
+        &["opus", "opusic-sys", "euc_audio", "euc_voice_client"],
+    ),
     (
         "euc_client",
         &[
@@ -323,6 +330,7 @@ pub const SERVER_BUILDS: &[(&str, &[&str])] = &[
     ("euc_telemetry", &["net"]),
     ("euc_telemetry", &["net", "https"]),
     ("euc_server", &[]),
+    ("euc_server", &["hosted-steam"]),
 ];
 
 /// Checks each build in `rules` ([`SERVER_BUILDS`]): the crate with no default features and the
@@ -375,7 +383,7 @@ pub fn check_server_builds(
 
 /// Features of shared crates that only a client may turn on: (crate, feature). They link no
 /// forbidden package, so [`FORBIDDEN`] cannot see them. `steam` opens the store's library
-/// (PLAT-46), which a dedicated server has no business with.
+/// (PLAT-46) for a player; a dedicated server turns on `steam-server` (PLAT-54).
 const CLIENT_FEATURES: &[(&str, &str)] = &[("euc_platform", "steam")];
 
 /// Runs `cargo metadata` in the workspace and checks every shared and server crate, then the
@@ -1119,7 +1127,8 @@ pub fn check_metadata(json: &Value) -> Result<usize, String> {
         let (parents, enabled) = meta.walk(id, roots, false, Platforms::All, &[]);
         for (found, features) in &enabled {
             for (krate, feature) in CLIENT_FEATURES {
-                if meta.packages[found].name == *krate && features.contains(*feature) {
+                let package_found = &meta.packages[found];
+                if package_found.name == *krate && package_found.turns_on(features, feature) {
                     errors.push(format!(
                         "{} ({}) turns on {krate}/{feature}, which is for clients: {}",
                         package.name,
@@ -1201,6 +1210,29 @@ struct Metadata {
     /// Package id to (package name, extern name) to resolved package id.
     resolved: BTreeMap<String, BTreeMap<(String, String), String>>,
     members: Vec<String>,
+}
+
+impl Package {
+    /// Whether the `requested` features are or turn on the package's own `feature`.
+    fn turns_on(&self, requested: &BTreeSet<String>, feature: &str) -> bool {
+        let mut seen = BTreeSet::new();
+        let mut stack: Vec<&str> = requested.iter().map(String::as_str).collect();
+        while let Some(name) = stack.pop() {
+            if name == feature {
+                return true;
+            }
+            if seen.insert(name) {
+                stack.extend(
+                    self.features
+                        .get(name)
+                        .into_iter()
+                        .flatten()
+                        .map(String::as_str),
+                );
+            }
+        }
+        false
+    }
 }
 
 impl Metadata {
@@ -2333,7 +2365,9 @@ mod tests {
     fn a_server_crate_that_turns_on_steam_is_refused() {
         let check = |sim: &[&str], server: &[&str]| {
             let mut fixture = Fixture::new();
-            let platform = json!({"default": [], "steam": []});
+            let platform = json!({
+                "default": [], "steam": [], "steam-server": [], "both": ["steam", "steam-server"]
+            });
             fixture
                 .add("euc_platform", Some("shared"), platform, &[], &[])
                 .add(
@@ -2364,6 +2398,13 @@ mod tests {
             check_metadata(&fixture.json())
         };
         assert_eq!(check(&[], &[]), Ok(3));
+        // A server's own half of Steam is for servers (PLAT-54), and brings no other.
+        assert_eq!(check(&[], &["steam-server"]), Ok(3));
+        assert!(check(&[], &["both"]).is_err());
+        let manifest =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates/core/euc_platform/Cargo.toml");
+        let manifest = std::fs::read_to_string(manifest).unwrap();
+        assert!(manifest.contains("\nsteam-server = []\n"));
         assert_eq!(
             check(&[], &["steam"]).unwrap_err(),
             "game_server (server) turns on euc_platform/steam, which is for clients: \

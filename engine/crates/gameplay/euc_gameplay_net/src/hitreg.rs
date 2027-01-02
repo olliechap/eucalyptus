@@ -550,12 +550,12 @@ impl HitregScenarios {
                 })
             }
         };
-        if request.tick_hz != 60 {
-            return Err(HitregError::Unsupported(format!(
-                "the scenarios run at 60 Hz; {} Hz waits for the tick-rate handshake",
-                request.tick_hz
-            )));
-        }
+        euc_netcode::check_tick_rate(request.tick_hz)
+            .map_err(|e| HitregError::Unsupported(e.to_string()))?;
+        let setup = Setup {
+            tick_hz: request.tick_hz,
+            ..setup
+        };
         let players = request.players;
         if !(2..=MAX_PLAYERS).contains(&players) || !players.is_multiple_of(2) {
             return Err(HitregError::Invalid {

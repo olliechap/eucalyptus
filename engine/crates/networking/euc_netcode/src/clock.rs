@@ -29,7 +29,9 @@
 //! the loop's delay is one round trip plus the filters, about 15 ticks at 150 ms. A proportional
 //! gain `g` per tick gives a time constant of `1/g` ticks; with `g · delay` near 0.5 the loop
 //! settles without ringing. `GAIN = 0.03` is about 0.45 at 150 ms and converges a 3-tick error in
-//! under 2 s at a 0.05 bound.
+//! under 2 s at a 0.05 bound. At 30 Hz the same round trip is half as many ticks, so the same gain
+//! rings less, and the bound, a share of the time passing, closes an error of so many
+//! milliseconds just as fast.
 //!
 //! The controller is pure arithmetic over the reports and transport stats it is given: no wall
 //! clock and no randomness, so the same inputs give the same outputs.
@@ -37,7 +39,7 @@
 use euc_kernel::TickClock;
 use euc_transport::TransportStats;
 
-use crate::{max_lead_ticks, NetcodeError, ServerTimingReport, MAX_WIRE_TICK};
+use crate::{check_tick_rate, max_lead_ticks, NetcodeError, ServerTimingReport, MAX_WIRE_TICK};
 
 /// An error past this many milliseconds, on three consecutive reports, moves the predicted tick
 /// at once instead of dilating (module spec "Clock sync and time dilation", NC-D2).
@@ -62,7 +64,7 @@ const WIRE_MARGIN_LIMIT: f32 = 64.0;
 /// Clock sync's configuration. Nothing reads settings yet, so callers pass the resolved values.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ClockSyncConfig {
-    /// `netcode.tick_hz`. Only 60 is accepted until the tick-rate handshake exists.
+    /// `netcode.tick_hz`: one of [`crate::TICK_RATES`].
     pub tick_hz: u32,
     /// `kernel.max_time_scale_nudge`. The kernel clamps again, so the effective bound is the
     /// smaller of the two.
@@ -156,12 +158,10 @@ fn sane_ms(v: f32) -> f64 {
 }
 
 impl ClockSync {
-    /// Refuses a tick rate other than 60 Hz. A non-finite or negative nudge is 0, and one past
+    /// Refuses a tick rate outside [`crate::TICK_RATES`]. A non-finite or negative nudge is 0, and one past
     /// the kernel's limit is clamped to it.
     pub fn new(config: ClockSyncConfig) -> Result<Self, NetcodeError> {
-        if config.tick_hz != 60 {
-            return Err(NetcodeError::UnsupportedTickRate(config.tick_hz));
-        }
+        check_tick_rate(config.tick_hz)?;
         let mut config = config;
         config.max_nudge = if config.max_nudge.is_finite() {
             config

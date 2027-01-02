@@ -114,9 +114,11 @@ anti-cheat restarts its warm-up when it grows.
 
 **Built (proxies led in a crowd, NETC-62, review).** The proxy lead and the draw-time sweep ask physics for the level alone (`query_statics`, PHYS-88), so a predicted tick builds the tree of bodies about once however many remote players stand near: with 64, 1.24 trees a tick for 127, and a client's p99 frame 4.7 ms for 24.4.
 
+**Built (30 ticks a second, NETC-64, review).** Netcode runs at 30 or 60 Hz (`TICK_RATES`; `NetcodeConfig::at_tick_hz`). The server's `Hello` announces its rate. A client at another is refused by name (`physics.tick_hz`, NETC-59) and keeps the server's (`ReplicationClient::server_tick_rate`), so a game can build its world at it and come back. What is tuned in ticks is right at both rates or worked out from it. The client's history and the server's rewind window are three ticks longer at 30 Hz than their milliseconds say (`netcode.max_rewind_ms` 250: 10 ticks; `netcode.server_rewind_ms` 350: 13), because the part of an age that isn't the trip is counted in ticks. So both rates serve the same round trips: a two-player soak at 150 ms and 2% loss never snaps, and the hit-registration scenario on `cross_continent` confirms every claim. With 100 players in one place the server works 45% less each second than at 60 Hz.
+
 **Built (swings in the attacker's view, GAME-86, review).** A melee swing is swept in the same rewound view as a hitscan shot, under the same cap and cover rule, on every tick its window is open.
 
-**Still to do.** Everything else below: the rest of hit registration, and rollback mode. Clock sync and the input buffer read no settings yet (callers and `NetcodeConfig` pass `ClockSyncConfig`, `InputBufferConfig` and the sender's base redundancy); the input message's interp delay and hit claims come with NETC-05 and NETC-06 as later message versions; each datagram's own receive time is TRAN-15's on the batched backend (listen servers on `UdpIo` keep whole-tick margins), and 128 Hz waits for the tick-rate handshake.
+**Still to do.** Everything else below: the rest of hit registration, and rollback mode. Clock sync and the input buffer read no settings yet (callers and `NetcodeConfig` pass `ClockSyncConfig`, `InputBufferConfig` and the sender's base redundancy); the input message's interp delay and hit claims come with NETC-05 and NETC-06 as later message versions; each datagram's own receive time is TRAN-15's on the batched backend (listen servers on `UdpIo` keep whole-tick margins), and 128 Hz and a switch of rate in a running match are not built.
 
 **The same physics settings (NETC-59, done).** Netcode's plugins put what decides a physics tick (`PhysicsWorldDesc::deciding`) into replication's `Hello`, and a client that differs from its server is refused with the setting's name and both values.
 
@@ -158,7 +160,7 @@ tick (judged from each hit confirm's arrival at the shooter, NETC-32), ≥ 99% o
 - Interpolation and bounded extrapolation of remote entities with adaptive delay (`InterpolationBuffer`).
 - Server lag compensation: hitbox history, rewind to the shooter's view time, bounded window (`LagCompensator`).
 - Hit registration: client `HitClaim` → server rewind and validation → `HitVerdict`; projectile catch-up.
-- Tick-rate negotiation (60/128 Hz) and per-mode input delay tuning.
+- Tick-rate negotiation (30/60/128 Hz) and per-mode input delay tuning.
 - Rollback mode for small deterministic games (`RollbackSession`, GGPO-style).
 - Net debugging tools: prediction error graphs, rewind visualiser, latency breakdown.
 
@@ -175,7 +177,7 @@ tick (judged from each hit confirm's arrival at the shooter, NETC-32), ≥ 99% o
 ## What to build
 
 1. **`ClockSync`**: estimates server tick offset from transport packet timestamps and server-reported input-buffer occupancy; drives a client **simulation lead** of `RTT/2 + input buffer target`, where the server's adaptive target carries the jitter margin; adjusts by time dilation (tick period scaled within ±`kernel.max_time_scale_nudge`, see Interface requests) instead of jumps; hard resync only on > 250 ms error.
-2. **Tick-rate negotiation**: server announces tick rate (60 or 128 Hz) and mode at connect and on mode changes (the P7 densest-pocket 128 Hz switch on a tick boundary agreed 1 s ahead); client simulation tick matches the server tick rate for predicted entities.
+2. **Tick-rate negotiation**: server announces tick rate (30, 60 or 128 Hz) and mode at connect and on mode changes (the P7 densest-pocket 128 Hz switch on a tick boundary agreed 1 s ahead); client simulation tick matches the server tick rate for predicted entities.
 3. **Input sender**: each client tick, take the `InputFrame` from `euc_input`, stamp it with the client tick and sub-tick sample time, append to `InputHistory`, and send the last N inputs (default 6, adaptive with loss) delta-coded on an `Unreliable` channel in the same packet as the next flush.
 4. **Server input buffer**: per client jitter buffer keyed by tick; target depth adaptive (0.5–3 ticks) from measured arrival jitter; reports occupancy and drops back to the client in each snapshot so `ClockSync` converges.
 5. **Missing-input policy**: if a client's input for tick T is absent when T is simulated, repeat the last input with decaying analogue values, mark the tick `InputSynthesized`, and accept the real input late only for non-competitive cosmetic fields. Counted for anti-cheat (lag switch detection). A late frame's hit claims are kept for the rewind window (`netcode.max_rewind_ms`) and matched, by slot and shot number, to a shot the server fired with no claim on that synthesised run or the first real tick after it; the claim is judged against the values the server stored at the shot's tick, for its verdict only, and damage is never changed. Every late claim counts for anti-cheat where its on-time twin would (NETC-25 PR 2).
@@ -495,7 +497,7 @@ pub enum PredictedStep { Step { tick: u64 }, Resync { tick: u64 }, Hold }
 pub enum ReportOutcome { Applied, Ignored }
 
 impl ClockSync {
-    pub fn new(config: ClockSyncConfig) -> Result<Self, NetcodeError>; // only 60 Hz at v1
+    pub fn new(config: ClockSyncConfig) -> Result<Self, NetcodeError>; // 30 or 60 Hz (TICK_RATES)
     /// Fed by netcode systems from the owner slot of each snapshot and transport's stats.
     pub fn on_server_report(&mut self, report: &ServerTimingReport, stats: &TransportStats)
         -> ReportOutcome;
@@ -809,12 +811,12 @@ fn move_character(
 
 | CVar | Default | Meaning |
 |---|---|---|
-| `netcode.tick_hz` | 60 | Server tick rate for the mode (60 or 128) |
+| `netcode.tick_hz` | 60 | Server tick rate for the mode (30, 60 or 128) |
 | `netcode.input_redundancy` | 6 | Inputs per packet (adaptive up to 12 under loss) |
 | `netcode.input_buffer_target_ticks` | 1.0 | Server jitter buffer target (adaptive 0.5–3) |
 | `netcode.max_lead_ms` | 300 | Maximum client lead accepted by the server |
-| `netcode.max_rewind_ms` | 250 | The client's prediction history (README §2.4) |
-| `netcode.server_rewind_ms` | 350 | The server's rewind window for shots, and the favour cap |
+| `netcode.max_rewind_ms` | 250 | The client's prediction history (README §2.4); three ticks more at 30 Hz |
+| `netcode.server_rewind_ms` | 350 | The server's rewind window for shots, and the favour cap; three ticks more at 30 Hz (350 becomes 433 ms, 150 becomes 233) |
 | `netcode.cover_grace_ms` | 100 (competitive), off (casual) | Victim-in-cover rule |
 | `netcode.interp_delay_min_ms` / `max_ms` | 16 / 100 | Adaptive interpolation delay bounds |
 | `netcode.extrapolate_cap_ms` | pawn 100, vehicle 250 | Dead-reckoning caps per class |

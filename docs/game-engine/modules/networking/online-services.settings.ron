@@ -49,7 +49,7 @@
         (
             key: "online.small_mode_cap",
             name: "128 Hz player limit",
-            help: "Modes capped at this many players or fewer may run at 128 Hz. Larger modes run at 60 Hz.",
+            help: "Modes capped at this many players or fewer may run at 128 Hz. Larger modes run at 60 or 30 Hz.",
             section: "Sessions",
             kind: Int(min: 2, max: 48),
             default: 48,
@@ -112,13 +112,14 @@
         (
             key: "online.voice_speakers",
             name: "Voice speakers",
-            help: "Most speakers the voice server forwards to one listener, party members first, then the nearest.",
+            help: "Most speakers the server passes on to one listener at once. Whoever was heard first stays, and the one player who has the floor is always heard.",
             section: "Voice",
             kind: Int(min: 1, max: 8),
             default: 8,
             scope: Game,
             phase: 6,
             spec: "Data formats and schemas",
+            live: true,
         ),
         (
             key: "online.voice_bitrate",
@@ -131,6 +132,7 @@
             scope: Game,
             phase: 6,
             spec: "Data formats and schemas",
+            live: true,
         ),
         (
             key: "online.voice_activation",
@@ -146,6 +148,7 @@
             player: Profile,
             phase: 6,
             spec: "Voice",
+            live: true,
         ),
         (
             // Player-settings lists an open-mic threshold row with no value. -40 dB is the chosen
@@ -161,6 +164,7 @@
             player: Profile,
             phase: 6,
             spec: "Voice",
+            live: true,
         ),
         (
             key: "online.crossplay",

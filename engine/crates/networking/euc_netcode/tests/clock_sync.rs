@@ -630,14 +630,19 @@ fn a_handshake_round_trip_alone_is_not_used() {
 }
 
 #[test]
-fn only_60_hz() {
-    assert!(matches!(
+fn only_30_and_60_hz() {
+    let at = |tick_hz| {
         ClockSync::new(ClockSyncConfig {
-            tick_hz: 128,
+            tick_hz,
             ..ClockSyncConfig::default()
-        }),
-        Err(NetcodeError::UnsupportedTickRate(128))
-    ));
+        })
+    };
+    for hz in [0, 20, 128] {
+        assert!(matches!(at(hz), Err(NetcodeError::UnsupportedTickRate(h)) if h == hz));
+    }
+    for hz in euc_netcode::TICK_RATES {
+        assert!(at(hz).is_ok(), "{hz} Hz");
+    }
 }
 
 #[test]

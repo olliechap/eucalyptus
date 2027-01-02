@@ -62,6 +62,7 @@
 
 #![forbid(unsafe_code)]
 
+mod admission;
 #[cfg(feature = "tools")]
 mod agent_surface;
 mod channel;
@@ -94,6 +95,7 @@ mod web;
 mod web_tests;
 pub mod wire;
 
+pub use admission::{Admission, Admitted, BadPlayerIdentity, PlayerIdentity};
 #[cfg(feature = "tools")]
 pub use agent_surface::NetSurface;
 pub use channel::{
@@ -560,7 +562,7 @@ pub use packet_log::{
 };
 pub use plugin::{NetClock, TransportPlugin, TRANSPORT_PLUGIN};
 #[cfg(not(target_arch = "wasm32"))]
-pub use server_io::{io_slots, ServerUdpIo, IO_DRAIN_HZ, IO_SLOTS, MAX_IO_SLOTS};
+pub use server_io::{io_slots, ServerUdpIo, IO_SLOTS, MAX_IO_SLOTS};
 pub use sim::{
     JitterModel, LinkModel, LinkSim, LinkStats, LossModel, NetConditioner, Outage, PROFILES,
 };

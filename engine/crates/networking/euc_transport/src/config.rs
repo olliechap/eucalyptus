@@ -196,6 +196,11 @@ pub struct TransportConfig {
     pub handshakes_per_s: u32,
     /// `net.handshake_burst`: the joins it takes from one address at once.
     pub handshake_burst: u32,
+    /// How often a server takes what its IO threads received: its tick rate. Each thread's inbox
+    /// has room for what arrives between two ticks, so a slower server needs larger ones
+    /// (TRAN-54). No `net.*` setting: give it the rate the server's kernel runs at. Netcode
+    /// refuses a server whose inboxes were sized for a faster one.
+    pub server_tick_hz: u32,
 }
 
 impl Default for TransportConfig {
@@ -226,6 +231,7 @@ impl Default for TransportConfig {
             io_unconfirmed_ip_burst: 60,
             handshakes_per_s: 20,
             handshake_burst: 40,
+            server_tick_hz: 60,
         }
     }
 }

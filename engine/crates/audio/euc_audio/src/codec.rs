@@ -31,6 +31,11 @@ pub trait StreamDecoder: Send + 'static {
     fn waiting(&self) -> bool {
         false
     }
+    /// How far ahead the stream's ring is kept, when that must be less than
+    /// [`crate::AudioConfig::stream_buffer_ms`] ([`crate::SoundSource::lead_ms`]).
+    fn lead_ms(&self) -> Option<u32> {
+        None
+    }
     /// Keeps at least `frames` decoding ahead of what has been read, for a decoder that answers
     /// later: a stream sets its ring's length, so decoding runs a ring ahead of the mixer.
     fn set_lead(&mut self, _frames: usize) -> Result<(), AudioError> {
