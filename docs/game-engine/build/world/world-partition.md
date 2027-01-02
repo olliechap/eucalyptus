@@ -5555,16 +5555,17 @@ the default in `world_command.rs` and its text; the tests and goldens that cook 
 line on `flags`; and a line in the change notes that says that a world must be cooked again and what it then draws. To
 settle: whether the ground, as a very large caster, costs the shadow maps anything that shows; measure it.
 
-**Built.** `flags` of a world file's object defaults to 1; `flags: 0` turns the shadow off. The command's text, the
-guide and the world partition spec say so, and that a world has to be cooked again and then draws shadows that it did
-not. `a_world_files_interiors_and_portals_are_cooked` has an object of each kind (it fails with the old default), and the gate rooms of LGT-72 and LGT-73 no longer
-write the field. No golden cooks a world file without it.
+**Built.** `flags` of a world file's object defaults to 1; `flags: 0` turns the shadow off, and a value of one's own
+replaces the 1. The command's text, the guide and the world partition spec say so, and that a world has to be cooked
+again and then draws shadows that it did not. `a_world_files_interiors_and_portals_are_cooked` has an object of each
+kind (it fails with the old default), and the gate rooms of LGT-72 and LGT-73 no longer write the field. No golden cooks
+a world file without it. Review: `reviews/wpart51-review.md`.
 
 The ground as a caster, measured with 64 tiles of 32 m under 100 boxes, flat and tilted by 0.15, the sun low and high
 (480 by 320, lavapipe, a debug build): at most 23 of 153,600 pixels differ by 1 % or more, at most one by 10 %, none is
-half as bright. So the ground does not shade itself. It costs shadow map time: the shadow passes take 16 ms instead of
-9 under a low sun and 24 instead of 8 under a high one, on a renderer that fills its maps on the CPU. A world whose
-ground nothing stands under can set `flags: 0` on its tiles.
+half as bright. So the ground does not shade itself. The shadow passes take 16 ms instead of 9 under a low sun and 24
+instead of 8 under a high one; that is a processor filling the maps, and no real graphics card has timed it. A world of
+flat ground with nothing below it can set `flags: 0` on its tiles.
 
 ## Module rules for implementers
 

@@ -155,7 +155,9 @@ if let Some(lamp) = lamps.nearest(hit, 0.5) {
   `.with_place(LightPlace::Room(room.0.into()))`, or `LightPlace::Outside`.
 - Every object of the world file casts a shadow. `flags: 0` on one turns that off while the game runs, and lamps and the
   sun then shine through it, though the bake still counts it. A world cooked before this was the default has to be
-  cooked again.
+  cooked again. `flags` is a word of bits, and a value of your own replaces the 1 that is the shadow: for 4 write
+  `flags: 5`. Flat ground with nothing below it throws no shadow that shows, so `flags: 0` on its tiles saves the time
+  of drawing them into the shadow maps.
 - A lamp's light ends where it gives half a lux: 11 m for 800 lumens, 64 m at most.
 - Save where a lamp hangs and not its `LampId`, which changes when the world is cooked with other lamps.
 

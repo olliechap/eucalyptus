@@ -43,7 +43,8 @@
 //! Every object is a static mesh (WPART-35): the command writes each cell's and data layer's
 //! `static_meshes` payload ([`crate::build_static_meshes`]), drawn with the object's first
 //! material and its `flags`, the renderer's instance flags: 1, it casts a shadow, when left out,
-//! and 0 turns that off (WPART-51). The light bake counts an object either way. Only base
+//! and 0 turns that off (WPART-51). A value of your own replaces the 1: `flags: 5` is 4 and the
+//! shadow. The light bake counts an object either way. Only base
 //! objects feed the HLOD: a layer's objects come and go with the layer, and a proxy would draw
 //! them while it is off. With `--out` it writes the payloads and the world manifest, which
 //! lists them beside the proxies.
