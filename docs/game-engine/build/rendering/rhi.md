@@ -1832,7 +1832,7 @@ public API (new in `euc_rhi`), which D3D12 and Metal must also be able to serve.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | RHI-12b | todo |
+| P4 | L | RHI-12b | review |
 
 **Goal.** The Vulkan backend presents to a window, with the present modes and latency providers the
 `wgpu` path has.
@@ -1855,6 +1855,48 @@ clean; `cargo run -p xtask -- ci`.
 **Review.** `euc_rhi*` is protected (architect): every `unsafe` block and its `SAFETY` comment, and
 the semaphores' reuse. **Person check:** a window on Windows and Linux, each present mode, resizing,
 alt-tab and a second monitor.
+
+**Built (review).** `euc_rhi` gives up the swapchain's backend-neutral half as `swapchain_core` (which
+modes stand in for which, the frame latency, the choice of format). `euc_rhi_vulkan` gains `surface.rs`
+(`Instance::create_surface`, `adapter_for_surface`, `adapters_for_surface`) and `swapchain.rs`
+(`Device::create_swapchain`, `Swapchain`, `SwapchainImage`), with `euc_rhi`'s calls, and its `Device` is
+a `GpuProgress`, so `FallbackLatency` paces it. A submit finds the swapchain images its lists use and
+waits for their acquires; a present is a submit of its own.
+@@COUNTS@@
+In an X11 window under Xvfb, by hand with a program that is not kept: four modes, 24 real resizes (each
+outdated the swapchain and cost the one frame `wgpu` skips too), a pixel read back from the screen, and
+the window destroyed under the swapchain, which ends in an error and no message of the layer's.
+Twenty-one deliberate breakages of the new code: nineteen each fail a test. Leaving the old swapchain out
+of the new one's description is allowed on a surface with no window, and keeping an image's old state over
+a present only keeps contents nobody reads.
+Choices:
+- **The image's state says what to wait for.** An acquire leaves its semaphore with the image
+  (`Presentable`), and the first submit to use the image takes it, under the submit lock. The caller
+  orders nothing, as on `wgpu`, and work that does not touch the image is not held back by the display.
+- **A present is one small submit.** It moves the image to `PRESENT_SRC_KHR`, signals the image's own
+  semaphore, waits for the other queues if one of them drew the image, and ends the handle, all in one
+  step. Signalling from the caller's last submit would need to know which that is.
+- **A new handle each acquire, over one table entry.** The views are kept, and a list recorded for an
+  earlier frame is refused, where Vulkan would draw into an image on the screen.
+- **When an old swapchain can go.** `VK_EXT_swapchain_maintenance1` puts a fence on each present. Without
+  it nothing in Vulkan says so, and the queue is waited for at each rebuild, as `wgpu` does.
+- **Frames ahead.** With `VK_KHR_present_wait` at most the latency are queued and not yet shown, and a
+  window that shows nothing falls back to what is drawn after 100 ms. Without it, at most that many are
+  undrawn when an acquire returns. Mailbox has at least three images, or it would wait as FIFO does.
+- **One image at a time**, and one dropped without a present costs a rebuild: Vulkan has no way to give
+  it back without the same extension.
+- **Suboptimal replaces the swapchain once**, and is then taken for an answer until a frame goes by
+  without it or the window changes size, so a driver that always says it does not make one a frame.
+- **HDR is scRGB only**, as `wgpu`'s `Auto` is: the description names a format and no colour space, and a
+  ten-bit image would have to be encoded for HDR10 by a caller who cannot know. Such formats are not
+  offered.
+- **The graphics queue presents.** An adapter whose graphics family cannot is not listed for the surface.
+Still open:
+- `VK_KHR_present_wait` and its ids: lavapipe lacks them, so that path is read and not run. For VER-23.
+- HDR10 with its metadata (the module spec's `set_hdr`) needs a colour space in `SwapchainDesc`.
+- A surface for macOS (`VK_EXT_metal_surface`) is not made; the Metal backend is the plan there.
+- Each present is a submit, so the 64 kept for a loss report (RHI-08) hold half as many frames.
+- Carried to VER-23: a window on real drivers, on Windows, X11 and Wayland.
 
 ### RHI-12g One device over either backend, and `rhi.backend` live
 

@@ -6,7 +6,7 @@ use euc_rhi::{
     Barrier, ColorAttachment, FallbackLatency, InstanceDesc, LatencyProvider, RenderPassDesc,
     SplitPhase, SubresourceRange, SystemClock,
 };
-use vk::{ColorSpaceKHR as Space, PresentModeKHR as Mode};
+use vk::{ColorSpaceKHR as Space, Handle, PresentModeKHR as Mode};
 
 use super::*;
 use crate::command::CommandList;
@@ -759,4 +759,79 @@ fn the_latency_provider_paces_a_vulkan_device() {
     assert_eq!(provider.report().timeouts, 0);
     drop(swapchain);
     no_errors(&device);
+}
+
+#[test]
+fn an_acquires_semaphore_is_free_once_its_submit_has_completed() {
+    let semaphore = vk::Semaphore::from_raw(7);
+    let (image, mut free) = (Presentable::default(), Vec::new());
+    image.acquired(semaphore);
+    image.reclaim(u64::MAX, &mut free);
+    assert!(free.is_empty(), "nothing waited for it yet");
+    image.used(5, false);
+    assert_eq!(image.acquire(), None, "only the first use waits");
+    image.used(6, true);
+    assert!(image.elsewhere());
+    image.reclaim(4, &mut free);
+    assert!(free.is_empty());
+    image.reclaim(5, &mut free);
+    assert_eq!(free, [semaphore]);
+    image.acquired(semaphore);
+    assert!(!image.elsewhere());
+}
+
+/// A present whose fence is not signalled holds its chain: made up, as lavapipe's are done at once.
+#[test]
+fn a_chain_waits_for_its_presents() {
+    let Some((instance, device)) = device() else {
+        return;
+    };
+    if !device.shared.supported.present_fences {
+        return;
+    }
+    let mut swapchain = swapchain(&instance, &device);
+    frame(&device, &mut swapchain);
+    let shared = &device.shared;
+    let chain = swapchain.chain.as_mut().unwrap();
+    let fence = chain.fence(shared).unwrap();
+    chain.presents.push(fence);
+    swapchain.resize([5, 5]).unwrap();
+    device.wait_idle().unwrap();
+    assert_eq!(retired(&device), 1);
+    let queue = &shared.timeline.queues[shared.plan.graphics];
+    // SAFETY: the queue is held, and the fence is unsignalled with nothing pending.
+    queue
+        .with_raw(|queue| unsafe { shared.raw.queue_submit2(queue, &[], fence) })
+        .unwrap();
+    shared.wait_presents(&[fence]);
+    device.poll();
+    assert_eq!(retired(&device), 0);
+    no_errors(&device);
+}
+
+/// The layer names whatever is left when the device and the instance go.
+#[test]
+fn nothing_is_left_when_the_device_goes() {
+    for fences in [true, false] {
+        let Some((instance, device)) = device_with(fences) else {
+            return;
+        };
+        let errors = Arc::clone(&device.shared.errors);
+        let mut swapchain = swapchain(&instance, &device);
+        for side in 4..7 {
+            swapchain.resize([side, side]).unwrap();
+            for _ in 0..3 {
+                frame(&device, &mut swapchain);
+            }
+        }
+        let late = {
+            let image = swapchain.acquire().unwrap().unwrap();
+            clearing(&device, image.texture(), 1.0)
+        };
+        // The list holds its chain until the device's end.
+        drop((swapchain, device));
+        drop((late, instance));
+        let left = errors.take();
+        assert!(left.is_empty(), "{left:?}");
+    }
 }
