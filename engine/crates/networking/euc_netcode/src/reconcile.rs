@@ -79,7 +79,8 @@ pub const SPAWN_WAIT_MAX_MS: u64 = 2_000;
 pub struct PredictionConfig {
     /// `netcode.tick_hz`.
     pub tick_hz: u32,
-    /// `netcode.max_rewind_ms`: how old a server state may be and still be re-simulated from.
+    /// `netcode.max_rewind_ms`: how old a server state may be and still be re-simulated from, at
+    /// 60 Hz or more. A slower server adds ticks to it ([`Self::ring_ticks`]).
     pub max_rewind_ms: u32,
     /// How corrections are drawn (NETC-04).
     pub smoothing: SmoothingConfig,
@@ -96,9 +97,11 @@ impl Default for PredictionConfig {
 }
 
 impl PredictionConfig {
-    /// History slots: the rewind window in ticks, plus the newest tick.
+    /// History slots: the rewind window in ticks, plus the newest tick. Below 60 Hz the window is
+    /// longer, so that it covers the same round trips at every rate: at 250 ms it is 16 slots at
+    /// 60 Hz and 11 at 30 (NETC-64).
     pub fn ring_ticks(&self) -> usize {
-        (u64::from(self.max_rewind_ms) * u64::from(self.tick_hz) / 1000) as usize + 1
+        crate::window_ticks(self.max_rewind_ms, self.tick_hz) as usize + 1
     }
 }
 

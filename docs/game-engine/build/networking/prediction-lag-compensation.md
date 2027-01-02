@@ -4843,6 +4843,79 @@ on a client as pawns do on the server (`contact_group`, PHYS-37). Whether a shot
 client claims, within a tolerance, is a question of trust for the review. Measure with `crowd_by_hand`; the target is
 nineteen in twenty shown hits given.
 
+### NETC-64 A server at 30 ticks a second
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | NETC-59, TRAN-54 | review |
+
+**Goal.** A mode with a large crowd can run its server at 30 Hz, and everything that works at 60 works there.
+
+**Asked for** by a game with a hundred players: clock sync and the input buffer refused every rate but 60 "until the tick-rate
+handshake exists". The handshake was there already: the server's `Hello` carries its rate, and since NETC-59 both ends
+compare `physics.tick_hz` and refuse each other by name, while the plugins hold the kernel's, physics' and netcode's rates
+together. What was left was to check everything that is counted in ticks.
+
+**Change.**
+
+- `TICK_RATES` (30, 60) and `check_tick_rate`; `NetcodeConfig::at_tick_hz` and `with_tick_hz` set all five rates. 128 Hz stays refused.
+- Worked out from the rate: the input buffer's late bump (halves every 10 s) and fall (1/8 tick a second), the wait of a
+  recovered tap (267 ms), the resync count's tick length, and the clamp rate's second. The same at 60 as before.
+- Right in ticks as they are: clock sync's gain (the loop's delay is fewer ticks, so it rings less), its dead band, and the
+  buffer's target, which is in ticks because jitter is measured so.
+- **The windows.** A state or a view is older than the round trip by about six ticks: the buffer's target, the interpolation
+  interval and the rounding at each end. At 60 Hz that is 100 ms, at 30 it is 200. With the windows' plain milliseconds every state was
+  older than the client's history at a round trip of 150 ms, so it snapped on each, and every shot was too old to judge.
+  `window_ticks` adds `6 - 6 * hz / 60` ticks below 60 Hz: 10 ticks of history for 250 ms and 13 of rewind for 350.
+  A target can so be hit up to 433 ms back instead of 350. The measured ceiling of each connection still bounds its own view
+  time, so an honest player gets what their link needs; a client that delays its acks raises its own ceiling, and for that one
+  the window is the last bound. The settings' help and the spec say how much longer it is.
+- **The fire bucket.** A held trigger carries a tick into its next shot, which at 30 Hz is two shots of a 3,600 rpm weapon, and the
+  bucket had room for one: 45 honest findings in two minutes with eight players. It has room for a tick's shots now. At
+  60 Hz nothing changes for weapons up to 3,600 rpm.
+- **A swing's window** (`euc_gameplay_weapons`) that falls between two ticks gets the first tick after it opens, also where an
+  animation opens and closes it in one tick. Before, it never hit: any window under 33 ms could do that at 30 Hz, and under 17 at 60.
+  A window whose two times are equal is allowed; it never hit, and now hits for one tick.
+- **Anti-cheat's own rate.** `AntiCheatServerConfig::tick_rate` is the host's number. Left at 60 on a 30 Hz server it measures
+  honest players at twice their speed, so `AntiCheatServerPlugin::install` refuses one that is not the kernel's.
+- **Lost input.** A synthesised frame's axes fall by 0.75 for each 60th of a second, so a player coasts as far at 30 Hz as at 60.
+- `ReplicationClient::server_tick_rate` is kept after a refusal, so that a game can come back at the server's rate.
+
+**Not built.** A change of rate in a running match (the spec's P7 switch), 128 Hz, and a client that rebuilds its world by itself: a
+game's world is the game's to make.
+
+**Tests.** `euc_gameplay_net/tests/tick_rate.rs`: the course on a clean link with no correction; 150 ms and 2% loss with no
+snap and no jump; a client at 60 on a server at 30 and the other way round, refused and told; the hit-registration scenario on
+`good_wifi` and `cross_continent` with at least 99% agreement and at most one claim in twenty too old.
+`tests/anticheat.rs`: eight bots for two minutes at 30 Hz with no finding. `euc_verify_bots/tests/crowd.rs`: the
+12-player crowd at 30 Hz, held to what it is held to at 60. Unit tests for the bucket, the windows and the swing. The
+`netcode_hitreg_scenario` tool takes `tick_hz: 30`.
+
+**Settings.** `netcode.tick_hz` offers 30.
+
+**Done when.** The tests pass and the guide says how to choose a rate.
+
+**Built.** As above; guide page [The server's tick rate](../../../guide/tick-rate.md). `crowd_by_hand` with 100 players in one
+place, 100 ms round trip, 1% loss, two workers, release, one four-core cloud machine, 180 ticks each:
+
+| | 60 Hz | 30 Hz |
+|---|---|---|
+| Server's frame, median and p99 | 6.40 and 8.50 ms | 7.03 and 9.11 ms |
+| Server's work in a second | 384 ms | 211 ms |
+| A client's frame, median and p99 | 1.61 and 5.82 ms | 2.05 and 5.06 ms |
+| Down and up, each player | 68.0 and 4.4 KB/s | 67.9 and 2.2 KB/s |
+| Updates put off, each player and tick | 120 | 8.6 |
+| Shown swing hits given | 498 of 582 | 486 of 576 |
+
+Over the last four seconds of fourteen with two pawns, a client led the server by 69 ms at 60 Hz and 102 at 30 at 25 ms each way, and by 89 and
+120 at 40 ms with 1% loss; it drew the other pawn 57 and 83 ms, and 70 and 117 ms, behind the server.
+
+**Known limit.** In the soak on `cross_continent` (150 ms, burst loss) 164 of 7,000 claims (2.3%) were too old at 30 Hz and none at 60.
+A client that only stands there on that link has all its too-old views in its first ten seconds, while the input buffer's target is
+still near three ticks. Bots count a move as blocked after 45 ticks, which is 1.5 s at 30 Hz and 0.75 at 60. Cars have not been driven at 30.
+
+**Review.** `reviews/tick-rate-ruling.md`, accepted with changes, all made.
+
 ### NETC-61 Prediction at a round trip of 200 ms
 
 | Milestone | Size | Depends on | Status |

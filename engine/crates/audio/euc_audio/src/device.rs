@@ -14,6 +14,7 @@ use cpal::{
 };
 
 use crate::engine::{AudioEngine, OutputInfo};
+use crate::mic::{MicStream, MIC_RATE};
 use crate::output::{OutputFeed, OutputHost, OutputLost, OutputStream};
 use crate::rt::RtShared;
 use crate::spatial::OutputProfile;
@@ -43,6 +44,114 @@ pub fn list_output_devices() -> Result<Vec<String>, AudioError> {
     let host = cpal::default_host();
     let devices = host.output_devices().map_err(device_error)?;
     Ok(devices.map(|d| device_name(&d)).collect())
+}
+
+/// Names of the microphones and other inputs the system lists.
+pub fn list_input_devices() -> Result<Vec<String>, AudioError> {
+    let host = cpal::default_host();
+    let devices = host.input_devices().map_err(device_error)?;
+    Ok(devices.map(|d| device_name(&d)).collect())
+}
+
+/// How much sound an input gives a callback, where the device takes a request: 10 ms at 48 kHz.
+const INPUT_FRAMES: u32 = 480;
+
+impl MicStream {
+    /// Opens the microphone called `name`; empty, or a name not found, is the system's
+    /// default. Fails with [`AudioError::NoDevice`] on a computer without one, and with the
+    /// system's words where the player has not let the game record. Not in a browser.
+    pub fn open(name: &str) -> Result<Self, AudioError> {
+        if cfg!(target_arch = "wasm32") {
+            return Err(AudioError::Device(
+                "no microphone in a browser build".into(),
+            ));
+        }
+        let host = cpal::default_host();
+        let named = (!name.is_empty())
+            .then(|| host.input_devices().ok()?.find(|d| device_name(d) == name))
+            .flatten();
+        let device = named
+            .or_else(|| host.default_input_device())
+            .ok_or(AudioError::NoDevice)?;
+        let supported: Vec<_> = device
+            .supported_input_configs()
+            .map_err(device_error)?
+            .collect();
+        let chosen = pick_input(&supported)?;
+        let channels = usize::from(chosen.config.channels);
+        let (mic, mut feed) = MicStream::fed(chosen.config.sample_rate, channels)?;
+        let lost = feed.lost();
+        let errors = move |err: cpal::Error| {
+            if ends_the_stream(err.kind()) {
+                lost.set();
+            }
+        };
+        let mut guarded = false;
+        let mut record = move |samples: &[f32]| {
+            if !guarded {
+                guarded = true;
+                let _ = euc_platform::guard_current_thread();
+            }
+            feed.push(samples);
+        };
+        let stream = match chosen.format {
+            SampleFormat::F32 => device.build_input_stream(
+                chosen.config,
+                move |data: &[f32], _: &cpal::InputCallbackInfo| record(data),
+                errors,
+                None,
+            ),
+            _ => {
+                let mut scratch = vec![0.0_f32; SCRATCH_FRAMES * channels];
+                device.build_input_stream(
+                    chosen.config,
+                    move |data: &[i16], _: &cpal::InputCallbackInfo| {
+                        for chunk in data.chunks(scratch.len()) {
+                            let buf = &mut scratch[..chunk.len()];
+                            for (to, from) in buf.iter_mut().zip(chunk) {
+                                *to = f32::from(*from) / 32_768.0;
+                            }
+                            record(buf);
+                        }
+                    },
+                    errors,
+                    None,
+                )
+            }
+        };
+        let stream = stream.map_err(device_error)?;
+        stream.play().map_err(device_error)?;
+        Ok(mic.on_device(device_name(&device), Box::new(stream)))
+    }
+}
+
+/// How a microphone is opened: 48 kHz when it can, else the nearest rate; the fewest channels;
+/// float before 16-bit.
+fn pick_input(supported: &[SupportedStreamConfigRange]) -> Result<Chosen, AudioError> {
+    let off = |c: &SupportedStreamConfigRange| {
+        let rate = MIC_RATE.clamp(c.min_sample_rate(), c.max_sample_rate());
+        rate.abs_diff(MIC_RATE)
+    };
+    let range = supported
+        .iter()
+        .filter(|c| c.channels() > 0)
+        .filter(|c| matches!(c.sample_format(), SampleFormat::F32 | SampleFormat::I16))
+        .min_by_key(|c| (off(c), c.channels(), c.sample_format() != SampleFormat::F32))
+        .ok_or_else(|| AudioError::Device("the input has no float or 16-bit samples".into()))?;
+    let buffer_size = match range.buffer_size() {
+        SupportedBufferSize::Range { min, max } if (*min..=*max).contains(&INPUT_FRAMES) => {
+            BufferSize::Fixed(INPUT_FRAMES)
+        }
+        _ => BufferSize::Default,
+    };
+    Ok(Chosen {
+        config: StreamConfig {
+            channels: range.channels(),
+            sample_rate: MIC_RATE.clamp(range.min_sample_rate(), range.max_sample_rate()),
+            buffer_size,
+        },
+        format: range.sample_format(),
+    })
 }
 
 fn find_device(host: &cpal::Host, name: &str) -> Option<cpal::Device> {
@@ -419,6 +528,29 @@ mod pick_tests {
         assert_eq!(at(&[1, 4]).unwrap(), 4);
         assert_eq!(at(&[8, 2, 1]).unwrap(), 2);
         assert!(at(&[]).is_err());
+    }
+
+    #[test]
+    fn a_microphone_opens_at_48_khz_with_few_channels() {
+        let ranges = [
+            range(2, 44_100, 48_000, SampleFormat::F32),
+            range(1, 8_000, 16_000, SampleFormat::F32),
+            range(1, 48_000, 48_000, SampleFormat::I16),
+            range(1, 48_000, 48_000, SampleFormat::U8),
+        ];
+        let chosen = pick_input(&ranges).unwrap();
+        assert_eq!(
+            (chosen.config.channels, chosen.config.sample_rate),
+            (1, 48_000)
+        );
+        assert_eq!(chosen.format, SampleFormat::I16);
+        assert_eq!(chosen.config.buffer_size, BufferSize::Fixed(480));
+        // A headset's own 16 kHz is taken where there is nothing better.
+        assert_eq!(
+            pick_input(&ranges[1..2]).unwrap().config.sample_rate,
+            16_000
+        );
+        assert!(pick_input(&ranges[3..]).is_err());
     }
 
     #[test]

@@ -1115,6 +1115,13 @@ impl AudioRenderer {
                         // Music keeps time through the gap; the late frames are dropped.
                         v.cursor += v.step * (frames - f) as f64;
                     }
+                    // A voice that is stopping ends on time, though nothing comes to fade.
+                    if v.stopping {
+                        v.fade += v.fade_step * (frames - f) as f32;
+                        if v.fade <= 0.0 {
+                            return Some(false);
+                        }
+                    }
                     break;
                 }
             };

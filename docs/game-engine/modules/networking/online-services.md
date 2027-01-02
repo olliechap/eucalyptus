@@ -14,7 +14,7 @@
 |---|---|
 | Group | networking |
 | Layer | L5 Product and services |
-| Crate(s) | `euc_online` (client SDK, shared proto types), `euc_online_svc` (axum/tonic services: matchmaker, fleet, accounts, voice signal, persistence) |
+| Crate(s) | `euc_online` (client SDK, shared proto types), `euc_online_svc` (axum/tonic services: matchmaker, fleet, accounts, voice signal, persistence), `euc_direct_join` (joining through a store with no services), `euc_voice` (voice in a match) |
 | Depends on | [transport](transport.md), [replication](replication.md), [gameplay-framework](../gameplay/gameplay-framework.md) (data contracts only, no `euc_gameplay` crate edge), [diagnostics](../core/diagnostics.md); downward extras: [platform](../core/platform.md) (`PlatformServices`, client SDK), [anti-cheat](anti-cheat.md), [audio-engine](../audio/audio-engine.md) (`push_voice`, client SDK); as data: [packaging-deployment](../build-ops/packaging-deployment.md) (server image digest) |
 | Used by | Game client and dedicated server, [telemetry-liveops](../build-ops/telemetry-liveops.md); as data: [packaging-deployment](../build-ops/packaging-deployment.md) (entitlement ids) |
 | Phase first needed | P3 (v1); co-op sessions at P4; v2 at P6; v3 at P7 |
@@ -86,6 +86,12 @@ on the real stack with raw HTTP/1.1 (a listed origin's preflight and call, other
 `GET` refused with no CORS header, a call without `origin` unchanged, and an empty list turning
 browser access off) and the origin parser's unit tests.
 
+**Built (live voice in a match, ONLN-33, review).** Two crates outside `euc_online`, since voice in a match needs no service. `euc_voice` (L3, shared): `voice_channels` adds an unreliable channel for the packets and a reliable one for who may speak; `VoiceRelay` on the server holds rooms, either a floor (one player at a time, for a time the server gives and can take back at once) or open, and passes Opus packets on without decoding them, limited per sender in packets and bytes, with mute by listener, silence by server, blocks between players and at most `online.voice_speakers` at once; `VoiceServerPlugin` runs it in a server's frame; `VoiceClient` is the other end. `euc_voice_client` (L3, client) has the microphone, the codec and playback ([audio-engine](../audio/audio-engine.md), AUD-09). Ruling: `reviews/voice-ruling.md`. Guide: [Live voice](../../../guide/voice.md).
+
+**Built (joining through a store with no services, ONLN-34, review).** `euc_direct_join` (L3, shared), outside `euc_online`: a server that a player runs checks the player's store ticket and makes the connect token itself. `JoinDesk` and `DirectJoinPlugin` on the server (bans, password, places, limits), `DirectJoin` on the client, over platform's `StoreMessages` and `TicketChecks`. `JoinGate` and the desk share `euc_transport::Admission`, and both know a player by `PlayerIdentity`. Ruling: `reviews/steam-joining-ruling.md`. Guide: [Find and join a game](../../../guide/joining.md).
+
+**Built (a server that players host, ONLN-35, review).** `euc_server::hosted`: a settings file, a ban file, console commands and the store around a game's dedicated server, and `euc-package package --hosted-server` for its Windows and Linux archive. Ruling: `reviews/hosted-server-ruling.md`. Guide: [A server your players can host](../../../guide/hosted-server.md).
+
 **Still to do.** Everything else in this module: matchmaking and the services after allocation; the first production sign-in platform, and with it the sign-in-to-play path in the cluster, which waits for it (ONLN-21); a placement that follows its game server (a server that shut itself down keeps its placement until the session ends) and refusing a server name already allocated (ONLN-19); a static key copier for the fleet's init step (PKG-16); friends (ONLN-14); a `services-ship` packaging profile (PKG-17); the ledger's `Deleted` entry on deletion (ONLN-09); export of ledger entries, inventory snapshots and voice metadata; durable audit storage; server streaming on the gRPC-Web transport (ONLN-08; ONLN-03 polls), `voice_frames`, two join keys valid at once for rotation, and the agent surface.
 
 ## Purpose and scope
@@ -140,7 +146,7 @@ for the flagship online mode.
 9. **Platform bridges**: login verifies the token from platform's `sign_in_token` (a Steam session ticket, a PSN/Xbox token or an Epic token) on the server, then links it to the profile. Cross-play is on unless the party opts out. Platform friends are imported as presence keys, not copied into our social graph wholesale.
 10. **`PartyId` and lobbies**: a party has a leader, a member cap (4 at P6), a voice channel and a shared ticket. Invites are account-to-account. A lobby is a party plus a ready check.
 11. **Presence and friends**: online / in-match / offline, joinable bit, current mode. Friends are mutual. Block list is checked before presence is shown.
-12. **`VoiceChannel`**: party voice (everyone in the party) and proximity voice (spatial). Transport is Opus, 20 ms frames, 24 kbps, DTX on. Voice runs on its own SFU connection with its own budget (README §2.4), outside the game traffic budgets. A selective forwarding unit sends a listener at most 8 speakers, chosen by distance then by party membership. The client SDK encodes the microphone PCM audio-engine captures, decodes received frames to PCM, and hands them to audio with a position.
+12. **`VoiceChannel`**: party voice (everyone in the party) and proximity voice (spatial). Transport is Opus, 20 ms frames, 24 kbps, DTX on. In a match, the game server relays voice on the game's own connection (`euc_voice`, ONLN-33), since everyone in it is connected there already; it has its own budget (README §2.4), outside the game traffic budgets. A party's voice outside a match, and proximity voice at scale, run on their own SFU connection: a selective forwarding unit sends a listener at most 8 speakers, chosen by distance then by party membership. The client SDK encodes the microphone PCM audio-engine captures, decodes received frames to PCM, and hands them to audio with a position.
 13. **Persistence**: profile document, inventory snapshot (opaque blob whose schema gameplay versions), economy ledger (append-only entries: grant, spend, reason, idempotency key). No silent overwrite of a balance.
 14. **Leaderboards**: per mode, per season, daily and all-time. Writes are from the dedicated server at match end, signed with the server's match key, not from the client.
 15. **Entitlements**: a hook trait `EntitlementSource` with a platform implementation (over `PlatformServices::check_entitlement`, confirmed by a server check) and a dev implementation. The store UI is game UI. This module answers "does this account own this id?" and owns the entitlement definitions.
@@ -200,8 +206,10 @@ the densest-pocket switch the sim owns. This service records the switch; it does
 
 ### Voice
 
-The SFU is per match, in the match's region, either in-process on the dedicated server for
-≤ 48 players or a sidecar for 150-participant sessions (the sidecar avoids the 12 ms sim budget).
+In a match, the game server is the relay (`euc_voice`, ONLN-33): it passes packets on and decodes
+nothing, which takes a few microseconds each, and it chooses speakers by who was heard first. What
+follows is the SFU's, for voice outside a match and for choosing the nearest speakers (ONLN-09). It is
+a sidecar in the region.
 Speakers send 20 ms Opus frames. The SFU forwards a subset: party members first, then nearest
 by the server's replicated positions, cap 8. Frames older than 200 ms are dropped. The client
 SDK decodes on a job and passes PCM plus `WorldPos` to [audio-engine](../audio/audio-engine.md).
@@ -474,7 +482,7 @@ These are control-plane budgets, not the simulation tick. The dedicated server's
 | Ledger append | p99 ≤ 100 ms | 250 ms | API bench; idempotent retry safe |
 | Voice, mouth to ear, same region | ≤ 120 ms | 150 ms | timestamped loop |
 | Voice speakers forwarded per listener | 8 | 8 | SFU metric |
-| Voice CPU on the dedicated server sim thread | 0 | 0 | sidecar or job; never the tick |
+| Voice CPU on the dedicated server's frame, 100 players, one speaker | ≤ 0.05 ms | 0.5 ms | `euc_voice` `relay_time_by_hand`; passing on only, never decoding or mixing |
 | Beacon RTT samples before queue | 5 | — | client SDK |
 | Closed beta concurrency (P6 M3) | 10k | — | regional load test |
 | Match result lost | 0 after retries | alert at 15 min | ledger idempotency audit |
@@ -573,7 +581,7 @@ These are control-plane budgets, not the simulation tick. The dedicated server's
 ### Known traps
 
 - Trusting a client match result "for the prototype".
-- Putting the SFU on the sim thread to save a process.
+- Decoding or mixing voice on the sim thread. Passing packets on there is fine (ONLN-33).
 - Splitting a party when the last slots of a 150-player match are fewer than the party size.
 - Importing platform friend graphs into our store without a privacy review.
 - Using the simulation's 12 ms budget as a matchmaker timeout.
@@ -688,7 +696,7 @@ No agent command grants currency. That stays a signed server result or a human l
 | ON-D2 | OpenSkill / Weng–Lin | Handles more than two sides and parties | Elo; TrueSkill (licence) |
 | ON-D3 | Agones-style fleet | Existing, Apache-2.0, warm pools | A custom orchestrator |
 | ON-D4 | Data contracts, not a gameplay dependency | L5 must not import `Inventory` | Linking `euc_gameplay` |
-| ON-D5 | Voice SFU with a cap of 8 | 150-player full mesh does not fit the tick or the bandwidth | Full mesh; server-mixed audio on the tick |
+| ON-D5 | Voice forwarded, never mixed, with a cap of 8; by the game server in a match (ONLN-33, delegated ruling), by an SFU outside one | 150-player full mesh does not fit the tick or the bandwidth | Full mesh; server-mixed audio on the tick |
 | ON-D6 | Append-only ledger | Retries must not double-pay | Mutable balance column |
 | ON-D7 | 128 Hz sessions only for caps ≤ 48 until P7 | Matches README §2.4 | Advertising 150-player 128 Hz in P6 |
 

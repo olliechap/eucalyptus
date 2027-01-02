@@ -12,19 +12,27 @@ use std::collections::BTreeSet;
 use std::net::SocketAddr;
 
 use euc_client::{NetClientDesc, NetClientLoop};
+use euc_direct_join::{DirectJoin, JoinStep};
 use euc_ecs::{World, WorldDesc};
 use euc_input::{InputFrame, InputSchema};
 use euc_kernel::{AppDesc, AppMode, JobMode, JobSystem};
 use euc_netcode::{netcode_channels, InputRequest, NetcodeConfig, Prediction};
 use euc_physics::{PhysicsPlugin, PhysicsWorldDesc, StepMode};
+use euc_platform::joining::{JoinTarget, StoreId};
+use euc_platform::{LocalStore, LocalTown, PlatformServices, ServiceEvent};
 use euc_replication::{replication_channels, NetClassDesc, ReplicationConfig, ReplicationRegistry};
+use euc_server::hosted::{BanFile, HostedGame, HostedServer, HostedSettings};
 use euc_server::{DedicatedServerDesc, DedicatedServerHost, ServerTelemetryDesc};
 use euc_telemetry::{
     BuildId, Consent, EventRegistry, Prop, SessionId, TelemetryClient, TelemetrySettings,
 };
 use euc_transport::{
     ChannelLayout, ClientId, ConnectToken, Endpoint, EndpointDesc, Key, LoopbackNet, NetClock,
-    NetInstant, TokenMinter, TokenParams, USER_DATA_BYTES,
+    NetInstant, PlayerIdentity, TokenMinter, TokenParams, USER_DATA_BYTES,
+};
+use euc_voice::{
+    voice_channels, RoomId, RoomKind, RoomPart, SpeakerId, VoiceChannels, VoiceClient,
+    VoiceRelayConfig, VoiceServerPlugin,
 };
 
 const PROTOCOL: u64 = 0x4555_435f_4b33_3500;
@@ -46,9 +54,8 @@ fn schema() -> InputSchema {
 }
 
 fn layout() -> ChannelLayout {
-    replication_channels(netcode_channels(ChannelLayout::builder(), &schema()))
-        .build()
-        .unwrap()
+    let game = replication_channels(netcode_channels(ChannelLayout::builder(), &schema()));
+    voice_channels(game).build().unwrap()
 }
 
 fn key() -> Key {
@@ -147,6 +154,15 @@ fn server_on(
 ) -> DedicatedServerHost {
     let mut desc = EndpointDesc::server(PROTOCOL, layout(), key());
     desc.crypto.cookie_key = Some(Key::derive("cookie", b"kern-35"));
+    server_at(net, settings, jobs, desc)
+}
+
+fn server_at(
+    net: &LoopbackNet,
+    settings: TelemetrySettings,
+    jobs: Option<&std::sync::Arc<JobSystem>>,
+    desc: EndpointDesc,
+) -> DedicatedServerHost {
     let (world, registry) = world(StepMode::Full, jobs);
     DedicatedServerHost::new(DedicatedServerDesc {
         app: app(jobs),
@@ -175,6 +191,14 @@ fn client(net: &LoopbackNet) -> NetClientLoop {
 
 /// [`client`], its app and its world's physics on `jobs` when given (KERN-43).
 fn client_on(net: &LoopbackNet, jobs: Option<&std::sync::Arc<JobSystem>>) -> NetClientLoop {
+    client_with(net, jobs, token())
+}
+
+fn client_with(
+    net: &LoopbackNet,
+    jobs: Option<&std::sync::Arc<JobSystem>>,
+    token: ConnectToken,
+) -> NetClientLoop {
     let desc = EndpointDesc::client(PROTOCOL, layout());
     let (world, registry) = world(StepMode::External, jobs);
     NetClientLoop::connect(
@@ -182,7 +206,7 @@ fn client_on(net: &LoopbackNet, jobs: Option<&std::sync::Arc<JobSystem>>) -> Net
             app: app(jobs),
             jobs: jobs.cloned(),
             endpoint: Endpoint::loopback(desc, net, addr(CLIENT_PORT)).unwrap(),
-            token: token(),
+            token,
             clock: NetClock::Simulated { start: START },
             world,
             registry,
@@ -503,4 +527,163 @@ fn deterministic_hosts_run_on_the_pool_their_worlds_share() {
     }
     assert!(connected);
     assert!(one_pool(client.app(), client.world(), &client_pool));
+}
+
+/// ONLN-33: the voice relay in the dedicated server's frame, and a client's voice beside its
+/// net loop, as a game puts them together.
+#[test]
+fn a_game_on_the_hosts_gives_a_player_the_floor() {
+    const FLOOR: RoomId = RoomId(0);
+    let net = LoopbackNet::new();
+    let mut server = server(&net, TelemetrySettings::default());
+    let plugin = VoiceServerPlugin::new(
+        server.endpoint().clone(),
+        server.events().clone(),
+        server.poll_time().clone(),
+        VoiceRelayConfig::default(),
+    )
+    .unwrap();
+    server.app_mut().add_plugin(&plugin).unwrap();
+    let voice_server = plugin.handle();
+    voice_server.relay().add_room(FLOOR, RoomKind::Floor);
+
+    let mut client = client(&net);
+    let mut voice = VoiceClient::new(VoiceChannels::from_layout(&layout()).unwrap());
+    voice.set_microphone(true);
+    let telemetry = TelemetryClient::new(
+        EventRegistry::engine().unwrap(),
+        TelemetrySettings::default(),
+        BuildId(0xb1),
+        SessionId(351),
+    );
+    let mut sent = 0;
+    for _ in 0..180 {
+        server.step_ticks(1);
+        {
+            let mut relay = voice_server.relay();
+            for player in &server.events().lock().unwrap().connected {
+                relay.add_player(*player, SpeakerId(7));
+                relay.join(FLOOR, *player, RoomPart::BOTH).unwrap();
+            }
+            if relay.floor(FLOOR).is_none()
+                && let Some(next) = relay.ready(FLOOR).first()
+            {
+                let time = std::time::Duration::from_secs(10);
+                relay.give_floor(FLOOR, *next, time).unwrap();
+            }
+        }
+        client.frame(DT, &telemetry);
+        let now = client.poll_time();
+        let mut endpoint = client.endpoint().lock().unwrap();
+        voice.receive(&mut endpoint, &client.events().lock().unwrap(), now);
+        if voice
+            .floor(FLOOR)
+            .is_some_and(|f| f.speaker == SpeakerId(7))
+        {
+            voice.send(&mut endpoint, FLOOR, sent, &[0x48, 1, 2]);
+            sent += 1;
+        }
+    }
+    let counts = voice_server.relay().counts();
+    assert!(sent > 60, "{sent} sent");
+    assert!(counts.frames_in >= 50, "{counts:?}");
+    assert_eq!(counts.refused, 0, "{counts:?}");
+}
+
+/// ONLN-34: a server with no online services lets a store's player in by itself, and sends them
+/// away again.
+#[test]
+fn a_player_joins_a_server_on_the_hosts_through_a_store() {
+    let town = LocalTown::default();
+    let target: JoinTarget = format!("euc1/9/127.0.0.1:{SERVER_PORT}").parse().unwrap();
+    let place = town.open_server(target);
+    let net = LoopbackNet::new();
+    let files = euc_verify_harness::scratch_dir("net_hosts_hosted");
+    let game = HostedGame {
+        app_id: 0,
+        protocol_id: PROTOCOL,
+        version: "1.0.0.0".into(),
+        description: "A test".into(),
+        most_players: 100,
+        map: "harbour".into(),
+        port: SERVER_PORT,
+        query_port: SERVER_PORT + 1,
+        keys: Vec::new(),
+    };
+    let settings = HostedSettings::load_or_create(&files.path().join("server.txt"), &game);
+    let bans = BanFile::at(files.path().join("bans.txt"));
+    let mut hosted = HostedServer::start_in_town(settings.unwrap(), bans, game, place).unwrap();
+    let desc = hosted.endpoint_desc(layout());
+    let mut server = server_at(&net, TelemetrySettings::default(), None, desc);
+    hosted.open(&mut server).unwrap();
+
+    let telemetry = TelemetryClient::new(
+        EventRegistry::engine().unwrap(),
+        TelemetrySettings::default(),
+        BuildId(0xb1),
+        SessionId(352),
+    );
+    let join_in = |server: &mut DedicatedServerHost, hosted: &mut HostedServer| {
+        let mut store = LocalStore::at("nothing is written here").in_town(&town, StoreId(5));
+        let mut join = DirectJoin::start(&mut store, target, PROTOCOL, "", START).unwrap();
+        let mut client: Option<NetClientLoop> = None;
+        for _ in 0..180 {
+            server.step_ticks(1);
+            hosted.tick();
+            for c in &server.events().lock().unwrap().connected {
+                assert_eq!(hosted.player(*c), Some(PlayerIdentity::Local(5)));
+                hosted.set_name(*c, "Ash\n");
+            }
+            if let Some(client) = &mut client {
+                client.frame(DT, &telemetry);
+                continue;
+            }
+            let mut said = Vec::new();
+            store.pump(&mut said);
+            for event in said {
+                if let ServiceEvent::Join(news) = event {
+                    join.news(&mut store, &news);
+                }
+            }
+            if let JoinStep::ComeIn(token) = join.poll(&mut store, START) {
+                client = Some(client_with(&net, None, *token));
+            }
+        }
+        let client = client.unwrap();
+        assert!(client.is_connected());
+        client
+    };
+
+    let mut client = join_in(&mut server, &mut hosted);
+    assert_eq!(hosted.command("players"), "1 of 100\nlocal:5 Ash");
+    let other_store = hosted.command("ban steam:5");
+    assert!(other_store.contains("another store"), "{other_store}");
+    assert_eq!(hosted.command("kick local:6"), "they are not in");
+    assert_eq!(hosted.command(" ban local:5 pushed everyone "), "done");
+    for _ in 0..60 {
+        server.step_ticks(1);
+        hosted.tick();
+        client.frame(DT, &telemetry);
+    }
+    assert!(!client.is_connected());
+    assert_eq!(server.endpoint().lock().unwrap().connected_count(), 0);
+    let said = hosted.command("status");
+    assert_eq!(said, "0 of 100 players; 1 let in, 1 sent away");
+    let bans = std::fs::read_to_string(files.path().join("bans.txt")).unwrap();
+    assert!(bans.ends_with("\nlocal:5 pushed everyone\n"), "{bans}");
+
+    drop(client);
+
+    // The server stops, and its players hear of it at once.
+    assert_eq!(hosted.command("unban local:5"), "done");
+    let mut client = join_in(&mut server, &mut hosted);
+    hosted.command("stop");
+    assert!(hosted
+        .stop_flag()
+        .load(std::sync::atomic::Ordering::Relaxed));
+    hosted.close(&server);
+    for _ in 0..30 {
+        client.frame(DT, &telemetry);
+    }
+    assert!(!client.is_connected());
 }

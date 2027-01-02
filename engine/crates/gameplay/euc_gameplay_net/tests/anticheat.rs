@@ -282,6 +282,10 @@ fn soak_client(world: &mut World) {
 }
 
 fn soak_scene(clients: usize) -> Scene {
+    soak_scene_at(clients, HZ)
+}
+
+fn soak_scene_at(clients: usize, tick_hz: u32) -> Scene {
     let mut scene = Scene::with_conditioners(
         clients,
         |_| NetConditioner::profile("cross_continent").unwrap(),
@@ -291,6 +295,7 @@ fn soak_scene(clients: usize) -> Scene {
             client: soak_client,
             script_for: Some(soak_script),
             place: Some(soak_place),
+            tick_hz,
             ..Setup::pawn()
         }),
     );
@@ -524,6 +529,17 @@ fn a_two_minute_soak_of_eight_bots_is_clean() {
         .map(|i| scene.rollbacks(i))
         .collect();
     println!("rollbacks per client {rollbacks:?}");
+    stamps.assert_explained();
+}
+
+/// The same bots on a server of 30 ticks a second (NETC-64): a longer tick makes nobody a cheat.
+#[test]
+fn a_two_minute_soak_at_30_hz_is_clean() {
+    let mut scene = soak_scene_at(8, 30);
+    let watch = Watch::attach(&mut scene);
+    let stamps = soak(&mut scene, 2 * 60 * 30);
+    assert_clean(&watch, 2 * 60 * 30, 30, 8);
+    report_hits(&scene);
     stamps.assert_explained();
 }
 

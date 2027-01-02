@@ -125,7 +125,8 @@ impl ServerMotion {
 }
 
 /// A weapon's fire against its [`FireLimits`]: a token bucket that refills at `rounds_per_s` by
-/// server tick and holds its burst (1 for an automatic or single-shot weapon) plus one shot. The
+/// server tick and holds its burst (1 for an automatic or single-shot weapon) plus one shot, or plus
+/// a tick's shots where the weapon fires more than one a tick. The
 /// game's net layer spends one token per server shot (a shotgun's pellets are one shot). An
 /// honest weapon step never overdraws it; a shot that does is refused by netcode's verdict
 /// (`HitRejectReason::FireRate`) and counted for the anti-cheat validator. Server-only.
@@ -144,9 +145,13 @@ pub struct FireBucket {
 impl Component for FireBucket {}
 
 impl FireBucket {
-    /// The most tokens a bucket under `limits` holds.
-    pub fn capacity(limits: &FireLimits) -> f64 {
-        f64::from(limits.burst.unwrap_or(1).max(1)) + 1.0
+    /// The most tokens a bucket under `limits` holds on a server running at `tick_hz`. A held
+    /// trigger carries up to a tick into its next shot, which is more than one shot for a weapon
+    /// that fires faster than the server ticks (NETC-64).
+    pub fn capacity(limits: &FireLimits, tick_hz: u32) -> f64 {
+        let in_a_tick = f64::from(limits.rounds_per_s) / f64::from(tick_hz.max(1));
+        // 1 for a rate that is no number.
+        f64::from(limits.burst.unwrap_or(1).max(1)) + in_a_tick.max(1.0)
     }
 
     /// Spends one shot at server tick `tick` of a server running at `tick_hz`. Returns whether
@@ -154,7 +159,7 @@ impl FireBucket {
     /// A weapon with no rate (0 rounds a second) is never judged.
     pub fn spend(&mut self, limits: &FireLimits, tick: u64, tick_hz: u32) -> bool {
         let rate = f64::from(limits.rounds_per_s);
-        let cap = Self::capacity(limits);
+        let cap = Self::capacity(limits, tick_hz);
         self.tokens = match self.refilled_at {
             None => cap,
             Some(last) => {
@@ -242,7 +247,7 @@ mod tests {
     fn a_burst_fits_its_capacity() {
         // A 3-round burst at 900 rpm (a shot every 4 ticks) then a pause.
         let l = limits(900.0, Some(3), 60);
-        assert_eq!(FireBucket::capacity(&l), 4.0);
+        assert_eq!(FireBucket::capacity(&l, 60), 4.0);
         let mut b = FireBucket::default();
         for start in (0..1200).step_by(30) {
             for k in 0..3 {
@@ -250,6 +255,22 @@ mod tests {
             }
         }
         assert_eq!(b.overdrawn(), 0);
+    }
+
+    /// A held trigger that has waited a tick fires that tick's shots too, all at once: two a tick and
+    /// one over for 3,600 rpm at 30 Hz.
+    #[test]
+    fn a_weapon_faster_than_the_server_ticks_fits() {
+        let l = limits(3600.0, None, 30);
+        assert_eq!(FireBucket::capacity(&l, 60), 2.0);
+        assert_eq!(FireBucket::capacity(&l, 30), 3.0);
+        let mut b = FireBucket::default();
+        for t in 0..300 {
+            for _ in 0..if t == 0 { 3 } else { 2 } {
+                assert!(b.spend(&l, t, 30), "tick {t}");
+            }
+        }
+        assert!(!b.spend(&l, 299, 30), "one more is too many");
     }
 
     #[test]

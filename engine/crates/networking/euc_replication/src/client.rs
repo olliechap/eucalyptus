@@ -652,6 +652,7 @@ impl ReplicationClient {
         };
         if !self.hello_sent {
             self.mismatch = None;
+            self.server_tick_rate = None;
             let hello = Hello {
                 version: WIRE_VERSION,
                 schema_hash: self.registry.schema_hash(),
@@ -1333,7 +1334,10 @@ impl ReplicationClient {
         self.mismatch.as_ref()
     }
 
-    /// The tick rate the server's `Hello` announced.
+    /// The tick rate the last server's `Hello` announced: kept after the connection ends, also where
+    /// the server was refused for running at another rate than this client ([`Self::setting_mismatch`]
+    /// names `physics.tick_hz`), so the game can build its world at this rate and connect again.
+    /// `None` until a `Hello` is read, and from the next connection on.
     pub fn server_tick_rate(&self) -> Option<u16> {
         self.server_tick_rate
     }
@@ -1395,7 +1399,6 @@ impl ReplicationClient {
         self.hello_ok = false;
         self.server_tick = None;
         self.events_tick = None;
-        self.server_tick_rate = None;
         self.history.clear();
         self.buffered.clear();
         self.newest = None;
@@ -1447,12 +1450,14 @@ impl ReplicationClient {
             let hello = Hello::decode(bytes)?;
             self.registry
                 .check_remote(hello.schema_hash, hello.class_table_hash)?;
+            if !TICK_RATES.contains(&hello.tick_rate) {
+                return Err(protocol("a server tick rate outside 10 to 240"));
+            }
+            // Kept when a setting is refused below, for a game to come back at this rate.
+            self.server_tick_rate = Some(hello.tick_rate);
             if let Err(mismatch) = agreed::check(&AgreedSettings::of(world), &hello.settings) {
                 self.mismatch = Some(mismatch.clone());
                 return Err(mismatch.into());
-            }
-            if !TICK_RATES.contains(&hello.tick_rate) {
-                return Err(protocol("a server tick rate outside 10 to 240"));
             }
             if !RING_TICKS.contains(&hello.ring_ticks) {
                 return Err(protocol("a server ring outside 32 to 512 ticks"));
@@ -1462,7 +1467,6 @@ impl ReplicationClient {
             self.hello_ok = true;
             self.server_tick = Some(hello.server_tick);
             self.events_tick = Some(hello.server_tick);
-            self.server_tick_rate = Some(hello.tick_rate);
             return Ok(());
         }
         let malformed = |e: ReplicationError| match e {

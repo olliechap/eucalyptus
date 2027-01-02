@@ -11,7 +11,7 @@ use euc_netcode::FireBucket;
 
 const MODES: [&str; 3] = ["Auto", "Single", "Burst(count: 3)"];
 const RPMS: [f32; 4] = [60.0, 600.0, 900.0, 3600.0];
-const RATES: [u32; 2] = [60, 128];
+const RATES: [u32; 3] = [30, 60, 128];
 
 fn def(mode: &str, rpm: f32, mag: u16) -> WeaponDef {
     WeaponDef::from_ron(&format!(
@@ -109,7 +109,7 @@ fn an_honest_weapon_step_never_overdraws_its_bucket() {
             }
         }
     }
-    assert_eq!(cases, 3 * 4 * 2 * 2 * 4);
+    assert_eq!(cases, 3 * 4 * RATES.len() * 2 * 4);
 }
 
 #[test]

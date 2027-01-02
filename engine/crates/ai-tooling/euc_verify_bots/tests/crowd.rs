@@ -32,6 +32,18 @@ fn a_crowd_costs_each_client_one_body_tree_a_tick_and_hits_what_it_shows() {
     holds(&report);
 }
 
+/// The same crowd on a server of 30 ticks a second (NETC-64).
+#[test]
+fn a_crowd_at_30_hz_hits_what_it_shows() {
+    let report = run(&CrowdConfig {
+        tick_hz: 30,
+        ..CrowdConfig::of(12)
+    });
+    let report = report.expect("the crowd runs");
+    println!("{report:?}");
+    holds(&report);
+}
+
 /// A hundred players in one place: the server's frame, each client's, and the bytes to each.
 #[test]
 #[ignore = "a benchmark: a hundred clients"]
@@ -58,7 +70,7 @@ fn bench_crowd_100() {
 }
 
 /// The crowd at any size and on any link, to look at:
-/// `EUC_CROWD=64 EUC_CROWD_MS=80 EUC_CROWD_LOSS=0 EUC_CROWD_WORKERS=2`.
+/// `EUC_CROWD=64 EUC_CROWD_MS=80 EUC_CROWD_LOSS=0 EUC_CROWD_WORKERS=2 EUC_CROWD_HZ=30`.
 #[test]
 #[ignore = "by hand"]
 fn crowd_by_hand() {
@@ -70,6 +82,7 @@ fn crowd_by_hand() {
     let report = run(&CrowdConfig {
         latency_ms: var("EUC_CROWD_MS", of.latency_ms),
         loss: var("EUC_CROWD_LOSS", of.loss),
+        tick_hz: var("EUC_CROWD_HZ", of.tick_hz),
         server_workers: var("EUC_CROWD_WORKERS", of.server_workers),
         ..of
     });

@@ -121,6 +121,7 @@ fn inputs(dir: &Path) -> PackRequest {
         pso_dir: Some(dir.join("pso")),
         notices,
         bundle_id: None,
+        microphone_use: None,
         symbols: Default::default(),
     }
 }

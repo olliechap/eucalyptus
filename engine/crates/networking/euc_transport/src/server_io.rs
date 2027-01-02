@@ -25,11 +25,6 @@ pub const MAX_IO_SLOTS: usize = 8192;
 /// The inbox that TRAN-17's per-source burst and TRAN-18's unconfirmed share are fractions of. A
 /// larger inbox adds room for connected peers only, so a flood costs the endpoint no more.
 const BASE_INBOX: usize = IO_SLOTS - IO_BATCH;
-/// The slowest drain [`io_slots`] assumes: the endpoint takes each inbox once a tick, at least
-/// 60 times a second. A slower tick would hold proportionally fewer connections a thread, so
-/// `euc_netcode`'s tests check that no `netcode.tick_hz` choice is below it (TRAN-19).
-pub const IO_DRAIN_HZ: u32 = 60;
-const DRAIN_HZ: usize = IO_DRAIN_HZ as usize;
 /// How long an IO thread waits for a datagram before it looks at its stop flag. A constant, not
 /// a setting: it bounds how long dropping the IO blocks.
 const IO_WAIT: Duration = Duration::from_millis(50);
@@ -450,22 +445,27 @@ fn source_rate(config: &TransportConfig, inbox_slots: usize) -> (u32, u32) {
 }
 
 /// TRAN-19: the preallocated slots per IO thread for `config` on `threads` threads (receive batch
-/// and inbox; each slot holds `MAX_DATAGRAM` bytes). The inbox holds one drain's worth (a 60 Hz
-/// tick) of datagrams at `net.recv_datagrams_per_s` from an even share of `net.max_connections`,
+/// and inbox; each slot holds `MAX_DATAGRAM` bytes). The inbox holds one drain's worth (one
+/// tick at `server_tick_hz`) of datagrams at `net.recv_datagrams_per_s` from an even share of `net.max_connections`,
 /// plus TRAN-18's unconfirmed share of `BASE_INBOX`: 5,340 at the defaults on one thread, 1,940
-/// on each of three. An honest client sends at most half that rate at the help's 1,000 fps bound,
+/// on each of three, and 3,654 there at 30 Hz. An honest client sends at most half that rate at the help's 1,000 fps bound,
 /// so a thread holds twice its even share of such clients. Never fewer than [`IO_SLOTS`] nor
 /// more than [`MAX_IO_SLOTS`].
 pub fn io_slots(config: &TransportConfig, threads: usize) -> usize {
     wanted_inbox(config, threads).clamp(BASE_INBOX, MAX_IO_SLOTS - IO_BATCH) + IO_BATCH
 }
 
+/// The datagrams one source sends between two drains at `per_s` a second: the endpoint takes each
+/// inbox once a tick.
+fn per_drain(config: &TransportConfig, per_s: u32) -> usize {
+    (per_s as usize).div_ceil(config.server_tick_hz.max(1) as usize)
+}
+
 /// The inbox [`io_slots`] would give a thread before its clamp.
 fn wanted_inbox(config: &TransportConfig, threads: usize) -> usize {
     let per_thread = (config.max_connections as usize).div_ceil(threads.max(1));
-    let per_drain = (config.recv_datagrams_per_s as usize).div_ceil(DRAIN_HZ);
     per_thread
-        .saturating_mul(per_drain)
+        .saturating_mul(per_drain(config, config.recv_datagrams_per_s))
         .saturating_add(BASE_INBOX / 4)
 }
 
@@ -477,11 +477,10 @@ fn capped(config: &TransportConfig, threads: usize) -> Option<(usize, usize, usi
         return None;
     }
     let room = MAX_IO_SLOTS - IO_BATCH - BASE_INBOX / 4;
-    let per_drain = (config.recv_datagrams_per_s as usize).div_ceil(DRAIN_HZ);
     Some((
         (config.max_connections as usize).div_ceil(threads.max(1)),
-        room / per_drain.max(1),
-        room / 1000usize.div_ceil(DRAIN_HZ),
+        room / per_drain(config, config.recv_datagrams_per_s).max(1),
+        room / per_drain(config, 1000),
     ))
 }
 
@@ -1829,7 +1828,35 @@ mod tests {
         assert_eq!(old.unconfirmed_cap, 240);
     }
 
-    /// Delivers `per_s` datagrams a second from each of `sources` for `drains` 60 Hz drains, in
+    /// TRAN-54: a server at 30 Hz takes its inboxes half as often, so they have twice the room, and
+    /// the same clients fill none of them. Sized for 60 Hz they do.
+    #[test]
+    fn a_slower_server_has_room_for_a_longer_tick() {
+        let mut config = TransportConfig {
+            max_connections: 100,
+            server_tick_hz: 30,
+            ..TransportConfig::default()
+        };
+        assert_eq!(io_slots(&config, 1), 100 * 67 + 240 + 64);
+        assert_eq!(io_slots(&config, 3), 34 * 67 + 240 + 64);
+        assert_eq!(capped(&config, 1), None);
+        let full = drain_at(&config, 1, 100, 2000, 0);
+        assert_eq!(full.dropped.load(Ordering::Relaxed), 0);
+        // Room for 100 connections at 60 Hz, taken 30 times a second.
+        let small = io_slots(
+            &TransportConfig {
+                server_tick_hz: 60,
+                ..config.clone()
+            },
+            1,
+        );
+        assert!(small - IO_BATCH < 100 * 2000 / 30);
+        // At 150 connections on one thread the bound binds: 117 at the full rate, 232 at 1,000 fps.
+        config.max_connections = 150;
+        assert_eq!(capped(&config, 1), Some((150, 117, 232)));
+    }
+
+    /// Delivers `per_s` datagrams a second from each of `sources` for 120 of the server's ticks, in
     /// batches of 64 taken round-robin across the sources, after `flood` unconfirmed datagrams a
     /// drain from 255 other IPs, and takes the inbox once a drain. Returns the inbox.
     fn drain_at(
@@ -1839,6 +1866,7 @@ mod tests {
         per_s: usize,
         flood: usize,
     ) -> Inbox {
+        let hz = config.server_tick_hz as usize;
         let inbox_slots = io_slots(config, threads) - IO_BATCH;
         let l = limits(config, inbox_slots);
         let inbox = Inbox::new(inbox_slots, l.unconfirmed_cap);
@@ -1850,7 +1878,7 @@ mod tests {
         let (mut taken, mut stamps) = (Vec::with_capacity(inbox_slots), Vec::new());
         stamps.reserve(inbox_slots);
         let t0 = Instant::now();
-        let mut pending = Vec::with_capacity(sources * per_s.div_ceil(DRAIN_HZ) + flood);
+        let mut pending = Vec::with_capacity(sources * per_s.div_ceil(hz) + flood);
         for d in 0..120usize {
             // Each source's datagrams this drain, on an even schedule, and the flood's.
             // The flood comes first, so it has taken its share before the honest peers send.
@@ -1858,13 +1886,13 @@ mod tests {
             pending.extend(
                 (0..flood).map(|k| SocketAddr::from(([10, 2, 0, (k % 255) as u8 + 1], 9000))),
             );
-            let n = (d + 1) * per_s / DRAIN_HZ - d * per_s / DRAIN_HZ;
+            let n = (d + 1) * per_s / hz - d * per_s / hz;
             for _ in 0..n {
                 pending.extend(honest.iter().copied());
             }
             for (b, chunk) in pending.chunks(IO_BATCH).enumerate() {
                 let at = t0
-                    + Duration::from_micros((d * 1_000_000 / DRAIN_HZ) as u64)
+                    + Duration::from_micros((d * 1_000_000 / hz) as u64)
                     + Duration::from_micros(b as u64);
                 let mut work = slots(chunk.len(), |i| chunk[i]);
                 inbox.deliver(&mut work, at, &mut admit);

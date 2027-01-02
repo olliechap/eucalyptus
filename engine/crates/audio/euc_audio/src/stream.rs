@@ -14,6 +14,8 @@ use crate::AudioError;
 
 /// Frames decoded per call into the scratch buffer.
 const CHUNK_FRAMES: usize = 1024;
+/// The shortest ring a source may ask for ([`crate::SoundSource::lead_ms`]).
+const MIN_LEAD_MS: u32 = 20;
 
 pub(crate) struct StreamFeed {
     fill: Mutex<Fill>,
@@ -22,6 +24,8 @@ pub(crate) struct StreamFeed {
     ended: Arc<AtomicBool>,
     /// The lead the ring is sized for, in frames.
     target_frames: usize,
+    /// How often the ring is looked at: five times in its lead.
+    every: Duration,
     /// The ring's and scratch buffer's bytes, charged to the audio memory budget while the
     /// stream is open (AUD-15).
     bytes: u64,
@@ -30,6 +34,11 @@ pub(crate) struct StreamFeed {
 /// The ring frames a stream at `sample_rate` keeps for a lead of `buffer_ms`.
 fn ring_frames(sample_rate: u32, buffer_ms: u32) -> usize {
     (u64::from(sample_rate) * u64::from(buffer_ms) / 1000).max(1) as usize
+}
+
+/// How often a ring of `buffer_ms` is looked at.
+fn look_every(buffer_ms: u32) -> Duration {
+    Duration::from_millis(u64::from(buffer_ms / 5).clamp(4, 100))
 }
 
 struct Fill {
@@ -74,6 +83,8 @@ impl StreamFeed {
         };
         let format = decoder.format();
         decoder.seek(start)?;
+        let lead = decoder.lead_ms().unwrap_or(buffer_ms);
+        let buffer_ms = lead.clamp(MIN_LEAD_MS.min(buffer_ms), buffer_ms);
         let target_frames = ring_frames(format.sample_rate, buffer_ms);
         // A decoder that answers later (a browser's WebCodecs, AUD-20) decodes a ring ahead.
         decoder.set_lead(target_frames)?;
@@ -91,6 +102,7 @@ impl StreamFeed {
             busy: AtomicBool::new(fill_now),
             ended: Arc::clone(&ended),
             target_frames,
+            every: look_every(buffer_ms),
             bytes: Self::bytes_for(format.channels, format.sample_rate, buffer_ms),
         });
         if fill_now {
@@ -194,13 +206,14 @@ struct RefillerShared {
 }
 
 impl Refiller {
-    /// Looks at the streams five times in the `buffer_ms` each keeps ready. `None` when the
+    /// Looks at the streams five times in the `buffer_ms` each keeps ready, and more often while
+    /// one with a shorter lead is open. `None` when the
     /// thread does not start, as in a browser: refills then wait for the game's frames.
     pub fn start(buffer_ms: u32) -> Option<Self> {
         if cfg!(target_arch = "wasm32") {
             return None;
         }
-        let every = Duration::from_millis(u64::from(buffer_ms / 5).clamp(5, 100));
+        let every = look_every(buffer_ms);
         let shared = Arc::<RefillerShared>::default();
         let theirs = Arc::clone(&shared);
         let run = move || {
@@ -210,7 +223,9 @@ impl Refiller {
                     let mut feeds = theirs.feeds.lock().unwrap_or_else(PoisonError::into_inner);
                     feeds.retain(|feed| feed.upgrade().map(|feed| open.push(feed)).is_some());
                 }
+                let mut every = every;
                 for feed in open.drain(..) {
+                    every = every.min(feed.every);
                     if feed.claim_refill() {
                         feed.refill();
                     }

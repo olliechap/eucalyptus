@@ -580,7 +580,11 @@ ONLN-03's polling before the 10k CCU test; split it into its own WP if ONLN-08 w
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P6 | L | ONLN-08, ACHT-08, AUD-09 | todo |
+| P6 | L | ONLN-08, ACHT-08, AUD-09, ONLN-33 | todo |
+
+**Since built.** Voice in a match, relayed by the game server (ONLN-33), with the block between two players as
+`VoiceRelay::set_blocked`. Left here: a party's voice outside a match, choosing the nearest speakers, and calling the block
+from the services' lists.
 
 **Scope.** Voice SFU and PCM handoff, ledger and match results (idempotent), enforcement consumer,
 load tests, agent surface. On account deletion, append the ledger's `Deleted` entry; account export
@@ -1564,3 +1568,114 @@ out of `Wiped` as it lands (`ci-logs/p4m/onln32/mutation-c4.txt`; reviewed in
 **Spec.** [online-services.md](../../modules/networking/online-services.md).
 
 **Done.** Marked done on the owner's instruction (2026-12-22): `reviews/done-sweep/sweep10.md`. Built in #1092. Base: main `5221c13d9` passed the full `xtask ci` (tree `324a411d`; recorded on #1132; `ci ok`, Miri and cargo-deny run). Every dependency is `done`.
+
+### ONLN-33 Live voice in a match, relayed by the game server
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | AUD-09 | review |
+
+**Goal.** In a match with a hundred players, one of them, picked by the server, speaks to everyone for a limited time. Each listener can mute them and turn them down, and the server can cut them off at once. Teams and parties
+should need nothing else.
+
+**Design.** The spec has voice on an SFU connection of its own. Everyone in a match already has an encrypted,
+authenticated connection to the game server, which also decides who may speak, so voice in a match goes there: two more
+channels, no second handshake, address or token, and nothing to run beside the server. The SFU stays for
+voice without a match (ONLN-09), and can carry the same packets.
+
+**Built (review).** `euc_voice`: `voice_channels`, `VoiceRelay`, `VoiceServerPlugin`, `VoiceClient`, as the spec's
+Implementation status says. `DedicatedServerHost::poll_time` and `NetClientLoop::poll_time` let a game add it to the
+engine's hosts.
+- A server links no codec: a packet's shape is checked (`euc_audio_codec::is_voice_packet`), and it is passed on as it came.
+- What a client sends is bounded: 50 packets a second and a little, a quarter more bytes than
+  `online.voice_bitrate`, few control messages, at most
+  256 mutes, and only to rooms it may speak in. A packet of a floor that is over is dropped by its number.
+- A client is told what each room is to it, and sends nothing the server would drop. What it said of its microphone and
+  mutes is kept by connection, whenever the game adds the player.
+- A listener is never told an account: the game gives each player a `SpeakerId`.
+- Nothing is recorded or logged but counts, and each floor's start, end and length.
+
+**Measured.** One voice to 99 others: 3,450 bytes a second to each (packets of 60 bytes, the size the default
+bitrate gives), and about 5 µs of the relay's time a packet (cloud
+machine), not counting the endpoint's own sending.
+
+**Tests.** `euc_voice` `tests/relay.rs`; `euc_client` `net_hosts.rs`,
+`a_game_on_the_hosts_gives_a_player_the_floor`; `euc_voice_client` `tests/chat.rs`.
+
+**Settings.** `online.voice_speakers`, `online.voice_bitrate`, `online.voice_activation` and
+`online.voice_threshold_db` are live. When more than eight speak, whoever was heard first stays; choosing party
+members and the nearest is ONLN-09's.
+
+**Decided (the Decision Maker).** `reviews/voice-ruling.md`.
+
+**Spec.** [online-services.md](../../modules/networking/online-services.md).
+
+### ONLN-34 Joining a server through a store, with no online services
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | L | PLAT-54 | review |
+
+**Goal.** A server that a player runs, with nothing of the studio's beside it, lets in the players a store vouches for.
+
+**Design.** The game server is the one that mints. A player's game sends its store ticket over the store's own messages,
+the server has the store check it, and answers with an ordinary connect token sealed with a key only that process
+knows. So transport has one way in, as with the services, and no new handshake. Joining with neither a store nor services stays
+TRAN-47.
+
+**Built (review).** `euc_direct_join` (L3, shared), which knows no particular store.
+- `JoinDesk` (server): looks at a request's size, version, build, ban, place and password in that order before it asks the
+  store; waits for the store's last word; keeps a place meanwhile; then mints. Limits for each player and for all, one
+  check at a time each, passwords compared in constant time with guesses limited apart. Bans hold for a lent game's owner
+  too. A rejoin replaces the old connection. When the store is away, players stay and new ones are refused.
+- `DirectJoinPlugin` runs it in the server's frame, before anything reads who connected.
+- `DirectJoin` (client): the ticket, the request, the answer with the server's time, a named error for a wrong clock, and
+  the ticket back when the player leaves.
+- `euc_transport::Admission`, taken out of `JoinGate`, which now uses it: one place that says which connection is
+  which player, on both ways in. `PlayerIdentity` is an account, a Steam id or a local one; a Steam id is never an account.
+- A token names a fixed address (`JoinDesk::public_address`), since a server at home does not know its own; the key is the process's, so
+  it opens no other server.
+
+**Tests.** `tests/join.rs`; `euc_client` `net_hosts.rs`, `a_player_joins_a_server_on_the_hosts_through_a_store`;
+`euc_transport` `admission.rs`; `euc_online` `join_gate.rs`.
+
+**Settings.** None yet: the hosted server's settings file (ONLN-35) has them.
+
+**Decided (the Decision Maker).** `reviews/steam-joining-ruling.md`.
+
+**Before `done`.** A person reviews the join code (networking and security), and joins a real server with real Steam.
+
+**Spec.** [online-services.md](../../modules/networking/online-services.md).
+
+### ONLN-35 A server that players can host
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | ONLN-34 | review |
+
+**Goal.** A player downloads a small server for Windows or Linux, edits a settings file and has a server in the list.
+
+**Built (review).** `euc_server::hosted`, behind `hosted` (any store) and `hosted-steam`.
+- `HostedSettings`: `key = value` lines, written with a comment for each at the first start. An unknown key, a key that comes twice and a
+  value that does not fit are errors that name the line. A game adds keys of its own. Secrets are in no error and no `Debug`.
+- `BanFile`: one player a line with a note. The operator's comments stay. A line that cannot be read stops the start, since a ban
+  that is passed over lets the player in.
+- `HostedServer`: starts the store's side, gives the endpoint its key, lets players in through `euc_direct_join`, keeps the listing,
+  and takes commands from standard input: players, kick, ban, unban, password, reload, status, stop.
+- `steam::run_with_app_id` starts the program again with `SteamAppId` set, since Steam's library takes the app id only from outside. No
+  file is written.
+- `euc-package package --hosted-server`: a signed archive for Windows or Linux from a server crate, built as `server-ship`, refused when it
+  links a client or tool crate. It has no settings file, so an update never replaces the operator's.
+
+**Not built.** Commands from afar, settings that change while it runs (but the password), and a clean stop when its window on Windows is shut.
+
+**Tests.** `euc_server` `tests/hosted.rs`; `euc_client` `net_hosts.rs`, `a_player_joins_a_server_on_the_hosts_through_a_store`;
+`euc_platform` `tests/steam.rs`, `a_server_hears_its_app_id_after_it_ran_again`; `euc_package` `ship_features.rs`,
+`a_hosted_server_is_packed_and_one_with_a_client_crate_is_refused`.
+
+**Before `done`.** A person runs a packed server on Windows and on Linux with real Steam, finds it in the list from another network and joins
+it.
+
+**Decided (the Decision Maker).** `reviews/hosted-server-ruling.md`.
+
+**Spec.** [online-services.md](../../modules/networking/online-services.md).

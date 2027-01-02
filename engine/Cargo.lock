@@ -1577,6 +1577,7 @@ dependencies = [
  "euc_audio_codec",
  "euc_char_render",
  "euc_diagnostics",
+ "euc_direct_join",
  "euc_ecs",
  "euc_env_render",
  "euc_gameplay",
@@ -1611,6 +1612,7 @@ dependencies = [
  "euc_verify",
  "euc_verify_harness",
  "euc_vfx",
+ "euc_voice",
  "euc_weather",
  "euc_world",
  "js-sys",
@@ -1685,6 +1687,17 @@ dependencies = [
  "tracing-subscriber",
  "tracy-client",
  "web-time",
+]
+
+[[package]]
+name = "euc_direct_join"
+version = "0.1.0"
+dependencies = [
+ "euc_kernel",
+ "euc_platform",
+ "euc_transport",
+ "thiserror 2.0.21",
+ "tracing",
 ]
 
 [[package]]
@@ -2805,17 +2818,22 @@ dependencies = [
 name = "euc_server"
 version = "0.1.0"
 dependencies = [
+ "euc_direct_join",
  "euc_ecs",
  "euc_input",
  "euc_kernel",
  "euc_netcode",
  "euc_physics",
+ "euc_platform",
  "euc_reflect",
  "euc_replication",
+ "euc_server",
  "euc_telemetry",
  "euc_transport",
+ "euc_verify_harness",
  "serde_json",
  "thiserror 2.0.21",
+ "tracing",
 ]
 
 [[package]]
@@ -3236,6 +3254,33 @@ dependencies = [
  "euc_verify_harness",
  "serde",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "euc_voice"
+version = "0.1.0"
+dependencies = [
+ "euc_audio_codec",
+ "euc_kernel",
+ "euc_reflect",
+ "euc_transport",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
+name = "euc_voice_client"
+version = "0.1.0"
+dependencies = [
+ "euc_audio",
+ "euc_audio_codec",
+ "euc_ecs",
+ "euc_math",
+ "euc_reflect",
+ "euc_transport",
+ "euc_voice",
+ "thiserror 2.0.21",
+ "tracing",
 ]
 
 [[package]]

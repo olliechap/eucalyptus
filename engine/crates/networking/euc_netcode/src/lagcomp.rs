@@ -52,15 +52,14 @@ pub const VIEW_WARMUP_SAMPLES: u32 = 16;
 const MEAN_GAIN: f64 = 0.05;
 /// The mean deviation's gain per sample after the warm-up.
 const DEV_GAIN: f64 = 0.1;
-/// The gain of each connection's recent clamp rate, per frame (about a second at 60 Hz).
-const RATE_GAIN: f32 = 1.0 / 60.0;
 
 /// The lag compensator's settings.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LagCompensationConfig {
     pub tick_hz: u32,
     /// `netcode.server_rewind_ms`: the oldest view time a shot is checked at, and the favour
-    /// cap (a hit claim from further back is rejected as too old).
+    /// cap (a hit claim from further back is rejected as too old), at 60 Hz or more. A slower
+    /// server adds ticks to it ([`LagCompensator::max_rewind_ticks`]).
     pub server_rewind_ms: u32,
     /// `netcode.view_time_slack_ticks`: the band's and the ceiling's fixed part, in ticks.
     pub view_slack_ticks: f32,
@@ -673,9 +672,17 @@ impl LagCompensator {
         &self.config
     }
 
-    /// `netcode.server_rewind_ms` in ticks, rounded down.
+    /// `netcode.server_rewind_ms` in ticks, rounded down. Below 60 Hz it is longer, so that it
+    /// favours the same round trips at every rate: 350 ms is 21 ticks at 60 Hz and 13 at 30
+    /// (NETC-64).
     pub fn max_rewind_ticks(&self) -> u32 {
-        (u64::from(self.config.server_rewind_ms) * u64::from(self.config.tick_hz) / 1000) as u32
+        crate::window_ticks(self.config.server_rewind_ms, self.config.tick_hz)
+    }
+
+    /// The window of [`Self::max_rewind_ticks`] in ms, at least `netcode.server_rewind_ms`.
+    pub fn max_rewind_ms(&self) -> u32 {
+        let ms = self.max_rewind_ticks() * 1000 / self.config.tick_hz.max(1);
+        ms.max(self.config.server_rewind_ms)
     }
 
     /// The most lag a connection with `measure` can have, in ticks (see the module docs).
@@ -783,7 +790,8 @@ impl LagCompensator {
             e.stats.too_old += 1;
         }
         let flagged = if clamped || too_old { 1.0 } else { 0.0 };
-        e.stats.recent_clamp_rate += (flagged - e.stats.recent_clamp_rate) * RATE_GAIN;
+        e.stats.recent_clamp_rate +=
+            (flagged - e.stats.recent_clamp_rate) / self.config.tick_hz.max(1) as f32;
         self.estimates.insert(conn, e);
         ShotView {
             view: TickTime::from_ticks_f64(now - kept),
@@ -1204,7 +1212,13 @@ mod tests {
     fn a_lag_past_the_window_rewinds_to_its_oldest_tick() {
         let mut lc = LagCompensator::new(LagCompensationConfig::default());
         // 350 ms at 60 Hz.
-        assert_eq!(lc.max_rewind_ticks(), 21);
+        assert_eq!((lc.max_rewind_ticks(), lc.max_rewind_ms()), (21, 350));
+        // NETC-64: three ticks more at 30 Hz.
+        let slow = LagCompensator::new(LagCompensationConfig {
+            tick_hz: 30,
+            ..LagCompensationConfig::default()
+        });
+        assert_eq!((slow.max_rewind_ticks(), slow.max_rewind_ms()), (13, 433));
         // A 300 ms round trip: a ceiling past the window.
         let very_far = ViewMeasure {
             srtt_ms: 300.0,

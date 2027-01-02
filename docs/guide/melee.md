@@ -28,6 +28,7 @@ networked as a gun is.
   target is hit once a swing, nearest first. `max_targets: 1` is a stab that stops in the first; a larger number goes
   on through a crowd. A wall, or anything that takes no damage, stops the blade for that tick; while the
   window is open the next tick tries again.
+  A window shorter than a tick, or with both times the same, is open for one tick.
 - **The animation can time it.** With `melee.open` and `melee.close` notifies on the swing's clip, those open and
   close the window and `window_s` is not used.
 - **An over-the-shoulder camera** looks past the shoulder, and the blade still goes along the look from the eye. At a

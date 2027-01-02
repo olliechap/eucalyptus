@@ -266,6 +266,8 @@ fn scene(client: fn(&mut World)) -> Scene {
             channels: None,
             joins_at_once: None,
             server_workers: None,
+            tick_hz: 60,
+            client_tick_hz: None,
             server_plugins: None,
             client_plugins: None,
             anim: false,
