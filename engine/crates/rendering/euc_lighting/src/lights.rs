@@ -6,7 +6,9 @@ use std::collections::HashMap;
 
 use euc_math::{Vec3, WorldPos};
 
-use crate::components::{LightDesc, LightKind};
+use euc_renderer::forward_light::place_number;
+
+use crate::components::{LightDesc, LightKind, LightPlace};
 use crate::units;
 
 /// Bytes per packed light.
@@ -39,7 +41,7 @@ pub const AREA_DRAWN: u32 = 2;
 ///
 /// ```text
 /// kind          pos_range        color                dir_kind        cone
-/// point (0)     position, range  rgb × cd, src radius  (0,0,-1), 0     -1, 0, 1, contact
+/// point (0)     position, range  rgb × cd, src radius  place, 0, 0, 0  -1, 0, 1, contact
 /// spot (1)      position, range  rgb × cd, src radius  axis, 1         cos(outer), cone scale,
 ///                                                                      cone offset, contact
 /// quad (2)      centre, range    rgb × nits, flags     half_v, 2       half_u, contact
@@ -48,7 +50,8 @@ pub const AREA_DRAWN: u32 = 2;
 /// ```
 ///
 /// The spot axis is the way the light travels. `flags` are [`AREA_TWO_SIDED`] plus
-/// [`AREA_DRAWN`], as a float. A quad faces half_u × half_v and a triangle edge1 × edge2.
+/// [`AREA_DRAWN`], as a float. `place` is a [`place_number`] for a light that casts shadows and whose
+/// place is known, else 0. A quad faces half_u × half_v and a triangle edge1 × edge2.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GpuLight {
     pub pos_range: [f32; 4],
@@ -84,6 +87,17 @@ impl GpuLight {
             dir_kind: [dir.x, dir.y, dir.z, kind as f32],
             cone: [cone[0], cone[1], cone[2], contact],
         };
+        let mut dir = [d.x, d.y, d.z];
+        if light.kind == LightKind::Point {
+            // A point light has no use for a direction: its first number is its place (LGT-73).
+            let place = match light.place {
+                _ if !light.casts_shadows => 0,
+                LightPlace::Unknown => 0,
+                LightPlace::Outside => place_number(None),
+                LightPlace::Room(room) => place_number(Some(room)),
+            };
+            dir = [place as f32, 0.0, 0.0];
+        }
         let (kind, cone) = match light.kind {
             LightKind::Point => (KIND_POINT, [-1.0, 0.0, 1.0]),
             LightKind::Spot { inner, outer } => {
@@ -102,7 +116,7 @@ impl GpuLight {
         Some(Self {
             pos_range: [p.x, p.y, p.z, range],
             color: [c[0], c[1], c[2], light.source_radius_m],
-            dir_kind: [d.x, d.y, d.z, kind as f32],
+            dir_kind: [dir[0], dir[1], dir[2], kind as f32],
             cone: [cone[0], cone[1], cone[2], contact],
         })
     }

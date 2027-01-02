@@ -893,6 +893,8 @@ struct House {
     far_room: bool,
     /// The lamp is in a payload of the interior's own.
     lamp_on_interior: bool,
+    /// Point lamps in A's payload: where, from the room's low corner, and their lumens.
+    lamps: &'static [([f32; 3], f32)],
 }
 
 const HOUSE: House = House {
@@ -906,6 +908,7 @@ const HOUSE: House = House {
     block: None,
     far_room: false,
     lamp_on_interior: false,
+    lamps: &[],
 };
 
 /// How far the lightmapped floor is above the room's underside: on its floor slab.
@@ -1004,6 +1007,20 @@ impl House {
         }
         if self.lamp {
             let record = put(&mut content, STATIC_LIGHTING_KIND, lamp.clone());
+            manifest.add_payload(leaf(A), record);
+        }
+        if !self.lamps.is_empty() {
+            let lamp = |([x, y, z], intensity_lm): ([f32; 3], f32)| {
+                let light = PointLight {
+                    intensity_lm,
+                    ..PointLight::default()
+                };
+                let p = self.low(leaf(A)).offset(Vec3::new(x, y, z));
+                point_light(p, &LightCommon::default(), &light)
+            };
+            let lamps = self.lamps.iter().map(|l| lamp(*l)).collect();
+            let bytes = StaticLighting::new(lamps, Vec::new()).encode().unwrap();
+            let record = put(&mut content, STATIC_LIGHTING_KIND, bytes);
             manifest.add_payload(leaf(A), record);
         }
         let mut rooms = Vec::new();
@@ -1189,6 +1206,51 @@ fn a_deep_room_finds_its_lamps() {
     // Beside the host's ground the same room does hold it.
     let shallow = scene(House { base: 0.0, ..deep });
     assert_eq!(shallow.scene.triangles.len(), lit.scene.triangles.len() + 2);
+}
+
+/// LGT-73: few lamps get a shadow channel, so the owner's own come first, then those that can give
+/// its box the most light. The numbers are lumens.
+#[test]
+fn a_rooms_own_lamps_come_first() {
+    let settings = quick(vec![sunny()]);
+    let order = |lamps, room: bool| -> Vec<f32> {
+        let (manifest, content) = House { lamps, ..HOUSE }.build();
+        let points = if room {
+            let scene = interior_scene(&manifest, &content, ROOM, &settings);
+            scene.unwrap().scene.points
+        } else {
+            let scene = cell_scene(&manifest, &content, leaf(A), &settings);
+            scene.unwrap().scene.points
+        };
+        let lumens = |cd: f32| (cd * 4.0 * std::f32::consts::PI).round();
+        points.iter().map(|p| lumens(p.intensity[1])).collect()
+    };
+    // Five bright lamps past the room's wall and a dim one in it; the nearer of two almost alike first.
+    let lamps: &[([f32; 3], f32)] = &[
+        ([8.0, 2.0, 1.0], 3000.0),
+        ([8.0, 2.0, 2.0], 5000.0),
+        ([9.5, 2.0, 3.0], 5001.0),
+        ([8.0, 2.0, 4.0], 4000.0),
+        ([9.0, 2.0, 5.0], 2000.0),
+        ([3.0, 2.0, 3.0], 100.0),
+    ];
+    assert_eq!(
+        order(lamps, true),
+        [100.0, 5000.0, 4000.0, 3000.0, 5001.0, 2000.0]
+    );
+    // For the cell that room's lamp is the last one, and the rest, all within its box, go by their
+    // light alone, as before.
+    assert_eq!(
+        order(lamps, false),
+        [5001.0, 5000.0, 4000.0, 3000.0, 2000.0, 100.0]
+    );
+    // A street lamp 3.5 m off the cell, a dimmer one 1.5 m off, and a bright one in the room.
+    let street: &[([f32; 3], f32)] = &[
+        ([14.5, 2.0, 3.0], 3000.0),
+        ([12.5, 2.0, 3.0], 1000.0),
+        ([3.0, 2.0, 3.0], 9000.0),
+    ];
+    assert_eq!(order(street, false), [1000.0, 3000.0, 9000.0]);
 }
 
 fn bake_room(house: House, settings: &CellBakeSettings, name: &str) -> InteriorBake {

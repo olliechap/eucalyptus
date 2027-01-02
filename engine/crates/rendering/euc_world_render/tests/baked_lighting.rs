@@ -22,7 +22,7 @@ use euc_ecs::{World, WorldDesc};
 use euc_lighting::components::{LightCommon, PointLight, SkyLight};
 use euc_lighting::time_keys::key_blend;
 use euc_lighting::{
-    BakedCellLighting, GiMethod, LightDesc, LightKey, LightingFeature, LightingHandle,
+    BakedCellLighting, GiMethod, LightDesc, LightKey, LightPlace, LightingFeature, LightingHandle,
     LightingSettings, LightmapReceiver, PagedCell, PagedProbes, ShadowMethod, LIT_HDR,
 };
 use euc_lighting_bake::{
@@ -1634,7 +1634,7 @@ const WHITE: [f32; 3] = [0.8; 3];
 type RoomBox = ([f32; 3], [f32; 3]);
 
 /// A white room with one red wall and a table in it, 4 m by 3 m by 4 m, from `x` on.
-fn paper_room(x: f32) -> (RoomBox, Vec<(&'static str, RoomBox)>) {
+fn paper_room(x: f32, doorways: [bool; 2]) -> (RoomBox, Vec<(&'static str, RoomBox)>) {
     let slabs = [
         ("white", [0.0, 0.0, 0.0], [4.0, 0.2, 4.0]),
         ("white", [0.0, 2.8, 0.0], [4.0, 3.0, 4.0]),
@@ -1645,9 +1645,24 @@ fn paper_room(x: f32) -> (RoomBox, Vec<(&'static str, RoomBox)>) {
         ("white", [1.4, 0.2, 1.4], [2.2, 0.9, 2.2]),
     ];
     let along = |[a, y, z]: [f32; 3]| [a + x, y, z];
-    let slabs = slabs.map(|(paint, lo, hi)| (paint, (along(lo), along(hi))));
+    let mut all = Vec::new();
+    for (i, (paint, lo, hi)) in slabs.into_iter().enumerate() {
+        // The two walls along the row, whole or as what is left beside and over a doorway.
+        let cut = (i == 2 && doorways[0]) || (i == 3 && doorways[1]);
+        let parts = [
+            ([0.0, 0.0], [3.0, 0.5]),
+            ([0.0, 1.5], [3.0, 4.0]),
+            ([2.0, 0.5], [3.0, 1.5]),
+        ];
+        for ([y, z], [top, end]) in parts.into_iter().filter(|_| cut) {
+            all.push((paint, (along([lo[0], y, z]), along([hi[0], top, end]))));
+        }
+        if !cut {
+            all.push((paint, (along(lo), along(hi))));
+        }
+    }
     let room = (along([0.0; 3]), along([4.0, 3.0, 4.0]));
-    (room, slabs.to_vec())
+    (room, all)
 }
 
 /// Where the lamp of [`paper_room`] hangs: over the floor, not over the table.
@@ -1655,10 +1670,21 @@ fn paper_lamp() -> WorldPos {
     in_sealed(2.6, 2.3, 2.6)
 }
 
+/// How [`paper_rig`] is set up.
+#[derive(Clone, Copy, PartialEq)]
+enum Paper {
+    /// The test sets the lamps.
+    ByHand,
+    /// The world's lamps are streamed.
+    Streamed,
+    /// So they are, and an open doorway joins each room to the next.
+    Doorways,
+}
+
 /// A rig at night over closed rooms side by side ([`paper_room`]), cooked and baked by the two
-/// commands from a world file, with an 800 lm lamp in the first one if `lamp`, and no light set.
-/// Streamed in, with the lamps if `streamed`.
-fn paper_rig(name: &str, rooms: u16, lamp: bool, rays: u32, streamed: bool) -> Option<Rig> {
+/// commands from a world file, with a lamp of each of `lumens` in the first ones, and no light set.
+/// Streamed in as `how` says.
+fn paper_rig(name: &str, rooms: u16, lumens: &[f32], rays: u32, how: Paper) -> Option<Rig> {
     let root = euc_verify_harness::scratch_dir(&format!("euc-paper-{name}"));
     let content = root.join("content");
     std::fs::create_dir_all(&content).unwrap();
@@ -1698,7 +1724,9 @@ fn paper_rig(name: &str, rooms: u16, lamp: bool, rays: u32, streamed: bool) -> O
     for n in 0..rooms {
         let x = 4.0 * f32::from(n);
         let id = ROOM.0 + u32::from(n);
-        let ((low, high), slabs) = paper_room(x);
+        let doorway = |on: bool| on && how == Paper::Doorways;
+        let doorways = [doorway(n > 0), doorway(n + 1 < rooms)];
+        let ((low, high), slabs) = paper_room(x, doorways);
         let corner = |[x, y, z]: [f32; 3]| at(in_sealed(x, y, z));
         interiors.push(format!(
             "(id: {id}, bounds: ({}, {}))",
@@ -1711,6 +1739,15 @@ fn paper_rig(name: &str, rooms: u16, lamp: bool, rays: u32, streamed: bool) -> O
             n + 1,
             at(in_sealed(x + 2.0, 1.1, 0.0))
         ));
+        if doorways[1] {
+            portals.push(format!(
+                "(id: {}, from: {id}, to: Some({}), kind: Door, starts_open: true, centre: {}, \
+                 normal: (1.0, 0.0, 0.0), half_extents: (0.5, 0.9))",
+                100 + n,
+                id + 1,
+                at(in_sealed(x + 4.0, 1.1, 1.0))
+            ));
+        }
         for (paint, (lo, hi)) in slabs {
             let mid: [f32; 3] = [0, 1, 2].map(|a| 0.5 * (lo[a] + hi[a]));
             objects.push(format!(
@@ -1725,19 +1762,20 @@ fn paper_rig(name: &str, rooms: u16, lamp: bool, rays: u32, streamed: bool) -> O
             ));
         }
     }
-    let lights = match lamp {
-        true => format!(
-            "lights: [(position: {}, kind: Point(lumens: 800.0))],",
-            at(paper_lamp())
-        ),
-        false => String::new(),
-    };
+    let lights: Vec<String> = (0u16..)
+        .zip(lumens)
+        .map(|(n, lumens)| {
+            let p = paper_lamp().offset(Vec3::new(4.0 * f32::from(n), 0.0, 0.0));
+            format!("(position: {}, kind: Point(lumens: {lumens:?}))", at(p))
+        })
+        .collect();
     let world = format!(
         "(world: \"{:x}\", grid: (leaf_size_m: 16.0, levels: 3, size_log2: 5, \
-         slab_height_m: 64.0), interiors: [{}], portals: [{}], {lights} objects: [{}])",
+         slab_height_m: 64.0), interiors: [{}], portals: [{}], lights: [{}], objects: [{}])",
         WORLD.0,
         interiors.join(", "),
         portals.join(", "),
+        lights.join(", "),
         objects.join(", "),
     );
     let file = write("world.ron", &world);
@@ -1784,7 +1822,11 @@ fn paper_rig(name: &str, rooms: u16, lamp: bool, rays: u32, streamed: bool) -> O
         slab: SLAB,
     };
     let mut rig = Rig::over(1, || cooked)?;
-    if streamed {
+    // Every room of the row is there, not only those near the source.
+    let mut near = *rig.partition.interior_config();
+    near.activate_radius_m = near.stream_radius_m;
+    rig.partition = rig.partition.with_interiors(near);
+    if how != Paper::ByHand {
         rig = rig.with_lamps();
     }
     for (id, [r, g, b]) in paints {
@@ -1841,8 +1883,8 @@ impl Rig {
 fn measure_a_room_lit_from_a_world_file() {
     let _alone = euc_verify_harness::bench::exclusive();
     let size = [640, 480];
-    for (name, listed) in [("before", false), ("after", true)] {
-        let Some(mut rig) = paper_rig(name, 1, listed, 1024, false) else {
+    for (name, listed) in [("before", &[][..]), ("after", &[800.0][..])] {
+        let Some(mut rig) = paper_rig(name, 1, listed, 1024, Paper::ByHand) else {
             return;
         };
         let lamp = LightDesc::point(paper_lamp(), 800.0, 12.0).with_shadows(true);
@@ -1861,7 +1903,7 @@ fn measure_a_room_lit_from_a_world_file() {
 /// bake holds of it stays.
 #[test]
 fn a_room_is_lit_by_its_listed_lamp() {
-    let Some(mut rig) = paper_rig("gate", 1, true, 64, true) else {
+    let Some(mut rig) = paper_rig("gate", 1, &[800.0], 64, Paper::Streamed) else {
         return;
     };
     let lamps = rig.lamps.clone().unwrap();
@@ -1906,7 +1948,7 @@ fn a_room_is_lit_by_its_listed_lamp() {
 #[ignore = "a measurement"]
 fn measure_lamps_through_a_wall() {
     let _alone = euc_verify_harness::bench::exclusive();
-    let Some(mut rig) = paper_rig("wall", 2, true, 256, true) else {
+    let Some(mut rig) = paper_rig("wall", 2, &[800.0], 256, Paper::Streamed) else {
         return;
     };
     for method in [ShadowMethod::Baked, ShadowMethod::Cascaded] {
@@ -1981,6 +2023,7 @@ fn a_world_lamp_draws_what_a_hand_set_one_draws() {
         }
         rig.run(AT_ROOM, 2);
         if streamed {
+            let desc = desc.with_place(LightPlace::Outside);
             assert_eq!(rig.lighting.light(world_lamp_key(id)), Some(desc));
         }
         Some(rig.hdr())
@@ -1992,6 +2035,174 @@ fn a_world_lamp_draws_what_a_hand_set_one_draws() {
     for (streamed, late) in [(false, true), (true, false), (true, true)] {
         let drawn = run(streamed, late).unwrap();
         assert!(drawn == by_hand, "streamed {streamed}, late {late}");
+    }
+}
+
+/// LGT-73: a lamp that has the shadow map draws the same to the bit whether its place is known or
+/// not, under both shadow methods, and `cascaded` as if the bake held nothing of it. A speck of a
+/// lamp beside it has no map, so the probes' channels are read.
+#[test]
+fn a_lamp_with_a_map_is_as_before() {
+    let run = |method, key, place| {
+        let mut rig = room_rig(1)?;
+        rig.lighting.remove_light(1);
+        rig.lighting.set_settings(LightingSettings {
+            gi_method: GiMethod::Baked,
+            shadow_method: method,
+            max_local_lights: 1,
+            ..LightingSettings::for_tier(QualityTier::High)
+        });
+        rig.lighting.set_key_sun(Some(key_suns()[1]));
+        let at = corner(leaf(LIT)).offset(Vec3::new(8.0, 2.0, 8.0));
+        let lamp = LightDesc::point(at, 800.0, 12.0).with_shadows(true);
+        rig.lighting.set_light(key, lamp.with_place(place));
+        let mut speck = LightDesc::point(in_room(2.2, 1.5, 2.0), 0.01, 0.1);
+        speck.casts_shadows = true;
+        let speck = speck.with_place(LightPlace::Outside);
+        rig.lighting.set_light(9, speck);
+        rig.run(AT_ROOM, 22);
+        assert_eq!(rig.room(), CellState::Active);
+        Some(rig.hdr())
+    };
+    // The bake's light is the one under key 7.
+    for (method, key) in [(ShadowMethod::Baked, 7), (ShadowMethod::Cascaded, 8)] {
+        let Some(before) = run(method, key, LightPlace::Unknown) else {
+            return;
+        };
+        assert!(before.iter().any(|b| *b != 0));
+        let after = run(method, 7, LightPlace::Outside).unwrap();
+        assert!(after == before, "{method:?}");
+    }
+}
+
+impl Rig {
+    fn with_maps(&mut self, method: ShadowMethod, maps: u32) {
+        let mut settings = self.lighting.settings();
+        settings.shadow_method = method;
+        settings.max_local_lights = maps;
+        self.lighting.set_settings(settings);
+    }
+
+    /// The far wall of the `n`th of the [`paper_room`]s, seen from the near one.
+    fn far_wall(&mut self, n: u16) -> f32 {
+        let x = 4.0 * f32::from(n);
+        let light = self.mean([x + 0.6, 1.5, 2.0], [x + 3.8, 1.5, 2.0], 0.6);
+        light.into_iter().fold(0.0, f32::max)
+    }
+}
+
+/// LGT-73, the gate: with no shadow map at all, a lamp of the world lights its own room as it does
+/// with maps, its table still has a shadow, and the closed room next door stays dark.
+#[test]
+fn a_lamp_without_a_map_stops_at_the_wall() {
+    let Some(mut rig) = paper_rig("bare", 2, &[800.0], 64, Paper::Streamed) else {
+        return;
+    };
+    let lamps = rig.lamps.clone().unwrap();
+    let id = lamps.nearest(paper_lamp(), 0.1).expect("the lamp");
+    for method in [ShadowMethod::Baked, ShadowMethod::Cascaded] {
+        rig.with_maps(method, 4);
+        let mapped = rig.far_wall(0);
+        rig.with_maps(method, 0);
+        let (lit, dark) = (rig.far_wall(0), rig.far_wall(1));
+        // On the floor, behind the table as the lamp sees it, and as far from the lamp beside it:
+        // what the lamp itself gives, without what the walls send back.
+        let floor = |rig: &mut Rig, z| rig.mean([1.0, 1.9, z], [1.0, 0.2, z], 0.1)[0];
+        let with = [1.9, 3.3].map(|z| floor(&mut rig, z));
+        assert!(lamps.set_scale(id, 0.0));
+        rig.run(AT_ROOM, 1);
+        let without = [1.9, 3.3].map(|z| floor(&mut rig, z));
+        assert!(lamps.set_scale(id, 1.0));
+        rig.run(AT_ROOM, 1);
+        let [shade, open] = [0, 1].map(|i| with[i] - without[i]);
+        println!(
+            "measure: {method:?}: no maps: the lit wall {lit:.4} nits ({mapped:.4} with maps), the \
+             dark room's {dark:.4}; its own light on the floor {shade:.4} in the table's shadow, {open:.4} beside it"
+        );
+        assert!(dark <= 0.01, "{method:?}: {dark}");
+        assert!((lit / mapped - 1.0).abs() < 0.03, "{method:?}: {lit}");
+        assert!(shade < 0.7 * open, "{method:?}: {shade} against {open}");
+    }
+}
+
+/// LGT-73: a room without probes of its own, as in a world baked before LGT-67 or while they are
+/// read, has its lamp's light without a map too, and a room beside it with probes stays dark.
+#[test]
+fn a_lamp_lights_a_room_without_probes() {
+    let Some(mut rig) = paper_rig("bare-room", 2, &[], 64, Paper::ByHand) else {
+        return;
+    };
+    // The bake does not know it, so no channel of the cell's page says that the wall sees it.
+    let lamp = LightDesc::point(paper_lamp(), 800.0, 12.0).with_shadows(true);
+    let lamp = lamp.with_place(LightPlace::Room(ROOM.0.into()));
+    rig.lighting.set_light(7, lamp);
+    rig.lighting.remove_probe_room(ROOM.0.into());
+    for method in [ShadowMethod::Baked, ShadowMethod::Cascaded] {
+        rig.with_maps(method, 4);
+        let mapped = rig.far_wall(0);
+        rig.with_maps(method, 0);
+        let (lit, dark) = (rig.far_wall(0), rig.far_wall(1));
+        assert_eq!(rig.lighting.probe_page_stats().rooms, 1);
+        println!("measure: B {method:?}: {lit:.4} nits, {mapped:.4} with maps, dark {dark:.4}");
+        assert!(
+            mapped > 1.0 && lit >= 0.9 * mapped,
+            "{method:?}: {lit} for {mapped}"
+        );
+        assert!(dark <= 0.01, "{method:?}: {dark}");
+    }
+}
+
+/// LGT-73's pictures: from a dark room through an open doorway into the lit one, and the lit room,
+/// with four shadow maps and with none. With `EUC_ROOM_SHOTS=<dir>` it writes them.
+#[test]
+#[ignore = "a measurement"]
+fn measure_a_lamp_without_a_map() {
+    let _alone = euc_verify_harness::bench::exclusive();
+    let Some(mut rig) = paper_rig("shots", 2, &[800.0], 1024, Paper::Doorways) else {
+        return;
+    };
+    let size = [640, 480];
+    for maps in [4, 0] {
+        rig.with_maps(ShadowMethod::Baked, maps);
+        for (name, eye, to) in [
+            ("doorway", [7.4, 1.9, 3.4], [4.4, 0.8, 0.8]),
+            ("lit", [3.6, 1.9, 3.6], [0.9, 0.8, 0.9]),
+        ] {
+            let at = |[x, y, z]: [f32; 3]| in_sealed(x, y, z);
+            let texels = rig.look_at_size(size, at(eye), at(to), 1.3);
+            save(&format!("bare-{name}-{maps}"), &texels, size, 0.04);
+        }
+        let floor = |rig: &mut Rig, x| rig.mean([x, 1.9, 1.0], [x, 0.2, 1.0], 0.1)[0];
+        let row: Vec<String> = (0..12u8)
+            .map(|i| format!("{:.2}", floor(&mut rig, 3.0 + 0.4 * f32::from(i))))
+            .collect();
+        println!(
+            "measure: D {maps} maps: the floor from 3 m on through the door: {}",
+            row.join(" ")
+        );
+    }
+}
+
+/// LGT-73: the last of six closed rooms in a row has no lamp and stays dark, whichever of the others'
+/// lamps the bake has given its page: the near ones, or, where they are so much brighter, the far
+/// ones, as bakes had it before.
+#[test]
+fn a_dark_room_past_many_lamps_stays_dark() {
+    let gently = [1600.0, 1400.0, 1200.0, 1000.0, 800.0];
+    let steeply = [40_000.0, 16_000.0, 5_000.0, 1_000.0, 50.0];
+    for (name, lumens) in [("near", gently), ("far", steeply)] {
+        let Some(mut rig) = paper_rig(name, 6, &lumens, 16, Paper::Streamed) else {
+            return;
+        };
+        for method in [ShadowMethod::Baked, ShadowMethod::Cascaded] {
+            rig.with_maps(method, 0);
+            let (dark, beside) = (rig.far_wall(5), rig.far_wall(4));
+            println!(
+                "measure: {name}, {method:?}: the dark room {dark:.4} nits, the one beside it \
+                 {beside:.4}"
+            );
+            assert!(dark <= 0.01 && beside > 0.1, "{name}, {method:?}: {dark}");
+        }
     }
 }
 

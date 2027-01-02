@@ -37,6 +37,18 @@ pub const LIGHTMAP_TARGET: &str = "lighting.lightmap";
 pub const LIGHTMAP_PASS: &str = "lighting.lightmap";
 /// The resolve's word for a mask channel that holds the shadowed directional light.
 pub(crate) const SUN_CHANNEL: u32 = u32::MAX;
+/// With slot + 1, a probe channel's word for a light that counts only where it has no shadow map in
+/// the view (LGT-73). [`SUN_CHANNEL`] has the bit too.
+pub(crate) const UNMAPPED_CHANNEL: u32 = euc_renderer::forward_light::PROBE_CHANNEL_UNMAPPED;
+
+pub(crate) fn is_unmapped(code: u32) -> bool {
+    code != SUN_CHANNEL && code & UNMAPPED_CHANNEL != 0
+}
+
+/// Whether a channel's word names a light whose maps leave its baked casters out.
+pub(crate) fn is_masked(code: u32) -> bool {
+    code != 0 && !is_unmapped(code)
+}
 /// Bytes of one receiver in the pass's storage buffer.
 const RECEIVER_BYTES: usize = 32;
 /// Depth bias toward the eye (reverse-Z), so a receiver passes the test against the G-buffer
@@ -536,19 +548,28 @@ impl LightmapFrame {
     /// The probe channel table (`Lighting.probe_lights`, LGT-23): what each of the probe
     /// volume's shadow channels holds (0, [`SUN_CHANNEL`] or slot + 1), naming a light only
     /// when the volume holds it and its maps leave baked casters out this frame, so no light
-    /// is shadowed by its static casters twice. `sun` is whether the volume's first channel is
-    /// the sun; `points` the slots of its point channels' lights, in order.
-    pub(crate) fn probe_lights(&self, sun: bool, points: &[Option<u32>]) -> [u32; 4] {
+    /// is shadowed by its static casters twice. A point light whose maps, if it has any, hold them
+    /// has [`UNMAPPED_CHANNEL`] too when it is in `casting`, the slots of the lights that cast
+    /// shadows: it counts in the views where it has no map (LGT-73). `sun` is whether the volume's
+    /// first channel is the sun; `points` the slots of its point channels' lights, in order.
+    pub(crate) fn probe_lights(
+        &self,
+        sun: bool,
+        points: &[Option<u32>],
+        casting: &BTreeSet<u32>,
+    ) -> [u32; 4] {
         let mut out = [0u32; SHADOW_MASK_LIGHTS];
         let first = usize::from(sun);
         if sun && self.masked.sun {
             out[0] = SUN_CHANNEL;
         }
         for (k, slot) in points.iter().enumerate() {
-            if let (Some(slot), Some(c)) = (slot, out.get_mut(first + k))
-                && self.masked.lights.contains(slot)
-            {
-                *c = slot + 1;
+            if let (Some(slot), Some(c)) = (slot, out.get_mut(first + k)) {
+                if self.masked.lights.contains(slot) {
+                    *c = slot + 1;
+                } else if casting.contains(slot) {
+                    *c = (slot + 1) | UNMAPPED_CHANNEL;
+                }
             }
         }
         out
@@ -871,16 +892,24 @@ mod tests {
         assert!(frame.casts(9, None));
         assert_eq!(frame.channel_bytes(), vec![0; 16]);
         // The probes name only the lights whose maps leave casters out.
-        assert_eq!(frame.probe_lights(true, &[Some(5)]), [0; 4]);
+        let none = BTreeSet::new();
+        assert_eq!(frame.probe_lights(true, &[Some(5)], &none), [0; 4]);
         frame.masked = BakedOut {
             sun: true,
             lights: [5].into_iter().collect(),
         };
         assert_eq!(
-            frame.probe_lights(true, &[Some(6), Some(5), None]),
+            frame.probe_lights(true, &[Some(6), Some(5), None], &none),
             [SUN_CHANNEL, 0, 6, 0]
         );
-        assert_eq!(frame.probe_lights(false, &[Some(5)]), [6, 0, 0, 0]);
+        assert_eq!(frame.probe_lights(false, &[Some(5)], &none), [6, 0, 0, 0]);
+        // A lamp whose maps hold every caster is named for the views where it has none (LGT-73), if it
+        // casts shadows at all; one whose maps leave casters out is named as before.
+        let casting = [5, 6].into_iter().collect();
+        let codes = frame.probe_lights(true, &[Some(6), Some(5), Some(7)], &casting);
+        assert_eq!(codes, [SUN_CHANNEL, 7 | UNMAPPED_CHANNEL, 6, 0]);
+        assert_eq!(codes.map(is_unmapped), [false, true, false, false]);
+        assert_eq!(codes.map(is_masked), [true, false, true, false]);
         frame.channels.push([SUN_CHANNEL, 6, 0, 0]);
         assert_eq!(
             &frame.channel_bytes()[..8],
