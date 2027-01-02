@@ -48,6 +48,8 @@ mod render_pass;
 mod resources;
 mod shader;
 mod staging;
+mod surface;
+mod swapchain;
 mod timestamps;
 mod tlsf;
 mod uploads;
@@ -62,6 +64,8 @@ pub use pipeline::PipelineCache;
 pub use queue::{Fence, Queue};
 pub use readback::{Readback, TextureReadback};
 pub use staging::StagingRing;
+pub use surface::Surface;
+pub use swapchain::{Swapchain, SwapchainImage};
 pub use timestamps::TimestampReadback;
 
 /// Every Vulkan adapter on the machine with its caps, for a settings page's GPU probe; empty

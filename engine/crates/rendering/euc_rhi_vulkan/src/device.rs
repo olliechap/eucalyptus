@@ -7,7 +7,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use ash::vk;
 use euc_rhi::{
-    AdapterInfo, DeviceCaps, DeviceDesc, QueueKind, RhiError, RhiValidationError, ValidationKind,
+    AdapterInfo, DeviceCaps, DeviceDesc, GpuProgress, QueueKind, RhiError, RhiValidationError,
+    ValidationKind,
 };
 
 use crate::binding::Bindings;
@@ -24,6 +25,7 @@ use crate::queue::{Fence, PhysQueue, Queue, Timeline};
 use crate::readback::ReadbackRing;
 use crate::resources::Resources;
 use crate::staging::StagingRing;
+use crate::swapchain::{Chain, SwapchainCalls};
 
 /// One memory heap of the adapter as the driver reports it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +56,10 @@ pub(crate) struct Shared {
     pub timed_on: Mutex<Option<usize>>,
     /// The device was made with `VK_EXT_memory_budget`.
     pub memory_budget_ext: bool,
+    /// The swapchain extensions' calls, where the adapter can present (RHI-12f).
+    pub swapchains: Option<SwapchainCalls>,
+    /// Swapchains replaced or dropped that something may still use.
+    pub retired_chains: Mutex<Vec<Chain>>,
     /// Samplers, bind group layouts and descriptor pools (RHI-12a).
     pub bindings: Bindings,
     /// The pipeline cache, and its compile thread, which is joined before the device goes.
@@ -97,6 +103,7 @@ impl Drop for Shared {
             self.pipelines.destroy_all();
             self.bindings.destroy_all(&self.raw);
             self.breadcrumbs.destroy(self);
+            self.destroy_chains();
             self.staging.destroy_all(self);
             self.readback.destroy_all(self);
             self.resources.destroy_all(self);
@@ -105,6 +112,19 @@ impl Drop for Shared {
             self.timeline.destroy(&self.raw);
             self.raw.destroy_device(None);
         }
+    }
+}
+
+/// The low-latency provider paces a game on it: `FallbackLatency::new(Arc::new(device),
+/// Arc::new(SystemClock))`.
+impl GpuProgress for Device {
+    fn submitted(&self) -> u64 {
+        self.submitted_serial()
+    }
+
+    fn completed(&self) -> u64 {
+        self.poll();
+        self.completed_serial()
     }
 }
 
@@ -176,11 +196,27 @@ impl Device {
             .features(core)
             .push_next(&mut f12)
             .push_next(&mut f13);
-        let extensions = if s.memory_budget {
-            vec![ash::ext::memory_budget::NAME.as_ptr()]
-        } else {
-            Vec::new()
-        };
+        let mut ids = vk::PhysicalDevicePresentIdFeaturesKHR::default().present_id(true);
+        let mut wait = vk::PhysicalDevicePresentWaitFeaturesKHR::default().present_wait(true);
+        let mut maintenance = vk::PhysicalDeviceSwapchainMaintenance1FeaturesEXT::default()
+            .swapchain_maintenance1(true);
+        if s.present_wait {
+            features2 = features2.push_next(&mut ids).push_next(&mut wait);
+        }
+        if s.present_fences {
+            features2 = features2.push_next(&mut maintenance);
+        }
+        let extensions: Vec<_> = [
+            (s.memory_budget, ash::ext::memory_budget::NAME),
+            (s.swapchain, ash::khr::swapchain::NAME),
+            (s.swapchain_views, ash::khr::swapchain_mutable_format::NAME),
+            (s.present_wait, ash::khr::present_id::NAME),
+            (s.present_wait, ash::khr::present_wait::NAME),
+            (s.present_fences, ash::ext::swapchain_maintenance1::NAME),
+        ]
+        .into_iter()
+        .filter_map(|(on, name)| on.then_some(name.as_ptr()))
+        .collect();
         let create_info = vk::DeviceCreateInfo::default()
             .queue_create_infos(&queue_infos)
             .enabled_extension_names(&extensions)
@@ -190,8 +226,10 @@ impl Device {
         // queues than a family has, VUID-VkDeviceQueueCreateInfo-queueCount-00382); each family
         // appears once (VUID-VkDeviceCreateInfo-queueFamilyIndex-02802); every feature turned
         // on was reported supported by `vkGetPhysicalDeviceFeatures2` (caps::query), and the
-        // 1.2 and 1.3 feature structs are valid on a 1.3 device; the one extension asked for
-        // is in the device's extension list (caps::has_extension).
+        // 1.2 and 1.3 feature structs are valid on a 1.3 device; every extension asked for
+        // is in the device's extension list (caps::has_extension), with the instance extensions it
+        // needs on (`SurfaceExtensions`, VUID-vkCreateDevice-ppEnabledExtensionNames-01387), and its
+        // feature struct is chained only with it.
         let raw = unsafe { instance.raw.create_device(adapter.raw, &create_info, None) }
             .map_err(|err| RhiError::Device(format!("vkCreateDevice: {err}")))?;
         let mut queues = Vec::with_capacity(plan.queues.len());
@@ -237,6 +275,9 @@ impl Device {
             Arc::clone(&errors),
         );
         let cap_bytes = desc.staging.cap_bytes;
+        let swapchains = s
+            .swapchain
+            .then(|| SwapchainCalls::new(&instance.raw, &raw, &s));
         Ok(Device {
             shared: Arc::new_cyclic(|weak| Shared {
                 label: desc.label.clone(),
@@ -253,6 +294,8 @@ impl Device {
                 carried_at: Mutex::new(None),
                 timed_on: Mutex::new(None),
                 memory_budget_ext: s.memory_budget,
+                swapchains,
+                retired_chains: Mutex::default(),
                 bindings: Bindings::default(),
                 pipelines,
                 names,
@@ -497,6 +540,7 @@ impl Device {
         if !self.is_lost() {
             self.shared.pipelines.collect(completed);
             self.shared.bindings.collect(&self.shared.raw, completed);
+            self.shared.collect_chains(completed);
         }
         self.collect_resources(completed)
     }

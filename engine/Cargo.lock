@@ -2717,9 +2717,11 @@ version = "0.1.0"
 dependencies = [
  "ash",
  "euc_diagnostics",
+ "euc_kernel",
  "euc_memory",
  "euc_rhi",
  "naga",
+ "raw-window-handle",
  "serde_json",
  "web-time",
 ]

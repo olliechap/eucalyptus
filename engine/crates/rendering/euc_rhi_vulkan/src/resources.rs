@@ -34,6 +34,9 @@ enum Binding {
     Owned(MemAlloc),
     /// A range of a transient heap, which outlives it.
     Placed,
+    /// A swapchain's image (RHI-12f): the swapchain frees it, and its entry, and its handle resolves
+    /// only between its acquire and its present.
+    Presented,
 }
 
 struct BufferEntry {
@@ -179,6 +182,8 @@ pub(crate) struct DestroyedUses {
     pub any: bool,
     /// A placed one: its memory may be another resource's by now, so the list cannot run.
     pub placed: Option<Placed>,
+    /// A swapchain image presented since, which is the presentation engine's: likewise.
+    pub presented: Option<Texture>,
 }
 
 /// The device's resource tables, what waits to be freed, and where placed resources sit.
@@ -248,6 +253,49 @@ impl Resources {
         }
     }
 
+    /// Adds a swapchain's image, whose handle resolves only once it is acquired
+    /// ([`Self::show_image`]).
+    pub(crate) fn add_image(&self, states: Arc<ImageStates>, desc: TextureDesc) -> RawHandle {
+        let mut tables = self.write();
+        let handle = tables.textures.insert(TextureEntry {
+            raw: states.image,
+            states,
+            views: Mutex::default(),
+            desc,
+            memory: Binding::Presented,
+            pin: Pin::default(),
+        });
+        tables.textures.retire(handle);
+        handle
+    }
+
+    /// The image was acquired: its handle from here.
+    pub(crate) fn show_image(&self, hidden: RawHandle) -> Option<RawHandle> {
+        self.write().textures.renew(hidden)
+    }
+
+    /// The image is the presentation engine's again: its handle no longer resolves.
+    pub(crate) fn hide_image(&self, handle: RawHandle) {
+        self.write().textures.retire(handle);
+    }
+
+    /// Whether no encoder or unsubmitted list names a hidden image.
+    pub(crate) fn image_free(&self, hidden: RawHandle) -> bool {
+        let tables = self.read();
+        tables.textures.retired(hidden).is_none_or(|e| e.pin.last())
+    }
+
+    /// Forgets a hidden image and destroys its views, ahead of its swapchain.
+    ///
+    /// # Safety
+    /// No submit or list still uses the image.
+    pub(crate) unsafe fn remove_image(&self, raw: &ash::Device, hidden: RawHandle) {
+        if let Some(entry) = self.write().textures.free(hidden) {
+            // SAFETY: the caller's contract (VUID-vkDestroyImageView-imageView-01026).
+            unsafe { entry.destroy_views(raw) };
+        }
+    }
+
     /// Whether the buffer's handle still resolves. A caller that queues work on it checks under
     /// the lock of the list it queues to, which the destroy takes after the handle stops
     /// resolving, so one of the two sees the other.
@@ -307,7 +355,7 @@ impl Resources {
         let entry = tables.buffers.get(buffer.raw())?;
         match &entry.memory {
             Binding::Owned(alloc) => Some((alloc.host_range()?, entry.pin.clone())),
-            Binding::Placed => None,
+            Binding::Placed | Binding::Presented => None,
         }
     }
 
@@ -946,6 +994,18 @@ impl Device {
     /// Destroys the texture once the GPU has finished the work submitted so far. A stale or
     /// already destroyed handle logs one `InvalidHandle`.
     pub fn destroy_texture(&self, texture: Texture) {
+        let presented = self
+            .tables()
+            .textures
+            .get(texture.raw())
+            .is_some_and(|e| matches!(e.memory, Binding::Presented));
+        if presented {
+            self.shared.errors.report(
+                ValidationKind::InvalidHandle,
+                format!("destroy_texture on {texture:?}, a swapchain's image: present it"),
+            );
+            return;
+        }
         if self.shared.resources.write().textures.retire(texture.raw()) {
             // As in `destroy_buffer`: retired before its heap forgets it.
             self.retire(Retired::Texture(texture.raw()));
@@ -970,7 +1030,7 @@ impl Device {
     pub fn texture_is_dedicated(&self, texture: Texture) -> Option<bool> {
         match &self.tables().textures.get(texture.raw())?.memory {
             Binding::Owned(alloc) => Some(alloc.dedicated()),
-            Binding::Placed => None,
+            Binding::Placed | Binding::Presented => None,
         }
     }
 
@@ -1552,7 +1612,7 @@ impl Device {
     pub(crate) fn destroyed_uses(&self, list: &crate::CommandList) -> DestroyedUses {
         let tables = self.tables();
         let mut out = DestroyedUses::default();
-        // The list's pins keep each entry in its slot, so one that is gone altogether cannot be;
+        // The list's pins keep each entry in its slot, so a buffer that is gone altogether cannot be;
         // it would be refused with the placed ones.
         for &h in &list.buffer_uses {
             if tables.buffers.get(h).is_none() {
@@ -1566,6 +1626,8 @@ impl Device {
             if tables.textures.get(h).is_none() {
                 match tables.textures.retired(h).map(|e| &e.memory) {
                     Some(Binding::Owned(_)) => out.any = true,
+                    // Its slot is under a newer handle once the image is acquired again.
+                    Some(Binding::Presented) | None => out.presented = Some(Texture::from_raw(h)),
                     _ => out.placed = Some(Texture::from_raw(h).into()),
                 }
             }
@@ -1696,7 +1758,7 @@ impl Device {
     pub(crate) fn buffer_memory(&self, buffer: Buffer) -> Option<(Option<u64>, u64)> {
         match &self.tables().buffers.get(buffer.raw())?.memory {
             Binding::Owned(alloc) => Some((alloc.block(), alloc.offset)),
-            Binding::Placed => None,
+            Binding::Placed | Binding::Presented => None,
         }
     }
 }

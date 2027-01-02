@@ -6,13 +6,13 @@ use std::sync::Arc;
 
 use ash::vk;
 use euc_rhi::{
-    AdapterId, AdapterInfo, BackendKind, BackendPreference, DeviceDesc, DeviceType, InstanceDesc,
-    RhiError,
+    AdapterId, AdapterInfo, BackendKind, BackendPreference, DeviceDesc, InstanceDesc, RhiError,
 };
 
 use crate::caps::{self, Adapter};
 use crate::device::{Device, MemoryHeap};
 use crate::log::LayerSink;
+use crate::surface::{speed_rank, SurfaceExtensions};
 
 /// The Khronos validation layer, turned on by [`InstanceDesc::api_validation`] when installed.
 pub const VALIDATION_LAYER: &CStr = c"VK_LAYER_KHRONOS_validation";
@@ -20,7 +20,7 @@ pub const VALIDATION_LAYER: &CStr = c"VK_LAYER_KHRONOS_validation";
 /// The live Vulkan instance, kept by every device made from it.
 pub(crate) struct InstanceShared {
     /// Kept so the loader stays open for the instance's life.
-    _entry: ash::Entry,
+    pub entry: ash::Entry,
     pub raw: ash::Instance,
     debug: Option<(ash::ext::debug_utils::Instance, vk::DebugUtilsMessengerEXT)>,
     /// The messenger's user data; freed after the messenger.
@@ -28,6 +28,8 @@ pub(crate) struct InstanceShared {
     pub validation_layer: bool,
     /// Made with `VK_EXT_debug_utils`: devices name their objects and mark their commands.
     pub debug_utils: bool,
+    /// The window system extensions it was made with (RHI-12f).
+    pub surfaces: SurfaceExtensions,
 }
 
 // SAFETY: `sink` points at a `LayerSink` (itself `Send + Sync`) that lives until `Drop` below;
@@ -92,8 +94,8 @@ unsafe extern "system" fn layer_callback(
 
 /// The Vulkan instance and the adapters it found.
 pub struct Instance {
-    shared: Option<Arc<InstanceShared>>,
-    adapters: Vec<Adapter>,
+    pub(crate) shared: Option<Arc<InstanceShared>>,
+    pub(crate) adapters: Vec<Adapter>,
 }
 
 impl Instance {
@@ -145,7 +147,9 @@ impl Instance {
                     e.extension_name_as_c_str() == Ok(ash::ext::validation_features::NAME)
                 });
         let portability = has_extension(ash::khr::portability_enumeration::NAME);
-        let mut enabled_extensions = Vec::new();
+        let surfaces = SurfaceExtensions::new(&has_extension);
+        let mut enabled_extensions: Vec<_> =
+            surfaces.names().into_iter().map(CStr::as_ptr).collect();
         if debug_utils {
             enabled_extensions.push(ash::ext::debug_utils::NAME.as_ptr());
         }
@@ -221,18 +225,19 @@ impl Instance {
             messenger.map(|m| (loader, m))
         });
         let shared = Arc::new(InstanceShared {
-            _entry: entry,
+            entry,
             raw,
             debug: debug.flatten(),
             sink,
             validation_layer,
             debug_utils,
+            surfaces,
         });
         // SAFETY: the instance is live.
         let physical = unsafe { shared.raw.enumerate_physical_devices() }.unwrap_or_default();
         let adapters = physical
             .into_iter()
-            .filter_map(|raw| caps::query(&shared.raw, raw, AdapterId(0)))
+            .filter_map(|raw| caps::query(&shared.raw, raw, AdapterId(0), &surfaces))
             .enumerate()
             .map(|(i, mut adapter)| {
                 adapter.info.id = AdapterId(i as u32);
@@ -253,16 +258,10 @@ impl Instance {
     /// The adapter a game would pick: discrete, then integrated, then anything, then software
     /// (`euc_rhi`'s rule).
     pub fn best_adapter(&self) -> Option<AdapterId> {
-        let rank = |info: &AdapterInfo| match info.device_type {
-            DeviceType::Discrete => 0,
-            DeviceType::Integrated => 1,
-            DeviceType::Virtual | DeviceType::Other => 2,
-            DeviceType::Cpu => 3,
-        };
         self.adapters
             .iter()
             .map(|a| &a.info)
-            .min_by_key(|info| (rank(info), info.id.0))
+            .min_by_key(|info| (speed_rank(info.device_type), info.id.0))
             .map(|info| info.id)
     }
 

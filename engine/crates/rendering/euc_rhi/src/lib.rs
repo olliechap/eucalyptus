@@ -88,6 +88,7 @@ mod staging;
 pub mod staging_core;
 mod staging_memory;
 mod swapchain;
+pub mod swapchain_core;
 mod timed_pass;
 pub mod timer_core;
 mod types;

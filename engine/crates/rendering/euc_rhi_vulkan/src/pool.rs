@@ -91,6 +91,20 @@ impl<T> Pool<T> {
         }
     }
 
+    /// Brings a retired slot's value back under a new generation, so older handles stay stale.
+    pub(crate) fn renew(&mut self, handle: RawHandle) -> Option<RawHandle> {
+        let slot = self.slots.get_mut(handle.index as usize)?;
+        if slot.generation != handle.generation || !slot.retired || slot.value.is_none() {
+            return None;
+        }
+        slot.retired = false;
+        slot.generation = slot.generation.wrapping_add(1).max(1);
+        Some(RawHandle {
+            index: handle.index,
+            generation: slot.generation,
+        })
+    }
+
     /// Drops a retired slot's value and makes the index reusable under a new generation.
     pub(crate) fn free(&mut self, handle: RawHandle) -> Option<T> {
         let slot = self.slots.get_mut(handle.index as usize)?;
@@ -127,6 +141,20 @@ impl<T> Pool<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_renewed_slot_keeps_its_value_under_a_new_handle() {
+        let mut pool = Pool::default();
+        let old = pool.insert("a");
+        assert_eq!(pool.renew(old), None, "renewed while live");
+        assert!(pool.retire(old));
+        let new = pool.renew(old).unwrap();
+        assert_eq!((pool.get(new), pool.get(old)), (Some(&"a"), None));
+        assert_eq!((pool.renew(old), pool.retired(old)), (None, None));
+        assert!(!pool.retire(old) && pool.retire(new));
+        assert_eq!((pool.free(new), pool.live()), (Some("a"), 0));
+        assert_eq!(pool.renew(new), None, "renewed after it was freed");
+    }
 
     #[test]
     fn retired_slots_fail_lookup_and_reuse_bumps_the_generation() {

@@ -11,6 +11,7 @@ use euc_rhi::{
 
 use crate::device::MemoryHeap;
 use crate::resources::vk_format;
+use crate::surface::SurfaceExtensions;
 
 /// The oldest Vulkan a device may report: 1.3, for timeline semaphores, `synchronization2`,
 /// dynamic rendering and `maintenance4` in core. Adapters below it are not listed; the `wgpu`
@@ -177,6 +178,14 @@ pub(crate) struct Supported {
     pub maintenance4: bool,
     /// `VK_EXT_memory_budget`: the driver's budget and usage per heap (RHI-10b).
     pub memory_budget: bool,
+    /// `VK_KHR_swapchain`, and what the instance needs for it (RHI-12f).
+    pub swapchain: bool,
+    /// `VK_KHR_swapchain_mutable_format`: a linear image drawn to through an sRGB view.
+    pub swapchain_views: bool,
+    /// `VK_KHR_present_wait`, with the `VK_KHR_present_id` it takes: when a frame is shown.
+    pub present_wait: bool,
+    /// `VK_EXT_swapchain_maintenance1`: a fence that says a present is done with its semaphore.
+    pub present_fences: bool,
     /// Cube array views, for WGSL's `texture_cube_array` (RHI-12a).
     pub cube_arrays: bool,
     /// Storage images of WGSL's formats past the ones every adapter has.
@@ -330,6 +339,7 @@ pub(crate) fn query(
     instance: &ash::Instance,
     raw: vk::PhysicalDevice,
     id: AdapterId,
+    surfaces: &SurfaceExtensions,
 ) -> Option<Adapter> {
     // SAFETY: `raw` came from `vkEnumeratePhysicalDevices` on this live instance (the call's
     // only valid-usage rule).
@@ -348,10 +358,27 @@ pub(crate) fn query(
     let props = props2.properties;
     let mut f12 = vk::PhysicalDeviceVulkan12Features::default();
     let mut f13 = vk::PhysicalDeviceVulkan13Features::default();
+    let swapchain = surfaces.surface && has_extension(instance, raw, ash::khr::swapchain::NAME);
+    let waits = swapchain
+        && has_extension(instance, raw, ash::khr::present_id::NAME)
+        && has_extension(instance, raw, ash::khr::present_wait::NAME);
+    let fences = swapchain
+        && surfaces.maintenance1
+        && has_extension(instance, raw, ash::ext::swapchain_maintenance1::NAME);
+    let mut ids = vk::PhysicalDevicePresentIdFeaturesKHR::default();
+    let mut wait = vk::PhysicalDevicePresentWaitFeaturesKHR::default();
+    let mut maintenance = vk::PhysicalDeviceSwapchainMaintenance1FeaturesEXT::default();
     let mut features2 = vk::PhysicalDeviceFeatures2::default()
         .push_next(&mut f12)
         .push_next(&mut f13);
-    // SAFETY: as above: 1.2 and 1.3 feature structs are valid on a 1.3 device.
+    if waits {
+        features2 = features2.push_next(&mut ids).push_next(&mut wait);
+    }
+    if fences {
+        features2 = features2.push_next(&mut maintenance);
+    }
+    // SAFETY: as above: 1.2 and 1.3 feature structs are valid on a 1.3 device, and each extension's
+    // is there only where the device has the extension.
     unsafe { instance.get_physical_device_features2(raw, &mut features2) };
     let core = features2.features;
     if f12.timeline_semaphore == vk::FALSE
@@ -414,6 +441,11 @@ pub(crate) fn query(
         host_query_reset: f12.host_query_reset == vk::TRUE,
         maintenance4: f13.maintenance4 == vk::TRUE,
         memory_budget: has_extension(instance, raw, ash::ext::memory_budget::NAME),
+        swapchain,
+        swapchain_views: swapchain
+            && has_extension(instance, raw, ash::khr::swapchain_mutable_format::NAME),
+        present_wait: waits && ids.present_id == vk::TRUE && wait.present_wait == vk::TRUE,
+        present_fences: fences && maintenance.swapchain_maintenance1 == vk::TRUE,
         cube_arrays: core.image_cube_array == vk::TRUE,
         storage_formats: core.shader_storage_image_extended_formats == vk::TRUE,
         anisotropy: core.sampler_anisotropy == vk::TRUE,
