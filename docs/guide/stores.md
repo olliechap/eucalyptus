@@ -12,7 +12,8 @@ with your own app id early, and tell the engine team what you find.
 1. Get the Steamworks SDK from Valve under your own agreement. Take the library for each system from its
    redistributable files: `steam_api64.dll`, `libsteam_api.so` or `libsteam_api.dylib`. Do not commit it to a public
    repository, and never send it to the engine's.
-2. Depend on `euc_platform` with `features = ["steam"]` in the client crate only. A server must not have it.
+2. Depend on `euc_platform` with `features = ["steam"]` in the client crate only. A server takes `steam-server` instead
+   ([Find and join a game](joining.md)).
 3. Put the library beside the executable, and into packages with the packager's `--runtime`.
 
 ```rust
@@ -77,6 +78,16 @@ can watch: `%APPDATA%/<app>/Saves` on Windows, `~/Library/Application Support/<a
 `~/.local/share/<app>/saves` on Linux, with a small s. Set each up on the Steamworks site. Use Auto-Cloud or cloud
 files for a given save, not both. `LocalStore` keeps its own files outside that folder.
 
+## Who the player is, and add-ons
+
+| Need | Use |
+|---|---|
+| Whether the player owns an add-on | `check_entitlement("480123")`, the add-on's app id |
+| Prove who the player is to your online service | `sign_in_token("my-service")`; the answer is `ServiceEvent::Join(JoinNews::Ticket { .. })`. Your service checks it with the store |
+| Find servers, join friends, get into a server with no service | [Find and join a game](joining.md) |
+
+A ticket or token is a secret: send it only to the one it was asked for, and never log it.
+
 ## Not built yet
 
-Sign-in tokens, add-on checks and presence text (PLAT-47), and Steam's on-screen keyboard (UI-49).
+Steam's on-screen keyboard (UI-49).

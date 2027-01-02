@@ -453,6 +453,28 @@ fn late_input_is_counted_once_not_applied() {
     assert_eq!(b.timing_report(12).last_input_tick_applied, 12);
 }
 
+/// NETC-64: a held stick falls as far in a second of lost input at 30 Hz as at 60.
+#[test]
+fn a_lost_players_axes_fall_as_fast_at_every_rate() {
+    let schema = typical_schema();
+    let after = |tick_hz: u32| {
+        let config = InputBufferConfig {
+            tick_hz,
+            ..InputBufferConfig::default()
+        };
+        let mut b = ServerInputBuffer::new(config, &schema).unwrap();
+        let mut real = InputFrame::new(1, 2);
+        real.axes = vec![1.0, 1.0];
+        b.receive(&message(&[real.quantized(&schema)], &schema), 0.5, 1);
+        b.take(1).unwrap();
+        let ticks = u64::from(tick_hz / 15);
+        let last = (2..2 + ticks).map(|t| b.take(t).unwrap()).last().unwrap();
+        last.frame().axes[0]
+    };
+    let (slow, fast) = (after(30), after(60));
+    assert!(fast < 0.35 && (slow - fast).abs() < 0.02, "{slow} {fast}");
+}
+
 #[test]
 fn missing_input_is_synthesised_and_flagged() {
     let schema = typical_schema();

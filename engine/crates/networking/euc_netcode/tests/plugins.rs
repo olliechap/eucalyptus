@@ -35,9 +35,10 @@ use euc_replication::{
     ReplicationRegistry, ReplicationServer,
 };
 use euc_transport::{
-    ChannelLayout, ClientId, ConnectToken, ConnectionId, Endpoint, EndpointDesc, JitterModel, Key,
-    LinkModel, LoopbackNet, LossModel, NetClock, NetCodec, NetConditioner, NetInstant, Outage,
-    TokenMinter, TokenParams, TransportEvents, TransportPlugin, USER_DATA_BYTES,
+    ChannelLayout, ClientId, ConnectToken, ConnectionId, Endpoint, EndpointDesc, IoBackend,
+    JitterModel, Key, LinkModel, LoopbackNet, LossModel, NetClock, NetCodec, NetConditioner,
+    NetInstant, Outage, TokenMinter, TokenParams, TransportEvents, TransportPlugin,
+    USER_DATA_BYTES,
 };
 
 const PROTOCOL: u64 = 0x4555_435f_4e45_5443;
@@ -2759,6 +2760,47 @@ fn a_multiplier_past_the_buffer_or_history_is_refused_and_a_live_ceiling_held() 
     );
 }
 
+/// TRAN-54: IO threads with inboxes for 60 ticks a second drop datagrams on a server at 30, so it does
+/// not start, and says what to set. An endpoint with no IO threads has no inboxes.
+#[test]
+fn a_server_with_inboxes_for_a_faster_tick_is_refused() {
+    let server = |io_backend, server_tick_hz| {
+        let mut world = World::new(WorldDesc::default());
+        PhysicsPlugin::new(PhysicsWorldDesc {
+            tick_hz: 30,
+            ..physics_desc(true)
+        })
+        .install(&mut world)
+        .unwrap();
+        let reg = registry(&mut world);
+        let mut desc = EndpointDesc::server(PROTOCOL, layout(), server_key());
+        desc.config.io_backend = io_backend;
+        desc.config.server_tick_hz = server_tick_hz;
+        let endpoint = Endpoint::bind_udp(desc, "127.0.0.1:0".parse().unwrap()).unwrap();
+        let host = ReplicationHost::new(
+            Arc::new(Mutex::new(world)),
+            Arc::new(Mutex::new(endpoint)),
+            Arc::default(),
+            reg,
+        )
+        .unwrap();
+        let replication = ReplicationPlugin::new(NetRole::DedicatedServer, host).unwrap();
+        NetcodeServerPlugin::new(
+            &replication,
+            prediction(),
+            schema(),
+            Arc::new(Mutex::new(START)),
+            NetcodeConfig::at_tick_hz(30),
+        )
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+    };
+    let refused = server(IoBackend::Batched, 60).unwrap_err();
+    assert!(refused.contains("server_tick_hz to 30"), "{refused}");
+    assert_eq!(server(IoBackend::Batched, 30), Ok(()));
+    assert_eq!(server(IoBackend::Portable, 60), Ok(()));
+}
+
 /// Install refuses a client world whose physics steps itself, and rates that differ.
 #[test]
 fn install_refuses_full_physics_and_mismatched_rates() {
@@ -3736,11 +3778,10 @@ fn a_capture_of_the_duel_matches_its_golden_and_holds_no_secret() {
     }
 }
 
-/// TRAN-19 review F3: a server's IO-thread inboxes are sized for one drain a tick at no fewer
-/// than `euc_transport::IO_DRAIN_HZ` ticks a second, so no tick rate a mode may choose is below
-/// it. A slower choice would silently halve every IO thread's capacity; it fails here instead.
+/// NETC-64: every tick rate a mode may choose today is one netcode runs at, and every one it runs at
+/// is offered.
 #[test]
-fn every_tick_rate_choice_drains_the_io_inboxes_often_enough() {
+fn the_tick_rate_choices_are_the_ones_netcode_runs_at() {
     use euc_reflect::settings::{Kind, ModuleSettings};
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -3755,16 +3796,12 @@ fn every_tick_rate_choice_drains_the_io_inboxes_often_enough() {
     let Kind::Choice(choices) = &setting.kind else {
         panic!("netcode.tick_hz is a choice");
     };
-    assert!(!choices.is_empty());
-    for choice in choices {
-        let hz: u32 = choice.value.parse().expect("a tick rate in Hz");
-        assert!(
-            hz >= euc_transport::IO_DRAIN_HZ,
-            "netcode.tick_hz offers {hz} Hz, below the {} Hz drain euc_transport sizes IO-thread \
-             inboxes for (TRAN-19)",
-            euc_transport::IO_DRAIN_HZ
-        );
-    }
+    let offered: Vec<u32> = choices
+        .iter()
+        .filter(|c| c.phase.is_none())
+        .map(|c| c.value.parse().expect("a tick rate in Hz"))
+        .collect();
+    assert_eq!(offered, euc_netcode::TICK_RATES);
 }
 
 /// `netcode.capture_seconds` is read live: a change reallocates the ring once, at the change,
@@ -3940,7 +3977,7 @@ mod surface {
         assert_eq!(asked.lock().unwrap().len(), 2);
         for args in [
             json!({ "scenario": "strafe_chest", "profile": "dialup" }),
-            json!({ "scenario": "strafe_chest", "tick_hz": 30 }),
+            json!({ "scenario": "strafe_chest", "tick_hz": 20 }),
             json!({ "scenario": "strafe_chest", "max_ticks": 100000 }),
         ] {
             assert!(call(&mut r, "netcode_hitreg_scenario", args).is_err());

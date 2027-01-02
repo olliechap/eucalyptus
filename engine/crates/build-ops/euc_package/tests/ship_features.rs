@@ -124,3 +124,65 @@ fn a_clean_game_passes_the_check_and_is_built() {
     assert!(text.contains("debug=\"line-tables-only\""), "{text}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// ONLN-35: a server that players host is packed from a server crate, and one that links a client crate
+/// is refused by name.
+#[test]
+fn a_hosted_server_is_packed_and_one_with_a_client_crate_is_refused() {
+    let dir = temp_dir("hosted");
+    let (engine, key) = fixture(&dir, "");
+    let run = |more: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_euc-package"))
+            .args(["package", "--hosted-server", "--game", "fixture_game"])
+            .arg("--engine")
+            .arg(&engine)
+            .arg("--key")
+            .arg(&key)
+            .arg("--out")
+            .arg(dir.join("out"))
+            .arg("--runtime")
+            .arg(dir.join("store"))
+            .arg("--no-symbols")
+            .args(more)
+            .env("CARGO_TARGET_DIR", dir.join("target"))
+            .output()
+            .unwrap();
+        let text = [out.stdout, out.stderr].concat();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&text).into_owned(),
+        )
+    };
+    for package in ["engine_part", "fixture_game"] {
+        let manifest = engine.join(package).join("Cargo.toml");
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        let text = text.replace("publish = false", "publish = false\nlicense = \"MIT\"");
+        write(&manifest, &text);
+    }
+    write(&dir.join("store/libstore.so"), "the store's library");
+    let (ok, said) = run(&[]);
+    assert!(ok, "{said}");
+    assert!(said.contains("profile server-ship"), "{said}");
+    let image = std::fs::read_dir(dir.join("out"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "image"))
+        .unwrap();
+    assert!(image.join("libstore.so").is_file());
+    assert!(image.join("NOTICES.txt").is_file());
+
+    let (ok, said) = run(&["--pso", "nowhere"]);
+    assert!(!ok && said.contains("does not take --pso"), "{said}");
+    let (ok, said) = run(&["--platform", "macos"]);
+    assert!(!ok && said.contains("linux and windows"), "{said}");
+
+    let part = engine.join("engine_part/Cargo.toml");
+    let text = std::fs::read_to_string(&part).unwrap();
+    write(
+        &part,
+        &format!("{text}\n[package.metadata.euc]\nside = \"client\"\n"),
+    );
+    let (ok, said) = run(&[]);
+    assert!(!ok && said.contains("fixture_engine (client)"), "{said}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

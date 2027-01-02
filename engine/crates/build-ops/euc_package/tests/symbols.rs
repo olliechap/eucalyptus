@@ -811,6 +811,7 @@ fn request(dir: &Path, target: PlatformTarget, executable: &[u8]) -> PackRequest
         )
         .unwrap(),
         bundle_id: Some("org.example.fixture".into()),
+        microphone_use: None,
         symbols: SymbolsPolicy::Unset,
     }
 }

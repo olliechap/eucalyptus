@@ -23,7 +23,7 @@
 //! ceiling, which is `srtt + 2·rttvar`, its largest interpolation delay, its input lead and the
 //! view slack, the conservative choice the ruling allowed; the hidden-target re-judge interval
 //! `k`, one send interval and one more so the client holds two samples), capped at
-//! `netcode.server_rewind_ms`. The viewer's eye can move `p = v_view × T` sideways in that time,
+//! the server's rewind window (`netcode.server_rewind_ms`, and three ticks more at 30 Hz). The viewer's eye can move `p = v_view × T` sideways in that time,
 //! and `min(jump_apex_m, max_up × T)` up, with `v_view` its fastest grounded speed; the target
 //! can move `m = v_target × (k + 1) / hz`, since the client draws it in the past. A client with
 //! no measure yet gets the cap. A third-person view (`ServerMotion::view_side_m`, the shoulder
@@ -531,7 +531,7 @@ impl RelevancyPolicy for VisibilityPolicy {
                 .map_or((None, default_cap), |l| {
                     (
                         l.connection_stats(conn).map(|s| s.ceiling_ticks),
-                        l.config().server_rewind_ms,
+                        l.max_rewind_ms(),
                     )
                 });
         let cap = f64::from(cap_ms) / 1000.0;

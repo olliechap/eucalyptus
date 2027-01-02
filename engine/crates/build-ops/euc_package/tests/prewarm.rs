@@ -68,6 +68,7 @@ fn packed(dir: &std::path::Path) -> std::path::PathBuf {
         pso_dir: Some(pso),
         notices,
         bundle_id: None,
+        microphone_use: None,
         symbols: Default::default(),
     };
     let packer = Packager::new(&PackageSettings {

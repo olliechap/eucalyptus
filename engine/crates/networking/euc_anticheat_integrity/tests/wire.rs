@@ -837,7 +837,17 @@ fn the_plugins_refuse_what_they_cannot_run_on() {
     dev.accept_dev = true;
     assert!(AntiCheatServerPlugin::new(&replication, transport.poll_time(), dev).is_ok());
     let optional = AntiCheatServerConfig::new(MATCH, HZ, AcceptedManifests::new());
-    assert!(AntiCheatServerPlugin::new(&replication, transport.poll_time(), optional).is_ok());
+    let plugin = AntiCheatServerPlugin::new(&replication, transport.poll_time(), optional).unwrap();
+    // NETC-64: at another rate than the kernel's it would measure honest players at the wrong speed.
+    let mut app = App::new(AppDesc {
+        tick_rate: HZ / 2,
+        ..AppDesc::default()
+    })
+    .unwrap();
+    assert!(matches!(
+        plugin.install(&mut app),
+        Err(AntiCheatPluginError::TickRate { kernel, config: HZ }) if kernel == HZ / 2
+    ));
     // A client plugin on a server's replication.
     let on_server = IntegrityClientPlugin::new(
         &replication,

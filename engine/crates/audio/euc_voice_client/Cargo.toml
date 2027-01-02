@@ -1,0 +1,41 @@
+[package]
+name = "euc_voice_client"
+description = "Live voice on a client: the microphone, Opus both ways, and every other player's voice in the mix."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[package.metadata.euc]
+side = "client"
+ships = true
+
+[features]
+default = ["device"]
+# Opens the system's microphone. Without it a game feeds its own samples (`MicStream::fed`).
+device = ["euc_audio/device"]
+
+[dependencies]
+euc_audio = { workspace = true }
+# libopus both ways. Native only: a browser build has no voice yet.
+euc_audio_codec = { workspace = true, features = ["voice"] }
+euc_ecs = { workspace = true }
+euc_reflect = { workspace = true }
+euc_transport = { workspace = true }
+euc_voice = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+euc_audio_codec = { workspace = true, features = ["voice"] }
+euc_math = { workspace = true }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+# A client crate: it never runs on the fixed tick of a server, so the determinism lints in
+# clippy.toml do not apply to it.
+disallowed_methods = "allow"
+disallowed_types = "allow"

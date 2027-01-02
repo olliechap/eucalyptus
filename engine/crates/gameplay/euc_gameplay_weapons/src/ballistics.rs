@@ -533,28 +533,42 @@ pub fn run_projectiles(world: &mut World, library: &WeaponLibrary) {
 
 /// Whether `swing` of a weapon that delivers `delivery`, in `owner`'s hands, has its hit window
 /// open this tick: by the owner's animation notifies when it has them, else by the weapon's
-/// times. Always false for a weapon that does not swing.
+/// times. Always false for a weapon that does not swing. A window shorter than a tick, or between
+/// two, is open for one, so no tick rate turns a weapon off.
 pub fn swing_is_open(world: &World, delivery: &Delivery, owner: Entity, swing: &Swing) -> bool {
+    swing_window(world, delivery, owner, swing).0
+}
+
+/// Whether the window is open at some time of this tick, and whether it still is at its end.
+fn swing_window(world: &World, delivery: &Delivery, owner: Entity, swing: &Swing) -> (bool, bool) {
     let Delivery::Melee {
         window_s: (open_s, close_s),
         ..
     } = *delivery
     else {
-        return false;
+        return (false, false);
     };
     let Some(notifies) = world.get::<AnimNotifies>(owner) else {
-        let elapsed = swing.ticks as f32 * tick_dt(world) + 1e-4;
-        return elapsed >= open_s && elapsed < close_s;
+        let dt = tick_dt(world);
+        let elapsed = swing.ticks as f32 * dt + 1e-4;
+        let first = elapsed - dt < open_s;
+        let open = elapsed >= open_s && (elapsed < close_s || first);
+        return (open, open);
     };
     let (open, close) = (
         AnimNotify::cue_id(MELEE_OPEN),
         AnimNotify::cue_id(MELEE_CLOSE),
     );
-    notifies.0.iter().fold(swing.open, |is, n| match *n {
-        AnimNotify::Generic { id } if id == open => true,
+    let mut opened = false;
+    let is = notifies.0.iter().fold(swing.open, |is, n| match *n {
+        AnimNotify::Generic { id } if id == open => {
+            opened = true;
+            true
+        }
         AnimNotify::Generic { id } if id == close => false,
         _ => is,
-    })
+    });
+    (is || opened, is)
 }
 
 fn tick_dt(world: &World) -> f32 {
@@ -581,14 +595,15 @@ pub fn run_swing(
         reach_m,
         radius_m,
         swing_secs,
+        window_s: (open_s, _),
         max_targets,
-        ..
     } = delivery
     else {
         return None;
     };
-    swing.open = swing_is_open(world, &delivery, owner, &swing);
-    if swing.open
+    let (sweeps, open) = swing_window(world, &delivery, owner, &swing);
+    swing.open = open;
+    if sweeps
         && !matches!(hits, SwingHits::Unswept)
         && let Some((eye, dir)) = look_from_eye(world, owner)
     {
@@ -606,8 +621,11 @@ pub fn run_swing(
         };
         sweep_swing(world, library, shot, &blade, &mut swing, max_targets, hits);
     }
+    let at = |ticks: u32| ticks as f32 * tick_dt(world) + 1e-4;
+    // A window inside the swing's last tick gets its tick too.
+    let waits = at(swing.ticks) < open_s && world.get::<AnimNotifies>(owner).is_none();
     swing.ticks += 1;
-    (swing.ticks as f32 * tick_dt(world) + 1e-4 < swing_secs).then_some(swing)
+    (at(swing.ticks) < swing_secs || waits).then_some(swing)
 }
 
 /// Hits everybody `blade` meets that `swing` has not hit, nearest first.

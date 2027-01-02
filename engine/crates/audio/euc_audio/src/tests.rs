@@ -1473,6 +1473,27 @@ fn a_sound_source_plays_each_voice_from_its_start_loops_and_ends() {
 }
 
 #[test]
+fn a_live_sound_that_is_stopped_while_nothing_comes_ends() {
+    let mut audio = AudioEngine::new(AudioConfig::default()).unwrap();
+    let (id, live) = audio.load_live_sound("synth", 1, 48_000, 100).unwrap();
+    let playing = audio.play_media(id, audio.master(), 1.0, false).unwrap();
+    live.push(&[0.5; 480]);
+    for _ in 0..5 {
+        audio.update();
+        audio.mix(480);
+    }
+    assert!(audio.is_playing(playing), "it waits for more");
+    audio.stop(playing, 15);
+    for _ in 0..3 {
+        audio.update();
+        audio.mix(480);
+    }
+    audio.update();
+    assert!(!audio.is_playing(playing));
+    assert_eq!(audio.stats().streams, 0);
+}
+
+#[test]
 fn a_live_sound_plays_what_is_pushed_waits_and_ends_when_closed() {
     let mut audio = headless();
     let (id, live) = audio.load_live_sound("synth", 1, 48_000, 10).unwrap();

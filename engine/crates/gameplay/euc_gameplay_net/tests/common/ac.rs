@@ -17,7 +17,7 @@ use euc_anticheat::{
     InputLimits, MatchId,
 };
 use euc_anticheat_integrity::{DevNull, IntegrityClient, IntegrityClientPlugin, ProviderSource};
-use euc_gameplay_net::harness::{intent, Setup, HZ};
+use euc_gameplay_net::harness::{intent, Setup};
 use euc_kernel::App;
 use euc_replication::ReplicationPlugin;
 use euc_transport::TransportPlugin;
@@ -45,8 +45,9 @@ fn server(app: &mut App, replication: &ReplicationPlugin, transport: &TransportP
         heartbeat_s: HEARTBEAT_S,
         ..AntiCheatSettings::default()
     };
+    let hz = app.clock().tick_rate();
     let mut config =
-        AntiCheatServerConfig::from_settings(MATCH, HZ, settings, AcceptedManifests::new());
+        AntiCheatServerConfig::from_settings(MATCH, hz, settings, AcceptedManifests::new());
     config.accept_dev = true;
     let plugin = AntiCheatServerPlugin::new(replication, transport.poll_time(), config).unwrap();
     let schema = intent().layout.schema().clone();

@@ -177,6 +177,8 @@ macro_rules! scene_for {
                 server_netcode: None,
                 joins_at_once: None,
                 server_workers: None,
+                tick_hz: 60,
+                client_tick_hz: None,
                 client_netcode: Some(late_drawing),
                 frames_per_tick: 1,
                 press_views: false,

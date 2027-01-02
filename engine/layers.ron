@@ -199,6 +199,9 @@
         // over physics' SceneQuery (audio spec, Crate(s); AUD-05). Neither euc_audio nor physics
         // depends on it.
         "euc_audio_world": 3,
+        // Live voice on a client: the microphone, Opus both ways and the voices in the mix, over
+        // euc_voice's messages (audio spec, Crate(s); AUD-09).
+        "euc_voice_client": 3,
         // Replication: network identity, replicated declarations, authority, RPC traits and the
         // plugin (replication spec, Crate(s); REPL-01).
         "euc_replication": 3,
@@ -214,6 +217,14 @@
         "euc_netcode": 3,
         // `#[derive(PredictedComponent)]`, re-exported by netcode (NETC-12).
         "euc_netcode_macros": 3,
+        // Live voice over the game's connection: rooms, the floor, the server's relay and the
+        // client's messages. No codec library, so a server links none (online services spec,
+        // Crate(s); ONLN-33).
+        "euc_voice": 3,
+        // Joining a server through a store with no online services: the messages, the rules and
+        // the minting of connect tokens, over a store's message channel and ticket check
+        // (online services spec, Crate(s); ONLN-34, reviews/steam-joining-ruling.md).
+        "euc_direct_join": 3,
         "euc_ui": 4,
         "euc_ui_core": 4,
         // The build's side of localisation: string tables read from a game's folders and cooked to
@@ -589,6 +600,7 @@
         ("euc_loc_tools", "euc_ui_core"),
         // The chip synth loads its songs into the mixer as media (AUD-03).
         ("euc_audio_chip", "euc_audio"),
+        ("euc_voice_client", "euc_voice"),
         // The Vulkan backend speaks euc_rhi's descriptions, caps, errors and validation kinds
         // (RHI-10a; module spec, Architecture: backends sit under the API crate).
         ("euc_rhi_vulkan", "euc_rhi"),

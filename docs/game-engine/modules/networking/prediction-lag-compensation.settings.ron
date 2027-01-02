@@ -14,9 +14,10 @@
         (
             key: "netcode.tick_hz",
             name: "Server tick rate",
-            help: "The tick rate a mode's server runs and clients predict at. The server announces it when a client connects, and the client's kernel switches to it. 128 Hz is for modes of 48 players or fewer.",
+            help: "The tick rate a mode's server runs and clients predict at. The server announces it when a client connects, and refuses a client that runs at another. 30 Hz costs a crowded server a little over half as much; a press reaches it about 30 ms later, and players see each other 25 to 45 ms later. 128 Hz is for modes of 48 players or fewer.",
             section: "Tick and clock",
             kind: Choice([
+                (value: "30", name: "30 Hz"),
                 (value: "60", name: "60 Hz"),
                 (value: "128", name: "128 Hz", phase: 6),
             ]),
@@ -165,7 +166,7 @@
         (
             key: "netcode.max_rewind_ms",
             name: "Prediction history",
-            help: "How far back a client keeps its predicted states and inputs: how old a server state may be and still be reconciled by re-simulating from it. The server's rewind window for shots is netcode.server_rewind_ms. Changes need human review.",
+            help: "How far back a client keeps its predicted states and inputs: how old a server state may be and still be reconciled by re-simulating from it. A 30 Hz server and its clients keep three ticks (100 ms) more than this, because a state's age is partly counted in ticks. The server's rewind window for shots is netcode.server_rewind_ms. Changes need human review.",
             section: "Lag compensation",
             kind: Int(min: 50, max: 250),
             default: 250,
@@ -177,7 +178,7 @@
         (
             key: "netcode.server_rewind_ms",
             name: "Server rewind window",
-            help: "How far back the server rewinds targets to check a client's shot: the oldest view time it favours the shooter to. The view lag is the round trip plus the interpolation delay and the input lead (about 100 ms at 60 Hz), so 350 ms favours round trips up to about 200 ms. A shot from further back is checked at the window's oldest point, so the shooter must lead; a hit claim from further back is rejected as too old. Lower it for competitive modes. It also bounds netcode.cover_grace_ms. Changes need human review.",
+            help: "How far back the server rewinds targets to check a client's shot: the oldest view time it favours the shooter to. The view lag is the round trip plus the interpolation delay and the input lead (about 100 ms at 60 Hz), so 350 ms favours round trips up to about 200 ms. A shot from further back is checked at the window's oldest point, so the shooter must lead; a hit claim from further back is rejected as too old. Lower it for competitive modes. At 30 Hz the window is three ticks longer than this, because part of the view lag is counted in ticks: 350 rewinds up to 433 ms, and 150 up to 233. It also bounds netcode.cover_grace_ms. Changes need human review.",
             section: "Lag compensation",
             kind: Int(min: 100, max: 450),
             default: 350,

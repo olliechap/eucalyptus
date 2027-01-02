@@ -88,6 +88,7 @@ fn pack(dir: &Path, signer: &SigningKey) -> PackedImage {
         pso_dir: None,
         notices,
         bundle_id: None,
+        microphone_use: None,
         symbols: Default::default(),
     };
     Packager::new(&PackageSettings {

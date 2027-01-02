@@ -23,8 +23,8 @@
 //!   with no frame in the window gives no sample.
 //! - **Target.** RFC 3550 jitter over consecutive margins, `J += (|mᵢ − mᵢ₋₁| − J)/16`, and
 //!   `target = clamp(0.5 + 2·J + late_bump, 0.5, 3)`. It rises at once and falls by at most 1/8
-//!   tick per second. Each late tick adds 0.25 to the bump (at most 2.5), which halves every 600
-//!   ticks (10 s at 60 Hz). It starts at `netcode.input_buffer_target_ticks`.
+//!   tick per second. Each late tick adds 0.25 to the bump (at most 2.5), which halves every
+//!   10 s. It starts at `netcode.input_buffer_target_ticks`.
 //! - **Synthesis.** A missing tick repeats the last real frame: buttons and view held, edges
 //!   cleared, aim assist zeroed, the axes ×0.75 for each synthesised tick in a row (one `f32`
 //!   multiply per tick, never `powf`), the `SYNTHESIZED` flag set, and the frame quantised to what
@@ -39,7 +39,7 @@ use euc_kernel::TickTime;
 
 use crate::claim::FrameClaims;
 use crate::input::{read_message, FrameExtra, Visit};
-use crate::{max_lead_ticks, NetcodeError, ServerTimingReport, MAX_WIRE_TICK};
+use crate::{check_tick_rate, max_lead_ticks, NetcodeError, ServerTimingReport, MAX_WIRE_TICK};
 
 /// Messages decoded per client per server tick. A client sends one a tick, or a few after a
 /// stall; the rest are counted as flooded and never decoded.
@@ -55,11 +55,12 @@ const JITTER_FACTOR: f64 = 2.0;
 /// Added to the target for each late tick, and the bump's cap.
 const LATE_BUMP_TICKS: f64 = 0.25;
 const MAX_LATE_BUMP_TICKS: f64 = 2.5;
-/// The bump halves on every 600th tick: 10 s at 60 Hz.
-const LATE_BUMP_HALF_LIFE_TICKS: u64 = 600;
-/// The target falls by at most 1/8 tick per second: 1/480 tick per tick at 60 Hz.
-const TARGET_FALL_PER_TICK: f64 = 1.0 / 480.0;
-/// A synthesised frame's axes decay by this per synthesised tick in a row.
+/// The bump halves this often: every 600th tick at 60 Hz.
+const LATE_BUMP_HALF_LIFE_S: u64 = 10;
+/// The target falls by at most this many ticks a second: 1/480 tick per tick at 60 Hz.
+const TARGET_FALL_PER_S: f64 = 1.0 / 8.0;
+/// A synthesised frame's axes decay by this for each 60th of a second synthesised in a row, so that a
+/// player whose input is lost coasts as far at every rate.
 const AXIS_DECAY: f32 = 0.75;
 /// Ticks below the last taken one whose fate (synthesised, late counted) is remembered.
 const HISTORY_BITS: u64 = 64;
@@ -69,7 +70,7 @@ pub const MAX_FLOODED_TRACE_PER_TICK: u32 = 16;
 /// The buffer's configuration. Nothing reads settings yet, so callers pass the resolved values.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct InputBufferConfig {
-    /// `netcode.tick_hz`. Only 60 is accepted until the tick-rate handshake exists.
+    /// `netcode.tick_hz`: one of [`crate::TICK_RATES`].
     pub tick_hz: u32,
     /// `netcode.max_lead_ms`.
     pub max_lead_ms: u32,
@@ -196,13 +197,15 @@ pub struct InputBufferStats {
     pub tap_overflow: u64,
 }
 
-/// Ticks a recovered tap press waits for its button to be up before it is dropped (NETC-33).
-const TAP_PENDING_TICKS: u8 = 16;
+/// How long a recovered tap press waits for its button to be up before it is dropped (NETC-33):
+/// 16 ticks at 60 Hz.
+const TAP_PENDING_MS: u32 = 267;
 
 /// One client's input jitter buffer on the server.
 #[derive(Clone, Debug)]
 pub struct ServerInputBuffer {
     schema: InputSchema,
+    tick_hz: u32,
     max_lead_ticks: u64,
     /// Frames by `tick % len`; a slot is valid only for the tick its frame carries.
     ring: Vec<Option<InputFrame>>,
@@ -262,12 +265,10 @@ pub struct ServerInputBuffer {
 }
 
 impl ServerInputBuffer {
-    /// Refuses a tick rate other than 60 Hz. The ring holds `max_lead_ticks + 1` slots, rounded
+    /// Refuses a tick rate outside [`crate::TICK_RATES`]. The ring holds `max_lead_ticks + 1` slots, rounded
     /// up to a power of two (32 at 300 ms and 60 Hz). A non-finite starting target is 1.0.
     pub fn new(config: InputBufferConfig, schema: &InputSchema) -> Result<Self, NetcodeError> {
-        if config.tick_hz != 60 {
-            return Err(NetcodeError::UnsupportedTickRate(config.tick_hz));
-        }
+        check_tick_rate(config.tick_hz)?;
         let max_lead_ticks = max_lead_ticks(config.max_lead_ms, config.tick_hz);
         let ring_len = (max_lead_ticks.min(1 << 16) as usize + 1).next_power_of_two();
         let initial = f64::from(config.initial_target_ticks);
@@ -278,6 +279,7 @@ impl ServerInputBuffer {
         };
         Ok(Self {
             schema: schema.clone(),
+            tick_hz: config.tick_hz,
             max_lead_ticks,
             ring: vec![None; ring_len],
             views: vec![None; ring_len],
@@ -591,7 +593,10 @@ impl ServerInputBuffer {
             }
         };
         self.takes += 1;
-        if self.takes.is_multiple_of(LATE_BUMP_HALF_LIFE_TICKS) {
+        if self
+            .takes
+            .is_multiple_of(LATE_BUMP_HALF_LIFE_S * u64::from(self.tick_hz))
+        {
             self.late_bump *= 0.5;
         }
         let raw = (MIN_TARGET_TICKS + JITTER_FACTOR * self.jitter + self.late_bump)
@@ -599,7 +604,7 @@ impl ServerInputBuffer {
         self.target = if raw >= self.target {
             raw
         } else {
-            (self.target - TARGET_FALL_PER_TICK).max(raw)
+            (self.target - TARGET_FALL_PER_S / f64::from(self.tick_hz)).max(raw)
         };
         Ok(taken)
     }
@@ -635,7 +640,7 @@ impl ServerInputBuffer {
 
     /// Applies waiting tap presses to a real frame: a press goes on a tick where the frame has
     /// its button up and the frame handed out before had it up too, so the game sees it go down;
-    /// presses still waiting after [`TAP_PENDING_TICKS`] are dropped.
+    /// presses still waiting after [`TAP_PENDING_MS`] are dropped.
     fn apply_taps(&mut self, frame: &mut InputFrame) {
         // A real press right after a recovered one would read as a hold: it waits a tick.
         let collided = self.given_taps & frame.buttons;
@@ -662,7 +667,7 @@ impl ServerInputBuffer {
             }
         }
         self.tap_waited = self.tap_waited.saturating_add(1);
-        if self.tap_waited > TAP_PENDING_TICKS {
+        if u32::from(self.tap_waited) > TAP_PENDING_MS * self.tick_hz / 1000 {
             self.tap_pending = [0; 64];
             self.tap_waited = 0;
         }
@@ -670,13 +675,14 @@ impl ServerInputBuffer {
 
     fn synthesize(&self, tick: u64) -> InputFrame {
         let base = self.last_synthesized.as_ref().or(self.last_real.as_ref());
+        let decay = (0..60 / self.tick_hz).fold(1.0, |d, _| d * AXIS_DECAY);
         let mut frame = match base {
             Some(base) => {
                 let mut frame = base.clone();
                 frame.edges.clear();
                 frame.aim_assist = AimAssistDelta::default();
                 for axis in &mut frame.axes {
-                    *axis *= AXIS_DECAY;
+                    *axis *= decay;
                 }
                 frame
             }
@@ -702,8 +708,7 @@ impl ServerInputBuffer {
     /// out-of-window counts as wrapping `u16`.
     pub fn timing_report(&mut self, server_tick: u64) -> ServerTimingReport {
         if let Some(margin) = self.report_margin {
-            // `new` accepts only 60 Hz.
-            let tick_ms = 1000.0 / 60.0;
+            let tick_ms = 1000.0 / f64::from(self.tick_hz);
             if (self.target - margin).abs() * tick_ms >= crate::RESYNC_ERROR_MS {
                 self.stats.resync_reports += 1;
             }
