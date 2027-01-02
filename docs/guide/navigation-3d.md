@@ -59,6 +59,9 @@ The pawn stays in charge: it collides, climbs steps and falls, and the corridor 
 few times a second while the goal moves, not every tick. `find_path` fails with `Unreachable` when there
 is no way; `find_path_to` can instead return a path that ends as near as it can get.
 
+Where the pawn stands in ground that costs more, its next corner can lie along the edge, and it walks along inside to
+it. An agent of a `Crowd` steps out of the mud first; a pawn that you walk by its corners does not.
+
 ## Many at once
 
 | Need | Use |

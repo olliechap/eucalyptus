@@ -20,7 +20,8 @@ use std::collections::BinaryHeap;
 
 use euc_math::{Vec3, WorldPos};
 
-use crate::path::{straight_path, MAX_SEARCH_NODES};
+use crate::geom::closest_on_segment;
+use crate::path::{cut_back, steps_out_to, straight_path, MAX_SEARCH_NODES};
 use crate::{
     CorridorStep, LinkId, NavLayer, NavMesh, PathCorridor, PathFailure, PolyRef, QueryFilter,
     Waypoint, DEFAULT_EXTENTS,
@@ -143,6 +144,8 @@ pub(crate) struct FlowAim {
     pub waypoint: Waypoint,
     /// The waypoint is the goal itself, not the end of the look-ahead.
     pub at_goal: bool,
+    /// The waypoint is a step out of dear ground, and the goal comes right after it.
+    pub goal_next: bool,
     /// The direction the link at the waypoint is taken in, and where it lands.
     pub link: Option<(bool, PolyRef)>,
 }
@@ -573,6 +576,20 @@ impl FlowField {
         self.complete || (!self.owes() && polys.iter().all(|p| self.covers(*p)))
     }
 
+    /// The point nearest to `pos` on the edge that `poly` shares with `to`.
+    fn nearest_on_edge(
+        &self,
+        mesh: &NavMesh,
+        poly: PolyRef,
+        to: PolyRef,
+        pos: Vec3,
+    ) -> Option<Vec3> {
+        let (slot, tile, p) = mesh.resolve_slot(poly)?;
+        let off = tile.origin().relative_to(self.goal);
+        let edge = (slot.conns[p].iter()).find(|c| c.to == to && c.link.is_none())?;
+        Some(closest_on_segment(edge.a + off, edge.b + off, pos).0)
+    }
+
     /// The cheapest step from `pos` on `poly`, having come from `from`. `None` where the field
     /// has not reached, and where that step has gone since (a tile was swapped, a gate shut):
     /// what is left may lead backwards.
@@ -583,7 +600,18 @@ impl FlowField {
             if !way.settled || from == Some(way.to) {
                 continue;
             }
-            let cost = (way.out - pos).length() * here + way.cost;
+            let mut to_edge = (way.out - pos).length() * here;
+            // Out of dear ground, and then along its edge.
+            if from.is_none() && way.step == CorridorStep::Portal {
+                let there = self.filter.cost(mesh.area_at(way.to));
+                if there < here
+                    && let Some(near) = self.nearest_on_edge(mesh, poly, way.to, pos)
+                {
+                    to_edge = to_edge
+                        .min((near - pos).length() * here + (way.out - near).length() * there);
+                }
+            }
+            let cost = to_edge + way.cost;
             if best.as_ref().is_none_or(|b| cost < b.cost) {
                 best = Some(Hop { cost, way: *way });
             }
@@ -601,7 +629,8 @@ impl FlowField {
     }
 
     /// What the way to the goal costs from `pos` on `poly`, in metres weighted by area cost;
-    /// `None` where the field has not reached.
+    /// `None` where the field has not reached. Out of dear ground it counts by the nearest point of the
+    /// edge, and from there along it.
     pub fn cost_from(&self, mesh: &NavMesh, poly: PolyRef, pos: WorldPos) -> Option<f32> {
         let p = pos.relative_to(self.goal);
         if poly == self.goal_poly {
@@ -680,13 +709,16 @@ impl FlowField {
     }
 
     /// Where an agent at `pos` on `poly` should steer, heading for its own `goal` near the
-    /// field's: the first corner of the next few polygons, string-pulled.
+    /// field's: the first corner of the next few polygons, string-pulled, or the point where it steps out
+    /// of dear ground first, when `step_out` lets it.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn aim(
         &self,
         mesh: &NavMesh,
         poly: PolyRef,
         pos: WorldPos,
         goal: WorldPos,
+        step_out: bool,
         polys: &mut Vec<PolyRef>,
         steps: &mut Vec<CorridorStep>,
     ) -> Option<FlowAim> {
@@ -705,6 +737,21 @@ impl FlowField {
             }
             None => goal,
         };
+        // In mud, the field may lead back to the road that it came from, and from there straight through
+        // the same mud: it goes by the middles of the edges.
+        if let [here, next, _, ..] = polys[..]
+            && self.filter.cost(mesh.area_at(next)) < self.filter.cost(mesh.area_at(here))
+        {
+            let leg = match steps.last() {
+                Some(CorridorStep::Link { link, reverse }) => mesh
+                    .link_ends(*link)
+                    .map(|(_, a, _, b)| (polys.len() - 1, if *reverse { b } else { a })),
+                _ => Some((polys.len(), end)),
+            };
+            if let Some(leg) = leg {
+                cut_back(mesh, pos, polys, steps, leg, &self.filter);
+            }
+        }
         let ways = straight_path(mesh, pos, polys, steps, Vec3::ZERO, end.relative_to(pos), 3);
         // Skip a corner the agent is already standing on.
         let near = |w: &Waypoint| {
@@ -716,6 +763,20 @@ impl FlowField {
             i += 1;
         }
         let waypoint = *ways.get(i)?;
+        let at_goal = short.is_none() && waypoint.kind == crate::WaypointKind::Goal;
+        if step_out
+            && let Some(out) = steps_out_to(mesh, pos, polys, steps, waypoint.pos, &self.filter)
+        {
+            return Some(FlowAim {
+                waypoint: Waypoint {
+                    pos: out,
+                    kind: crate::WaypointKind::Corner,
+                },
+                at_goal: false,
+                goal_next: at_goal,
+                link: None,
+            });
+        }
         let link = match (waypoint.kind, steps.last(), polys.last()) {
             (
                 crate::WaypointKind::LinkStart { .. },
@@ -726,7 +787,8 @@ impl FlowField {
         };
         Some(FlowAim {
             waypoint,
-            at_goal: short.is_none() && waypoint.kind == crate::WaypointKind::Goal,
+            at_goal,
+            goal_next: false,
             link,
         })
     }
